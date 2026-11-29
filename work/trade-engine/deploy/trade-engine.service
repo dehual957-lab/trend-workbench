@@ -1,6 +1,6 @@
 [Unit]
 Description=Trend Workbench AI trade engine (Binance USD-M, LIVE)
-Documentation=file:///opt/trend-workbench/md/VPS部署手册.md
+Documentation=https://github.com/dehual957-lab/trend-workbench
 After=network-online.target time-sync.target
 Wants=network-online.target time-sync.target
 # 配置错误时不要无限重启：5 分钟内最多 5 次

@@ -45,10 +45,15 @@ id -u "$SERVICE_USER" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash
 
 if [ -d "$APP_ROOT/.git" ]; then
   log "更新代码（fast-forward only）"
-  git -C "$APP_ROOT" pull --ff-only
+  runuser -u "$SERVICE_USER" -- git -C "$APP_ROOT" pull --ff-only
 else
   log "克隆仓库到 $APP_ROOT"
-  git clone "$REPO_URL" "$APP_ROOT"
+  if [ -d "$APP_ROOT" ] && [ -n "$(ls -A "$APP_ROOT" 2>/dev/null)" ]; then
+    die "$APP_ROOT 存在且非空、但不是 git 仓库，请先人工处理"
+  fi
+  mkdir -p "$APP_ROOT"
+  chown "$SERVICE_USER:$SERVICE_USER" "$APP_ROOT"
+  runuser -u "$SERVICE_USER" -- git clone "$REPO_URL" "$APP_ROOT"
 fi
 
 # ── 3. 依赖与目录 ─────────────────────────────────────────────────────

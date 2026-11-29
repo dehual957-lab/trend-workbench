@@ -11,8 +11,8 @@ Type=simple
 User=trader
 Group=trader
 WorkingDirectory=/opt/trend-workbench/outputs/shared
-# 43128：避免与本机桌面看板的 43127 冲突；通过 SSH 隧道访问
-ExecStart=/usr/bin/node server.mjs --port 43128 --keep-alive --engine-db /opt/trend-workbench/work/trade-engine/data/trade-engine.sqlite
+# 43131：避开桌面看板 43127 与本机引擎 API 43128；通过 SSH 隧道访问
+ExecStart=/usr/bin/node server.mjs --port 43131 --keep-alive --engine-db /opt/trend-workbench/work/trade-engine/data/trade-engine.sqlite
 Restart=always
 RestartSec=3
 Environment=NODE_ENV=production

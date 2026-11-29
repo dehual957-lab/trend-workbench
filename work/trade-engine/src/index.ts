@@ -235,6 +235,8 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     symbols: symbols.map((item) => item.symbol),
     interval: config.live.scheduler.barIntervalMs === 14_400_000 ? '4h' : '1h',
     stallMs: config.wsStallMs ?? undefined,
+    mode: config.binance.wsMode,
+    wsApiUrl: config.binance.wsApiUrl,
     logger: log,
   });
   feed.subscribe((event) => {

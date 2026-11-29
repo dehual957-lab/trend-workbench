@@ -98,6 +98,8 @@ export const EnvSchema = z.object({
   BINANCE_API_SECRET: z.string().optional(),
   BINANCE_FUTURES_BASE_URL: z.string().optional(),
   BINANCE_FUTURES_WS_URL: z.string().optional(),
+  BINANCE_WS_MODE: z.enum(['stream', 'wsapi']).optional(),
+  BINANCE_FUTURES_WS_API_URL: z.string().optional(),
   BINANCE_HTTP_TIMEOUT_MS: z.string().regex(/^\d+$/).optional(),
   DEEPSEEK_API_KEY: z.string().optional(),
   DEEPSEEK_BASE_URL: z.string().optional(),
@@ -140,6 +142,9 @@ export interface BinanceRuntimeConfig {
   apiSecret: string;
   baseUrl: string;
   wsUrl: string;
+  /** stream = 合约行情流；wsapi = 合约 WebSocket API 心跳（行情流被地区限制时使用） */
+  wsMode: 'stream' | 'wsapi';
+  wsApiUrl: string;
   timeoutMs: number;
 }
 
@@ -282,6 +287,8 @@ export function loadConfig(options: LoadConfigOptions = {}): RuntimeConfig {
   }
 
   const wsUrl = (env.BINANCE_FUTURES_WS_URL ?? defaultWsUrl(mode)).replace(/\/+$/, '');
+  const wsMode: 'stream' | 'wsapi' = env.BINANCE_WS_MODE ?? 'stream';
+  const wsApiUrl = (env.BINANCE_FUTURES_WS_API_URL ?? 'wss://ws-fapi.binance.com/ws-fapi/v1').replace(/\/+$/, '');
 
   const ai: AiRuntimeConfig = {
     apiKey: env.DEEPSEEK_API_KEY ?? '',
@@ -306,6 +313,8 @@ export function loadConfig(options: LoadConfigOptions = {}): RuntimeConfig {
     apiSecret: env.BINANCE_API_SECRET ?? '',
     baseUrl,
     wsUrl,
+    wsMode,
+    wsApiUrl,
     timeoutMs: env.BINANCE_HTTP_TIMEOUT_MS ? Number(env.BINANCE_HTTP_TIMEOUT_MS) : 10_000,
   };
 

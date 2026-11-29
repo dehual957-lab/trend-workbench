@@ -17,6 +17,16 @@ export class MiniWsServer {
   private readonly sockets = new Set<Socket>();
   private timer: NodeJS.Timeout | null = null;
   private frameCount = 0;
+  private autoPong = false;
+
+  /** 对每个客户端帧回一个 WS API 风格的 pong（用于 wsapi 心跳模式测试）。 */
+  respondToClientFrames(): void {
+    this.autoPong = true;
+  }
+
+  stopResponding(): void {
+    this.autoPong = false;
+  }
 
   async start(): Promise<number> {
     this.server = http.createServer((_req, res) => {
@@ -36,7 +46,10 @@ export class MiniWsServer {
       socket.on('close', () => this.sockets.delete(socket));
       socket.on('error', () => this.sockets.delete(socket));
       socket.on('data', () => {
-        /* 忽略客户端帧（包括 close/ping），只看单向推送 */
+        // 忽略客户端帧内容；wsapi 模式下回一个 pong 即可证明双向通道活着
+        if (this.autoPong && !socket.destroyed) {
+          socket.write(encodeTextFrame('{"id":1,"status":200,"result":{}}'));
+        }
       });
     });
     await new Promise<void>((resolve) => {
@@ -89,15 +102,19 @@ export class MiniWsServer {
   }
 
   broadcastText(text: string): void {
-    const payload = Buffer.from(text, 'utf8');
-    const frame = payload.length < 126
-      ? Buffer.concat([Buffer.from([0x81, payload.length]), payload])
-      : Buffer.concat([Buffer.from([0x81, 126, payload.length >> 8, payload.length & 0xff]), payload]);
+    const frame = encodeTextFrame(text);
     for (const socket of this.sockets) {
       if (!socket.destroyed) socket.write(frame);
     }
     this.frameCount += 1;
   }
+}
+
+function encodeTextFrame(text: string): Buffer {
+  const payload = Buffer.from(text, 'utf8');
+  return payload.length < 126
+    ? Buffer.concat([Buffer.from([0x81, payload.length]), payload])
+    : Buffer.concat([Buffer.from([0x81, 126, payload.length >> 8, payload.length & 0xff]), payload]);
 }
 
 export function klineFrame(symbol: string, barOpenMs: number, closed: boolean): unknown {

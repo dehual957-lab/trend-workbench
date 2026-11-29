@@ -76,6 +76,10 @@ BINANCE_API_KEY=<实盘 Key>
 BINANCE_API_SECRET=<实盘 Secret>
 BINANCE_FUTURES_BASE_URL=https://fapi.binance.com
 
+# WS 活性信号（默认 stream；日本等地区主网行情流会被静默限制，必须用 wsapi）
+BINANCE_WS_MODE=wsapi
+BINANCE_FUTURES_WS_API_URL=wss://ws-fapi.binance.com/ws-fapi/v1
+
 # DeepSeek 网关（与本机 .env 保持一致；当前生产使用 Anthropic Messages 协议网关）
 DEEPSEEK_API_KEY=<key>
 DEEPSEEK_BASE_URL=<与本机一致>
@@ -112,6 +116,24 @@ apt-get install -y chrony && systemctl enable --now chrony && chronyc tracking
 ```
 
 ---
+
+## 4.1 行情 WS 被地区限制时（如日本机房）
+
+现象：`wss://fstream.binance.com` 握手成功、订阅也回 `{"result":null,"id":1}`，但**一帧行情都不推送**；
+同一时刻 `fstream.binancefuture.com`（测试网）与 REST 全部正常。这属于主网行情流的地域限制，与代理无关。
+
+此时把 `.env` 切到 WebSocket API 心跳模式：
+
+```dotenv
+BINANCE_WS_MODE=wsapi
+BINANCE_FUTURES_WS_API_URL=wss://ws-fapi.binance.com/ws-fapi/v1
+```
+
+- K 线仍由 REST 在收线 +5s 拉取，分析输入不变；
+- 活性信号改为合约 WebSocket API 的 `ping`/`pong`（每 2 秒一次，60 秒无响应仍判断流）；
+- 验证：`journalctl -u trade-engine | grep feed` 只出现一次 `WS 已连接`，不再反复重连，且 `engine_health.feed_status=HEALTHY`。
+
+不设置该变量时默认 `stream`，即原来的行情流模式。
 
 ## 5. 实盘只读预检（必须 FAIL=0）
 
@@ -256,4 +278,5 @@ systemctl restart trade-engine
 2. 手续费按 BNB 抵扣，账本按 `BNBUSDT` 标记价折算为 USDT。
 3. `equitySource=EXCHANGE`：算仓用交易所实时权益，账户余额变化无需改配置。
 4. 看板不公网暴露；远程查看请用 SSH 隧道。
-5. 本手册与部署脚本不包含任何密钥；`.env` 必须 `600` 且只属于 `trader` 用户。
+5. 日本等受限地区必须使用 `BINANCE_WS_MODE=wsapi`（见 §4.1），否则引擎会一直 HALT、不会开仓。
+6. 本手册与部署脚本不包含任何密钥；`.env` 必须 `600` 且只属于 `trader` 用户。

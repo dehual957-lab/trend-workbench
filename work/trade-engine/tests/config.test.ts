@@ -166,3 +166,16 @@ test('db/log 路径相对 engineRoot 解析', () => {
   assert.ok(config.logDir.endsWith(path.join('logs', 'custom')));
   assert.ok(path.isAbsolute(config.dbPath));
 });
+
+test('WS 活性信号：默认 stream，env 可切 wsapi 并覆盖 API 地址', () => {
+  const def = load(() => {});
+  assert.equal(def.binance.wsMode, 'stream');
+  assert.equal(def.binance.wsApiUrl, 'wss://ws-fapi.binance.com/ws-fapi/v1');
+
+  const custom = load(() => {}, {
+    BINANCE_WS_MODE: 'wsapi',
+    BINANCE_FUTURES_WS_API_URL: 'wss://example.test/ws',
+  });
+  assert.equal(custom.binance.wsMode, 'wsapi');
+  assert.equal(custom.binance.wsApiUrl, 'wss://example.test/ws');
+});

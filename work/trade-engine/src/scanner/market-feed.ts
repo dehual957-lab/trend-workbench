@@ -19,6 +19,14 @@ export interface MarketFeedOptions {
   wsBaseUrl: string;
   symbols: string[];
   interval: '1h' | '4h';
+  /**
+   * stream（默认）：订阅合约行情流，用推送帧证明通道活着。
+   * wsapi：行情流被地区限制时，改用合约 WebSocket API 的 ping/pong 作为活性信号；
+   *         K 线仍来自 REST，不影响分析输入。
+   */
+  mode?: 'stream' | 'wsapi';
+  wsApiUrl?: string;
+  heartbeatMs?: number;
   stallMs?: number;
   reconnectBaseMs?: number;
   maxReconnectDelayMs?: number;
@@ -39,6 +47,7 @@ export interface FeedStatus {
 }
 
 export const DEFAULT_WS_STALL_MS = 60_000;
+export const DEFAULT_WS_API_URL = 'wss://ws-fapi.binance.com/ws-fapi/v1';
 
 export function buildStreamUrl(base: string, symbols: string[], interval: '1h' | '4h'): string {
   const root = base.replace(/\/+$/, '').replace(/\/ws$/, '').replace(/\/stream$/, '');
@@ -47,15 +56,28 @@ export function buildStreamUrl(base: string, symbols: string[], interval: '1h' |
   return `${root}/stream?streams=${streams.join('/')}`;
 }
 
+type ResolvedFeedOptions = Omit<
+    MarketFeedOptions,
+    'mode' | 'wsApiUrl' | 'heartbeatMs' | 'stallMs' | 'reconnectBaseMs' | 'maxReconnectDelayMs' | 'watchdogIntervalMs'
+  > & {
+    mode: 'stream' | 'wsapi';
+    wsApiUrl: string;
+    heartbeatMs: number;
+    stallMs: number;
+    reconnectBaseMs: number;
+    maxReconnectDelayMs: number;
+    watchdogIntervalMs: number;
+  };
+
 export class KlineFeed {
-  private readonly options: Required<Pick<MarketFeedOptions, 'wsBaseUrl' | 'symbols' | 'interval'>> &
-    MarketFeedOptions & { stallMs: number; reconnectBaseMs: number; maxReconnectDelayMs: number; watchdogIntervalMs: number };
+  private readonly options: ResolvedFeedOptions;
   private readonly now: () => number;
   private readonly logger: (line: string) => void;
   private socket: WebSocket | null = null;
   private listeners: Array<(event: FeedEvent) => void> = [];
   private watchdog: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private heartbeat: ReturnType<typeof setInterval> | null = null;
   private stopped = true;
   private attempt = 0;
   private lastFrameAtMs: number | null = null;
@@ -73,6 +95,9 @@ export class KlineFeed {
       reconnectBaseMs: options.reconnectBaseMs ?? 1000,
       maxReconnectDelayMs: options.maxReconnectDelayMs ?? 30_000,
       watchdogIntervalMs: options.watchdogIntervalMs ?? Math.max(250, Math.min(1000, (options.stallMs ?? DEFAULT_WS_STALL_MS) / 4)),
+      mode: options.mode ?? 'stream',
+      wsApiUrl: options.wsApiUrl ?? DEFAULT_WS_API_URL,
+      heartbeatMs: options.heartbeatMs ?? 2000,
     };
     this.now = options.now ?? (() => Date.now());
     this.logger = options.logger ?? (() => {});
@@ -107,6 +132,7 @@ export class KlineFeed {
 
   stop(): void {
     this.stopped = true;
+    this.stopHeartbeat();
     if (this.watchdog) {
       clearInterval(this.watchdog);
       this.watchdog = null;
@@ -126,7 +152,10 @@ export class KlineFeed {
 
   private connect(): void {
     if (this.stopped) return;
-    const url = buildStreamUrl(this.options.wsBaseUrl, this.options.symbols, this.options.interval);
+    const url =
+      this.options.mode === 'wsapi'
+        ? this.options.wsApiUrl
+        : buildStreamUrl(this.options.wsBaseUrl, this.options.symbols, this.options.interval);
     const Impl = this.options.WebSocketImpl ?? (globalThis as { WebSocket?: typeof WebSocket }).WebSocket;
     if (!Impl) {
       this.emit({ type: 'error', message: '当前运行时没有 WebSocket 实现', atMs: this.now() });
@@ -150,6 +179,7 @@ export class KlineFeed {
       this.attempt = 0;
       this.lastFrameAtMs = this.now();
       this.logger('[feed] WS 已连接');
+      if (this.options.mode === 'wsapi') this.startHeartbeat();
       if (this.stalled) {
         this.stalled = false;
         this.emit({ type: 'recovered', atMs: this.now(), lastFrameAtMs: this.lastFrameAtMs ?? this.now() });
@@ -174,8 +204,33 @@ export class KlineFeed {
 
     socket.addEventListener('close', () => {
       this.connected = false;
+      this.stopHeartbeat();
       if (!this.stopped) this.scheduleReconnect();
     });
+  }
+
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    const send = () => {
+      if (!this.socket || this.socket.readyState !== 1) return;
+      try {
+        this.socket.send(JSON.stringify({ id: Date.now(), method: 'ping' }));
+      } catch {
+        /* 由 close/watchdog 路径处理 */
+      }
+    };
+    send();
+    this.heartbeat = setInterval(send, this.options.heartbeatMs);
+    if (typeof this.heartbeat === 'object' && this.heartbeat && 'unref' in this.heartbeat) {
+      (this.heartbeat as unknown as { unref: () => void }).unref();
+    }
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeat) {
+      clearInterval(this.heartbeat);
+      this.heartbeat = null;
+    }
   }
 
   private handleFrame(raw: string): void {
@@ -242,6 +297,7 @@ export class KlineFeed {
         }
         this.socket = null;
         this.connected = false;
+        this.stopHeartbeat();
       }
       this.scheduleReconnect();
     }

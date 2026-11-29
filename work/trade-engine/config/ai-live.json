@@ -42,8 +42,8 @@
     "baseUrl": "https://api.deepseek.com/v1",
     "model": "deepseek-chat",
     "temperature": 0.1,
-    "maxTokens": 800,
-    "timeoutMs": 15000,
+    "maxTokens": 4096,
+    "timeoutMs": 45000,
     "promptVersion": "tw-ai-prompt-v1.2.0",
     "schemaVersion": "v1",
     "maxFeatureTokens": 2500

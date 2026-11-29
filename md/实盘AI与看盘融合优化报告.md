@@ -1,0 +1,91 @@
+# 实盘 AI 与看盘能力融合优化报告
+
+> 日期：2026-11-30 · 部署：VPS `165.154.241.112` · 代码基线：`675e455`
+> 范围：`work/trade-engine` 决策链路 + `work/chan-market` 分析能力 + VPS 运行态
+
+## 一、结论
+
+本轮完成了三段审计（融合链路、VPS 运行态、决策样本），并落地了 6 项改造：
+
+1. AI 快照从「单个候选计划 + 少量结构字段」扩展为「多空双侧计划 + 工作台判断 + ADX/波动分位 + 4h 语境 + MACD + 三因子汇合 + 缠论买卖点 + 主动买卖流」。
+2. 候选计划按 4h 方向对齐排序，并剔除陈旧触发计划（>24 根）与过期未触发计划。
+3. AI 可以在工作台给出的多空两侧计划中选择执行方向，而不必被迫审查一个与结构冲突的单边计划。
+4. 提示词升级到 `tw-ai-prompt-v1.2.0`：修正 confirmLag 的过度劝退、改用账户真实权益、要求引用汇合与动能证据。
+5. 新增期货 1m 主动买卖流采集（失败自动降级 null），补齐此前恒为 null 的 FLOW 行。
+6. BTCUSDT 已启用；每日账本备份任务已安装到 VPS。
+
+## 二、审计发现
+
+### 2.1 融合链路
+
+- 候选计划只取一条（triggered 优先），不校验与 4h 方向、MACD/量能汇合、计划年龄的关系；当工作台给出与结构相反的计划时，AI 只能否决。
+- 提示词把 `confirmLagBars >= 10` 描述为「结构严重滞后」，而缠论确认天然滞后 10–40 根，导致模型系统性偏 HOLD。
+- 提示词写死「equityUsd=200 是实验资金」，与账户实际权益（约 60.2 USDT）不符。
+- 看盘工具已算好的能力未被使用：`analysis.macd`、`confluence`（MACD/量能/高周期三因子）、`signals`/`tradeSetups`、`regime.adx/volatilityPercentile`、4h 的笔/中枢/regime；`spot-flow`/`breakout-vwap` 从未被引擎调用，FLOW 行永远为 null。
+
+### 2.2 VPS 运行态
+
+- 无阻断：`trade-engine` 与 `workbench` 均 active、NRestarts=0，LIVE 模式、feed HEALTHY、对账每 60s clean，控制面鉴权正常。
+- 4 条历史决策全部 HOLD（置信度 0.30–0.45），原因高度一致：计划做多但 4h 反向、笔向下、confirmLag 16–24、价格在中枢内、RR 贴门槛——与融合缺口吻合。
+- 单次 AI 耗时 7–12 秒，贴近 15 秒超时；completion tokens 超过配置文件里的 800（Anthropic 协议路径实际上限 2400）。
+- 缺少每日账本备份任务。
+
+## 三、改动明细
+
+| 模块 | 改动 |
+| --- | --- |
+| `src/scanner/feature-builder.ts` | 快照新增 `toolDecision/marketState/higherContext/macd/confluence/signals/plans`；候选计划双侧各取最佳、按 4h 方向对齐、剔除陈旧计划；返回 `plans` 数组 |
+| `src/scanner/taker-flow.ts` | 新增：拉取目标 1h 内最后 60 根 1m K 线，计算主动买入占比；网络/字段异常返回 null |
+| `src/index.ts` | 并行采集主动买卖流；按 AI 动作在双侧计划中选择对应计划；记录选择日志与方向冲突日志 |
+| `src/ai/prompt.ts` | v1.2.0：解释新字段与 confirmLag 语义、真实权益、双计划选择、汇合/动能证据纪律；序列化新增 TOOL/REGIME/HIGHER/CONFLUENCE/MACD/SIGNALS/PLAN_L/PLAN_S |
+| `config/ai-live.json` | 启用 BTCUSDT；`promptVersion` 改为 `tw-ai-prompt-v1.2.0` |
+| `tests/*` | 新增 taker-flow 测试；同步快照夹具、配置断言与混沌 mock 的计划回显格式 |
+
+风控硬约束未改动：200U 基线、1× 逐仓、最大持仓 1、日亏 5%、总回撤 20%、置信度 0.62、以损定仓与 minNotional 强拦截全部保持原样。
+
+## 四、验证
+
+### 4.1 本地
+
+| 检查 | 结果 |
+| --- | --- |
+| `npm run typecheck --prefix work/trade-engine` | 通过 |
+| `npm run test:unit --prefix work/trade-engine` | 158/158 |
+| `npm test --prefix work/trade-engine`（含混沌） | C1–C4 + C2-full 全部通过，重复下单=0 |
+| `npm run typecheck --prefix work/chan-market` | 通过 |
+| `npm test --prefix work/chan-market` | 534/534 |
+| `npm run build --prefix work/chan-market` | 通过 |
+
+### 4.2 VPS
+
+| 检查 | 结果 |
+| --- | --- |
+| `git pull` → `675e455` | 完成 |
+| `npm ci` + `typecheck` + `test:unit` | 158/158 |
+| 引擎重启 | active；prompt=`tw-ai-prompt-v1.2.0`；BTC/ETH/SOL 三个标的均加载 1× 逐仓 |
+| 预检 | PASS=18 WARN=1 FAIL=0（WARN 为 BTC 在 60U 下受最小名义约束） |
+| 账本备份 | `/etc/cron.daily/trade-engine-backup` 已安装 |
+
+### 4.3 首轮运行发现与修正（重要）
+
+部署后首轮实测（19:00–22:00 UTC，共 12 条决策）全部落入 `AI_FALLBACK_HOLD`，未产生真实 AI 判断：
+
+- 21:00/22:00：`TRUNCATED`（finish_reason=length），新提示词让推理输出超过 2400 token 上限；
+- 23:00：`TIMEOUT`，15 秒超时不足以完成约 2750 token 的输出；
+- 12 条均为安全降级 HOLD，未触发任何下单，未造成风险事件。
+
+用真实历史快照做探针（`maxTokens=4096`、`timeout=60s`）：调用成功，延迟 **20.5 秒**、输出 **2750 token**、`finish_reason=end_turn`，决策 HOLD/0.32。
+
+修正：`config/ai-live.json` 调整为 `maxTokens=4096`、`timeoutMs=45000`，并同步配置测试断言。该参数只影响预算与等待上限，不改变任何风控门禁。
+
+## 五、BTCUSDT 的现实约束
+
+- BTCUSDT 合约规则：`step=0.001`、`minQty=0.001`、`minNotional=50`；当前价格约 6 万 USDT，最小可下数量 0.001 BTC 的名义价值约 60.6 USDT。
+- 当前权益 60.20 USDT × 85% 名义上限 = 51.17 USDT，装不下最小数量，算仓向下取整后为 0，会被 `BELOW_MIN_NOTIONAL/QTY_ROUNDED_TO_ZERO` 强制拒单。
+- 因此 BTC 现在能正常跑完「扫描 → 计划 → AI 决策 → 风控裁决 → 拒单留痕」全链路，但无法实际开仓；把权益补到约 **72 USDT** 以上（0.001 BTC 名义 ≤ 85% 权益）后即可实际成交。不建议通过提高 `maxNotionalPct` 或加杠杆绕过该约束。
+
+## 六、后续建议
+
+1. 观察 00:00 UTC 起的新一轮三标的决策，确认不再出现 `AI_FALLBACK`，且快照新字段、双侧计划与主动买卖流已进入 AI 输入。
+2. 若仍长期 HOLD，按决策详情中的 `CONFLUENCE/MACD/HIGHER` 证据复盘是「市场确实无机会」还是「提示词仍偏保守」，再决定是否调整提示词（不放宽风控门禁）。
+3. 权益提升到 ~72 USDT 以上后再评估 BTC 的实际成交表现。

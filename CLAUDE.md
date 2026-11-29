@@ -9,7 +9,7 @@
 | `work/chan-market/` | 主工作台：React 19 + Tailwind 4 前端、缠论分析、行情适配、测试。品牌署名规则见 `work/chan-market/AGENTS.md` |
 | `work/local-workbench/` | 双平台打包与校验脚本（Windows/macOS ZIP，内置 Node 运行时） |
 | `work/trade-engine/` | 微资金 AI 实盘 MVP：DeepSeek 决策 → 风控 → Binance 合约。独立于主工作台部署 |
-| `md/` | 架构、实施验收契约、部署说明 |
+| `md/` | 全部项目文档：架构指南、实施验收契约、部署说明；本项目产生的 Markdown 一律放这里 |
 | `dist/`、`outputs/`、`.build/` | 构建产物与缓存，不手工修改，不入库 |
 
 ## 常用命令
@@ -39,6 +39,7 @@ npm run preflight --prefix work/trade-engine # 启动前自检
 - Node.js `>= 24.14.1`，TypeScript 直接用 `node --experimental-strip-types` 运行，不引入 ts-node/tsx。
 - 界面文案以中文为主，保留英文切换；改动 UI 时两边都要同步。
 - 顶栏「趋势判断工作台 / Trend Workbench」名称与开发者链接由 `lib/workbench-brand.ts` 维护，发布前跑官方署名检查，未经项目所有者要求不得改动。
+- 本项目产生的所有 Markdown 文档（方案、契约、说明、报告等）统一写到仓库根目录 `md/` 下，用中文文件名，不要散落在子项目或临时目录；代码自带的 `CLAUDE.md`、`AGENTS.md`、`README`、`BUILD.md` 等既有文件保持原位。
 - 提交前至少跑对应子项目的 `typecheck` 和 `test`。
 - 主工作台只读行情，不下单；涉及交易的代码只在 `work/trade-engine/`。
 

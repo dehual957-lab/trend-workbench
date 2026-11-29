@@ -19,6 +19,7 @@ import type { BrokerAdapter, ExchangeSymbolFilters, Kline } from './brokers/type
 import { DeepSeekClient } from './ai/deepseek-client.ts';
 import { buildAiFeatureSnapshot } from './scanner/feature-builder.ts';
 import { StaleGuard, expectedLatestClosedBarOpenMs } from './scanner/stale-guard.ts';
+import { fetchTakerFlow } from './scanner/taker-flow.ts';
 import { BarScheduler } from './scanner/scheduler.ts';
 import { KlineFeed } from './scanner/market-feed.ts';
 import { RiskLedger, evaluateGate, gateLimitsFrom } from './risk/guard.ts';
@@ -367,10 +368,11 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       return { symbol, outcome: 'SKIPPED_NO_TARGET_BAR', decisionId: null, gateStatus: null, detail: `目标 K 线 ${targetSec} 不在已收盘序列中` };
     }
 
-    const [klines4h, book, premium] = await Promise.all([
+    const [klines4h, book, premium, takerFlow] = await Promise.all([
       broker.getKlines(symbol, '4h', 200).catch(() => [] as Kline[]),
       broker.getBookTicker(symbol),
       broker.getPremiumIndex(symbol),
+      fetchTakerFlow({ baseUrl: config.binance.baseUrl, symbol, endMs: barOpenMs + 3_600_000 }).catch(() => null),
     ]);
     const referencePrice = book.bidPrice > 0 && book.askPrice > 0 ? (book.bidPrice + book.askPrice) / 2 : premium.markPrice;
 
@@ -390,6 +392,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       candles4h: klines4h,
       book: { bestBid: book.bidPrice, bestAsk: book.askPrice },
       fundingRate8h: premium.fundingRate8h,
+      activeBuyRatio: takerFlow?.buyShare ?? null,
       account: {
         equityUsd: account.equityUsd,
         hasOpenPosition: ledger.countOpenPositions(db) > 0,
@@ -432,7 +435,20 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
         latencyMs: Math.round(aiOutcome.latencyMs),
       },
     });
-    const plan = feature.plan.plan;
+    // AI 可以在工作台给出的多空两侧计划中选择；只有 AI 的方向对应某一侧计划时才采用该侧价位。
+    const chosenSelection =
+      aiOutcome.decision.action === 'LONG'
+        ? feature.plans.find((item) => item.plan.direction === 'LONG') ?? null
+        : aiOutcome.decision.action === 'SHORT'
+          ? feature.plans.find((item) => item.plan.direction === 'SHORT') ?? null
+          : null;
+    const selection = chosenSelection ?? feature.plan;
+    const plan = selection.plan;
+    if (chosenSelection) {
+      log(`[scan] ${symbol} AI 选择 ${chosenSelection.plan.direction} 计划 ${chosenSelection.planId}（status=${chosenSelection.status} age=${chosenSelection.ageBars}）`);
+    } else if (aiOutcome.decision.action !== 'HOLD') {
+      log(`[scan] ${symbol} AI 方向 ${aiOutcome.decision.action} 没有对应计划，按方向冲突拦截`);
+    }
     const entryMid = (plan.entryLow + plan.entryHigh) / 2;
 
     const health = ledger.getHealth(db);

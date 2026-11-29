@@ -31,6 +31,20 @@ export const DEFAULT_ANALYSIS_WINDOW_BARS = 800;
 /** 高周期聚合至少需要 35 根 4h（higher-from-primary.ts 的硬门槛） */
 export const MIN_HIGHER_BARS = 35;
 
+export interface PlanView {
+  direction: 'LONG' | 'SHORT';
+  entryLow: number;
+  entryHigh: number;
+  stopLoss: number;
+  tp1: number;
+  tp2: number | null;
+  rrTp1: number;
+  setupType: string;
+  status: string;
+  priority: string;
+  ageBars: number;
+}
+
 export interface AiFeatureSnapshot {
   schemaVersion: 'v1';
   promptVersion: string;
@@ -53,6 +67,41 @@ export interface AiFeatureSnapshot {
     primaryDirection: string;
     structureBiasLongPct: number;
     structureBiasShortPct: number;
+    /** 工作台自己的方向判断（仅供参考，不是订单指令） */
+    toolDecision: {
+      direction: string;
+      state: string;
+      biasLabel: string;
+    };
+    marketState: {
+      adx: number | null;
+      volatilityPercentile: number | null;
+      direction: string;
+    };
+    higherContext: {
+      regime: string;
+      latestStrokeDirection: string;
+      activeCenterHigh: number | null;
+      activeCenterLow: number | null;
+      biasLongPct: number;
+    } | null;
+    macd: {
+      dif: number;
+      dea: number;
+      hist: number;
+      /** 最近 3 根收盘的柱值变化，用于判断动能方向 */
+      hist3: number[];
+    };
+    confluence: {
+      macdDirection: string;
+      macdMomentum: string;
+      volumeRatio: number | null;
+      volumeParticipation: string;
+      higherDirection: string;
+      longStatus: string;
+      shortStatus: string;
+    } | null;
+    signals: Array<{ side: string; type: string; price: number; confirmed: boolean }>;
     chanContext: {
       latestStrokeDirection: string;
       strokeConfirmLagBars: number;
@@ -60,16 +109,9 @@ export interface AiFeatureSnapshot {
       activeCenterLow: number | null;
       priceVsCenter: 'ABOVE' | 'INSIDE' | 'BELOW' | 'NONE';
     };
-    tradePlan: {
-      direction: 'LONG' | 'SHORT';
-      entryLow: number;
-      entryHigh: number;
-      stopLoss: number;
-      tp1: number;
-      tp2: number | null;
-      rrTp1: number;
-      setupType: string;
-    } | null;
+    tradePlan: PlanView | null;
+    /** 工作台同时给出的多空候选计划（最多各一条），AI 可从中选择执行方向 */
+    plans: PlanView[];
     breakoutFlow: {
       activeBuyRatio: number | null;
       vwapAligned: boolean | null;
@@ -105,11 +147,12 @@ export interface RecentDecisionSummary {
 }
 
 export interface PlanSelection {
-  plan: NonNullable<AiFeatureSnapshot['workbenchSignals']['tradePlan']>;
+  plan: PlanView;
   source: 'trade-plans' | 'forecast';
   planId: string;
   status: string;
   priority: string;
+  ageBars: number;
 }
 
 export interface BuildFeatureInput {
@@ -161,7 +204,13 @@ export interface FeatureDiagnostics {
 }
 
 export type FeatureResult =
-  | { ok: true; snapshot: AiFeatureSnapshot; plan: PlanSelection; diagnostics: FeatureDiagnostics }
+  | {
+      ok: true;
+      snapshot: AiFeatureSnapshot;
+      plan: PlanSelection;
+      plans: PlanSelection[];
+      diagnostics: FeatureDiagnostics;
+    }
   | { ok: false; code: FeatureFailureCode; detail: string; diagnostics: FeatureDiagnostics };
 
 export const MARKET_SOURCE = 'Binance USD-M Futures';
@@ -215,7 +264,7 @@ export function atr14Of(bars: Candle[]): number {
   return sum / Math.min(14, bars.length);
 }
 
-function planFromTradePlan(plan: TradePlan): PlanSelection | null {
+function planFromTradePlan(plan: TradePlan, ageBars: number): PlanSelection | null {
   const direction = plan.side === 'long' ? 'LONG' : 'SHORT';
   const entryLow = plan.entryLow;
   const entryHigh = plan.entryHigh;
@@ -231,6 +280,7 @@ function planFromTradePlan(plan: TradePlan): PlanSelection | null {
     planId: plan.id,
     status: plan.status,
     priority: plan.priority,
+    ageBars,
     plan: {
       direction,
       entryLow,
@@ -240,6 +290,9 @@ function planFromTradePlan(plan: TradePlan): PlanSelection | null {
       tp2,
       rrTp1: Number.isFinite(plan.rr1) ? plan.rr1 : riskReward(mid, stopLoss, tp1),
       setupType: plan.strategy,
+      status: plan.status,
+      priority: plan.priority,
+      ageBars,
     },
   };
 }
@@ -262,6 +315,7 @@ function planFromForecast(forecast: MarketForecast): PlanSelection | null {
     planId: side.id,
     status: 'forecast-ready',
     priority: 'primary',
+    ageBars: 0,
     plan: {
       direction,
       entryLow: side.zoneLow,
@@ -271,27 +325,96 @@ function planFromForecast(forecast: MarketForecast): PlanSelection | null {
       tp2,
       rrTp1: riskReward(mid, side.invalidationPrice, tp1),
       setupType: side.kind,
+      status: 'forecast-ready',
+      priority: 'primary',
+      ageBars: 0,
     },
   };
 }
 
-export function selectCandidatePlan(analysis: ReturnType<typeof analyze>, forecast: MarketForecast): PlanSelection | null {
-  const active = analysis.tradePlans.filter((plan) => plan.status === 'untriggered' || plan.status === 'triggered');
-  const ranked = [...active].sort((a, b) => {
-    // MVP 是「1h 收线后 5 秒市价入场」：只有价格已进入计划入场区（triggered）的计划
-    // 才是可执行候选；untriggered 的计划价格还没到入场区，市价入场等于提前抢跑，
-    // 会被偏离门正确地拦成 SKIPPED_CHASE_LIMIT——保留为次选，让拦截留下明确记录。
-    const statusRank = (plan: TradePlan) => (plan.status === 'triggered' ? 0 : 1);
-    if (statusRank(a) !== statusRank(b)) return statusRank(a) - statusRank(b);
-    const priorityRank = (plan: TradePlan) => (plan.priority === 'primary' ? 0 : plan.priority === 'alternative' ? 1 : 2);
-    if (priorityRank(a) !== priorityRank(b)) return priorityRank(a) - priorityRank(b);
-    return b.generatedAt - a.generatedAt;
-  });
-  for (const plan of ranked) {
-    const selected = planFromTradePlan(plan);
-    if (selected) return selected;
+/** 触发后仓位仍受保护，但结构依据超过 24 根即视为陈旧，不再作为入场候选。 */
+const MAX_TRIGGERED_AGE_BARS = 24;
+
+function planAgeBars(plan: TradePlan, lastIndex: number, lastTimeSec: number): number {
+  if (plan.status === 'triggered' && Number.isFinite(plan.triggeredAt)) {
+    return Math.max(0, Math.round((lastTimeSec - (plan.triggeredAt as number)) / 3600));
   }
-  return planFromForecast(forecast);
+  return Math.max(0, lastIndex - plan.generatedIndex);
+}
+
+function planExpired(plan: TradePlan, lastIndex: number, lastTimeSec: number): boolean {
+  const age = planAgeBars(plan, lastIndex, lastTimeSec);
+  // 未触发计划在工作台侧 12 根到期；触发后允许继续持有结构，但超过 24 根不再入场。
+  return plan.status === 'triggered' ? age > MAX_TRIGGERED_AGE_BARS : age > 13;
+}
+
+function statusRank(plan: TradePlan): number {
+  return plan.status === 'triggered' ? 0 : 1;
+}
+
+function priorityRank(plan: TradePlan): number {
+  return plan.priority === 'primary' ? 0 : plan.priority === 'alternative' ? 1 : 2;
+}
+
+function betterForSide(
+  plan: TradePlan,
+  age: number,
+  current: { plan: TradePlan; age: number },
+): boolean {
+  if (statusRank(plan) !== statusRank(current.plan)) return statusRank(plan) < statusRank(current.plan);
+  if (priorityRank(plan) !== priorityRank(current.plan)) return priorityRank(plan) < priorityRank(current.plan);
+  return age < current.age;
+}
+
+function priorityRankValue(priority: string): number {
+  return priority === 'primary' ? 0 : priority === 'alternative' ? 1 : 2;
+}
+
+function rankSelection(selection: PlanSelection, preferDirection: 'long' | 'short' | 'neutral'): number {
+  const direction = selection.plan.direction.toLowerCase();
+  const aligned = preferDirection === 'neutral' || direction === preferDirection ? 0 : 1;
+  const status = selection.status === 'triggered' ? 0 : 1;
+  return status * 100 + aligned * 10 + priorityRankValue(selection.priority);
+}
+
+/**
+ * 同时给出多空两侧的最佳候选计划（每侧至多一条），让 AI 在工具给出的真实价位之间选方向，
+ * 而不是只审查一个可能与结构方向冲突的计划。
+ */
+export function selectCandidatePlans(
+  analysis: ReturnType<typeof analyze>,
+  forecast: MarketForecast,
+  options: { preferDirection?: 'long' | 'short' | 'neutral' } = {},
+): PlanSelection[] {
+  const lastIndex = analysis.input ? analysis.input.count - 1 : 0;
+  const lastTimeSec = analysis.input?.lastBar?.time ?? 0;
+  const preferDirection = options.preferDirection ?? analysis.confluence?.higher.direction ?? 'neutral';
+  const active = analysis.tradePlans.filter(
+    (plan) =>
+      (plan.status === 'untriggered' || plan.status === 'triggered') &&
+      !planExpired(plan, lastIndex, lastTimeSec),
+  );
+  const bestBySide = new Map<'long' | 'short', { plan: TradePlan; age: number }>();
+  for (const plan of active) {
+    const age = planAgeBars(plan, lastIndex, lastTimeSec);
+    const current = bestBySide.get(plan.side);
+    if (!current || betterForSide(plan, age, current)) bestBySide.set(plan.side, { plan, age });
+  }
+  const selections = [...bestBySide.values()]
+    .map(({ plan, age }) => planFromTradePlan(plan, age))
+    .filter((selection): selection is PlanSelection => selection !== null);
+  selections.sort((a, b) => {
+    const byRank = rankSelection(a, preferDirection) - rankSelection(b, preferDirection);
+    if (byRank !== 0) return byRank;
+    return a.ageBars - b.ageBars;
+  });
+  if (selections.length > 0) return selections;
+  const forecastPlan = planFromForecast(forecast);
+  return forecastPlan ? [forecastPlan] : [];
+}
+
+export function selectCandidatePlan(analysis: ReturnType<typeof analyze>, forecast: MarketForecast): PlanSelection | null {
+  return selectCandidatePlans(analysis, forecast)[0] ?? null;
 }
 
 function priceVsCenter(close: number, center: { low: number; high: number } | null): 'ABOVE' | 'INSIDE' | 'BELOW' | 'NONE' {
@@ -431,17 +554,34 @@ export function buildAiFeatureSnapshot(input: BuildFeatureInput): FeatureResult 
   const close = lastBar.close;
   const bookMid = input.book.bestBid > 0 && input.book.bestAsk > 0 ? (input.book.bestBid + input.book.bestAsk) / 2 : close;
   const referencePrice = input.referencePrice && input.referencePrice > 0 ? input.referencePrice : bookMid;
-  const plan = selectCandidatePlan(analysis, forecast);
+  const higherDirection = higherAnalysis?.decision.biasDirection ?? analysis.confluence?.higher.direction ?? 'neutral';
+  const plans = selectCandidatePlans(analysis, forecast, { preferDirection: higherDirection });
+  const plan = plans[0] ?? null;
   const atrFromForecast = typeof forecast.atr === 'number' && forecast.atr > 0 ? forecast.atr : null;
   const atr14 = atrFromForecast ?? atr14Of(window);
   const latestStroke = analysis.strokes.filter((stroke) => stroke.confirmed).at(-1) ?? null;
   const activeCenter = analysis.centers.filter((center) => center.status === 'active').at(-1) ?? null;
   const centerRange = activeCenter ? { low: activeCenter.low, high: activeCenter.high } : null;
-  const higherDirection = higherAnalysis?.decision.biasDirection ?? analysis.confluence?.higher.direction ?? 'neutral';
   const spreadBps = input.book.bestAsk > 0 && input.book.bestBid > 0
     ? ((input.book.bestAsk - input.book.bestBid) / ((input.book.bestAsk + input.book.bestBid) / 2)) * 10_000
     : 0;
   const entryMid = plan ? (plan.plan.entryLow + plan.plan.entryHigh) / 2 : close;
+  const macdTail = analysis.macd.slice(-3);
+  const lastMacd = macdTail.at(-1) ?? { dif: 0, dea: 0, hist: 0 };
+  const higherRegime = higherMarket ? evaluateMarketRegime(higherMarket.candles, { asOf: lastBar.time }) : null;
+  const higherLatestStroke = higherAnalysis?.strokes.filter((stroke) => stroke.confirmed).at(-1) ?? null;
+  const higherActiveCenter = higherAnalysis?.centers.filter((center) => center.status === 'active').at(-1) ?? null;
+  const confluence = analysis.confluence ?? null;
+  const recentSignals = analysis.signals.filter((signal) => signal.confirmed).slice(-2);
+  const roundPlan = (selection: PlanSelection): PlanView => ({
+    ...selection.plan,
+    entryLow: round(selection.plan.entryLow, 8),
+    entryHigh: round(selection.plan.entryHigh, 8),
+    stopLoss: round(selection.plan.stopLoss, 8),
+    tp1: round(selection.plan.tp1, 8),
+    tp2: selection.plan.tp2 === null ? null : round(selection.plan.tp2, 8),
+    rrTp1: round(selection.plan.rrTp1, 3),
+  });
   const snapshot: AiFeatureSnapshot = {
     schemaVersion: FEATURE_SCHEMA_VERSION,
     promptVersion: input.promptVersion,
@@ -464,6 +604,48 @@ export function buildAiFeatureSnapshot(input: BuildFeatureInput): FeatureResult 
       primaryDirection: analysis.decision.biasDirection,
       structureBiasLongPct: analysis.bias.long,
       structureBiasShortPct: analysis.bias.short,
+      toolDecision: {
+        direction: analysis.decision.direction,
+        state: analysis.decision.state,
+        biasLabel: analysis.bias.label,
+      },
+      marketState: {
+        adx: regime.adx === null ? null : round(regime.adx, 2),
+        volatilityPercentile: regime.volatilityPercentile === null ? null : round(regime.volatilityPercentile, 1),
+        direction: regime.direction,
+      },
+      higherContext: higherMarket
+        ? {
+            regime: higherRegime?.state ?? 'unknown',
+            latestStrokeDirection: higherLatestStroke?.direction ?? 'none',
+            activeCenterHigh: higherActiveCenter ? round(higherActiveCenter.high, 8) : null,
+            activeCenterLow: higherActiveCenter ? round(higherActiveCenter.low, 8) : null,
+            biasLongPct: higherAnalysis?.bias.long ?? 0,
+          }
+        : null,
+      macd: {
+        dif: round(lastMacd.dif, 8),
+        dea: round(lastMacd.dea, 8),
+        hist: round(lastMacd.hist, 8),
+        hist3: macdTail.map((point) => round(point.hist, 8)),
+      },
+      confluence: confluence
+        ? {
+            macdDirection: confluence.macd.direction,
+            macdMomentum: confluence.macd.momentum,
+            volumeRatio: confluence.volume.ratio === null ? null : round(confluence.volume.ratio, 3),
+            volumeParticipation: confluence.volume.participation,
+            higherDirection: confluence.higher.direction,
+            longStatus: confluence.long.status,
+            shortStatus: confluence.short.status,
+          }
+        : null,
+      signals: recentSignals.map((signal) => ({
+        side: signal.side,
+        type: signal.type,
+        price: round(signal.price, 8),
+        confirmed: signal.confirmed,
+      })),
       chanContext: {
         latestStrokeDirection: latestStroke?.direction ?? 'none',
         strokeConfirmLagBars: latestStroke ? Math.max(0, latestStroke.confirmedAt - latestStroke.to.index) : 0,
@@ -471,7 +653,8 @@ export function buildAiFeatureSnapshot(input: BuildFeatureInput): FeatureResult 
         activeCenterLow: centerRange ? round(centerRange.low, 8) : null,
         priceVsCenter: priceVsCenter(close, centerRange),
       },
-      tradePlan: plan ? { ...plan.plan, entryLow: round(plan.plan.entryLow, 8), entryHigh: round(plan.plan.entryHigh, 8), stopLoss: round(plan.plan.stopLoss, 8), tp1: round(plan.plan.tp1, 8), tp2: plan.plan.tp2 === null ? null : round(plan.plan.tp2, 8), rrTp1: round(plan.plan.rrTp1, 3) } : null,
+      tradePlan: plan ? roundPlan(plan) : null,
+      plans: plans.map(roundPlan),
       breakoutFlow: {
         activeBuyRatio: input.activeBuyRatio ?? null,
         vwapAligned: input.vwapAligned ?? null,
@@ -507,7 +690,7 @@ export function buildAiFeatureSnapshot(input: BuildFeatureInput): FeatureResult 
     return { ok: false, code: 'NO_DIRECTION', detail: '工作台当前没有可执行候选计划（tradePlan=null）', diagnostics };
   }
 
-  return { ok: true, snapshot, plan, diagnostics };
+  return { ok: true, snapshot, plan, plans, diagnostics };
 }
 
 function round(value: number, digits: number): number {

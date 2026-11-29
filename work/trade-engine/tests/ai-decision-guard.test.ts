@@ -30,6 +30,26 @@ const SNAPSHOT: AiFeatureSnapshot = {
     primaryDirection: 'long',
     structureBiasLongPct: 67,
     structureBiasShortPct: 33,
+    toolDecision: { direction: 'long', state: 'tracking', biasLabel: '结构偏多' },
+    marketState: { adx: 28.4, volatilityPercentile: 62, direction: 'long' },
+    higherContext: {
+      regime: 'trend',
+      latestStrokeDirection: 'up',
+      activeCenterHigh: null,
+      activeCenterLow: null,
+      biasLongPct: 64,
+    },
+    macd: { dif: 12.3, dea: 9.8, hist: 2.5, hist3: [1.2, 1.9, 2.5] },
+    confluence: {
+      macdDirection: 'long',
+      macdMomentum: 'strengthening',
+      volumeRatio: 1.18,
+      volumeParticipation: 'normal',
+      higherDirection: 'long',
+      longStatus: 'aligned',
+      shortStatus: 'opposed',
+    },
+    signals: [{ side: 'long', type: 'second-buy', price: 3450.2, confirmed: true }],
     chanContext: {
       latestStrokeDirection: 'up',
       strokeConfirmLagBars: 13,
@@ -46,7 +66,25 @@ const SNAPSHOT: AiFeatureSnapshot = {
       tp2: null,
       rrTp1: 1.5,
       setupType: '近端结构突破',
+      status: 'triggered',
+      priority: 'primary',
+      ageBars: 2,
     },
+    plans: [
+      {
+        direction: 'LONG',
+        entryLow: 3473.1,
+        entryHigh: 3477.4,
+        stopLoss: 3408.34,
+        tp1: 3585.47,
+        tp2: null,
+        rrTp1: 1.5,
+        setupType: '近端结构突破',
+        status: 'triggered',
+        priority: 'primary',
+        ageBars: 2,
+      },
+    ],
     breakoutFlow: { activeBuyRatio: null, vwapAligned: null },
   },
   recentBars20: Array.from({ length: 20 }, (_, index) => ({
@@ -335,7 +373,11 @@ test('prompt 里包含版本号、计划方向与全部关键字段，且特征 
   const prompt = buildPrompt(SNAPSHOT);
   assert.match(prompt.system, /TW-EXEC-REVIEWER/);
   assert.match(prompt.system, /tw-ai-prompt-v1\.0\.0/);
-  assert.match(prompt.user, /PLAN dir=LONG/);
+  assert.match(prompt.user, /PLAN_L zone=/);
+  assert.match(prompt.user, /PLAN_PREF dir=LONG/);
+  assert.match(prompt.user, /CONFLUENCE macd=long\/strengthening/);
+  assert.match(prompt.user, /MACD dif=12.3/);
+  assert.match(prompt.user, /TOOL dir=long/);
   assert.match(prompt.user, /confirmLagBars=13/);
   assert.match(prompt.user, /BARS20/);
   assert.ok(prompt.estimatedFeatureTokens < 2500, `特征 token=${prompt.estimatedFeatureTokens}`);

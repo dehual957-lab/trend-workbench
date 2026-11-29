@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node --experimental-strip-types src/index.ts",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
-    "test:unit": "node --experimental-strip-types --test tests/ai-decision-guard.test.ts tests/feature-builder.test.ts tests/position-sizer-200u.test.ts tests/config.test.ts tests/db-migrations.test.ts tests/risk-guard.test.ts tests/stale-guard.test.ts tests/broker-signing.test.ts tests/counterfactual.test.ts tests/reconciler.test.ts tests/engine-state-machine.test.ts tests/fee-backfill.test.ts tests/reconciler-safety.test.ts tests/market-feed.test.ts tests/api-control.test.ts tests/api-queries.test.ts tests/control-race.test.ts",
+    "test:unit": "node --experimental-strip-types --test tests/ai-decision-guard.test.ts tests/feature-builder.test.ts tests/position-sizer-200u.test.ts tests/config.test.ts tests/db-migrations.test.ts tests/risk-guard.test.ts tests/stale-guard.test.ts tests/broker-signing.test.ts tests/counterfactual.test.ts tests/reconciler.test.ts tests/engine-state-machine.test.ts tests/fee-backfill.test.ts tests/reconciler-safety.test.ts tests/market-feed.test.ts tests/api-control.test.ts tests/api-queries.test.ts tests/control-race.test.ts tests/taker-flow.test.ts",
     "test:chaos": "node --experimental-strip-types --test tests/chaos-fault-injection.test.ts",
     "typecheck": "tsc --noEmit",
     "preflight": "node --experimental-strip-types scripts/preflight-check.ts",

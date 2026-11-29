@@ -839,10 +839,11 @@ export class MockBinanceServer {
     return this.json(res, 200, this.algoPayload(order));
   }
 
-  /** 把请求 prompt 里的 PLAN dir 回显成动作：让 mock 对任何确定性行情序列都自洽。 */
+  /** 把请求 prompt 里的首选计划方向回显成动作：让 mock 对任何确定性行情序列都自洽。 */
   private planEcho(body: string): Record<string, unknown> {
-    const match = /PLAN dir=(LONG|SHORT)/.exec(body);
-    const action = match?.[1] ?? 'HOLD';
+    const preferred = /PLAN_PREF dir=(LONG|SHORT)/.exec(body)?.[1];
+    const side = /PLAN_(L|S) zone=/.exec(body)?.[1];
+    const action = preferred ?? (side === 'L' ? 'LONG' : side === 'S' ? 'SHORT' : 'HOLD');
     return {
       action,
       confidence: 0.86,

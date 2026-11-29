@@ -48,7 +48,7 @@ function expectCode(fn: () => unknown, code: string) {
   assert.fail(`期望抛出 ${code}，但没有抛错`);
 }
 
-test('默认配置可加载：PAPER + 200U + ETH/SOL 启用 + BTC 关闭', () => {
+test('默认配置可加载：PAPER + 200U + BTC/ETH/SOL 全部启用', () => {
   const config = load(() => {});
   assert.equal(config.mode, 'PAPER');
   assert.equal(config.live.accountEquityUsd, 200);
@@ -64,9 +64,9 @@ test('默认配置可加载：PAPER + 200U + ETH/SOL 启用 + BTC 关闭', () =>
   assert.equal(config.live.reconcileIntervalMs, 60000);
   assert.equal(config.live.entryDelayMs, 5000);
   assert.equal(config.live.ai.timeoutMs, 15000);
-  assert.equal(config.live.ai.promptVersion, 'tw-ai-prompt-v1.0.1');
+  assert.equal(config.live.ai.promptVersion, 'tw-ai-prompt-v1.2.0');
   assert.equal(config.binance.baseUrl, `https://${TESTNET_HOST}`);
-  assert.deepEqual(enabledSymbols(config.live).map((s) => s.symbol), ['ETHUSDT', 'SOLUSDT']);
+  assert.deepEqual(enabledSymbols(config.live).map((s) => s.symbol), ['BTCUSDT', 'ETHUSDT', 'SOLUSDT']);
   assert.match(config.ai.promptVersion, /^tw-ai-prompt-v\d/);
 });
 

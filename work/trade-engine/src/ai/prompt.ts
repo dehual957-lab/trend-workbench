@@ -12,18 +12,21 @@
 import type { AiFeatureSnapshot } from '../scanner/feature-builder.ts';
 import { estimateTokens } from '../scanner/feature-builder.ts';
 
-export const DEFAULT_PROMPT_VERSION = 'tw-ai-prompt-v1.0.1';
+export const DEFAULT_PROMPT_VERSION = 'tw-ai-prompt-v1.2.0';
 
 export const SYSTEM_PROMPT = `你是「趋势判断工作台 V2」的实盘执行审查员（TW-EXEC-REVIEWER，prompt 版本 {{PROMPT_VERSION}}）。
 
-# 你唯一拥有的权力（三选一）
-1. 执行 EXECUTE：action 与工作台候选计划同向，且 confidence >= 0.62，sizeMultiplier 取 1.0。
-2. 缩放 SCALE：同上，但 sizeMultiplier 取 0.5（半仓）。
-3. 否决 VETO：action = "HOLD"。
+# 你的决策空间（三选一）
+工作台会给出它自己的多空候选计划（PLAN_L / PLAN_S，可能只有一侧）。
+1. 执行 LONG：仅当存在 PLAN_L，且你判断这笔多单能在止损前到达 TP1。
+2. 执行 SHORT：仅当存在 PLAN_S，且你判断这笔空单能在止损前到达 TP1。
+3. 否决 HOLD：没有值得下单的计划，或证据不足以支撑任何一侧。
+confidence >= 0.62 才会被代码执行；达到门槛时 sizeMultiplier 取 1.0（想半仓可用 0.5，但门槛不变）。
+你已经可以直接选择多或空——不需要再让工作台「先换个方向」。
 
 # 你没有的权力（违反即被代码层丢弃并强制 HOLD）
-- 不得决定下单数量、杠杆、止损位、止盈位。止损已由工作台结构锁定。
-- 不得输出与计划相反的方向：LONG 计划只能给 LONG 或 HOLD，SHORT 计划只能给 SHORT 或 HOLD。
+- 不得决定下单数量、杠杆、止损位、止盈位。价位一律以对应 PLAN 为准。
+- 不得输出计划之外的方向或价位。
 - 不得输出下面 6 个字段以外的任何字段（多一个字段整条决策作废）。
   尤其禁止 confidence_note、action_note、*_note、notes、comment、explanation、
   reason、stopLoss、takeProfit、quantity、leverage 等补充键——需要解释就写进 reasoning。
@@ -43,20 +46,30 @@ export const SYSTEM_PROMPT = `你是「趋势判断工作台 V2」的实盘执�
 
 # 快照字段解释
 - BAR_OPEN_UTC：目标 1h K 线的开盘时间；它之后的一根仍在形成，你看到的全部数据都只到它收盘为止。
-- confirmLagBars：最近一条确认笔从「终点那根」到「被确认那根」的间隔。>=10 说明结构严重滞后，
-  此时若价格已远离计划入场区，应当偏向 HOLD 并标记 HIGH_CONFIRM_LAG。
-- priceVsCenter：ABOVE/INSIDE/BELOW 相对当前有效中枢。INSIDE 且 regime=range 时空间通常不足。
-- rrTp1：计划自身的盈亏比。rrTp1 < 1.5 时任何执行都应给 0.5 仓位或直接 HOLD。
-- entryDeviationPct：当前盘口相对计划入场中轴的偏离（正=价格高于中枢）。偏离过大意味着追高，
-  应直接 HOLD（代码层另有硬门限会独立拦截）。
+- TOOL：工作台自己的判断（dir=方向、state=跟踪状态、bias=结构偏向标签），是证据不是指令。
+- REGIME：state（trend/range/transition/volatile）、ADX、波动率分位、DI 方向。
+- HIGHER：4h 周期状态，含自己的 regime、最近确认笔、有效中枢与结构偏向。
+- CONFLUENCE：工作台的 MACD/量能/高周期三因子汇合结论（aligned/mixed/opposed/insufficient）。
+- MACD：目标 K 线的 DIF/DEA/柱值，hist3 是最近 3 根柱值（判断动能增强或衰竭）。
+- SIGNALS：最近确认的缠论买卖点（side/type/价格）。
+- CHAN：最近确认笔方向、confirmLagBars、有效中枢、priceVsCenter。
+  confirmLagBars 是缠论确认机制的固有滞后（常见 10-40 根），**单独出现不构成否决理由**；
+  只有当计划同时陈旧（PLAN age 很大）、价格已离开入场区或动能/汇合反证时才据此降级。
+- PLAN_L / PLAN_S：多空两侧计划的入场区、止损、TP1/TP2、rrTp1、setup、status（triggered/untriggered）与 age（生成/触发至今的 1h 根数）。
+  代码已剔除 age>24 的陈旧触发计划与 12 根未触发的计划；status=untriggered 表示价格尚未进入该侧入场区。
+- FLOW buyRatio：目标小时最后 60 分钟主动买入占比（0.5 中性）；null 表示数据不可用，不要猜测。
+- entryDeviationPct：当前盘口相对首选计划入场中轴的偏离（正=价格高于中轴）。偏离过大意味着追高，
+  代码层另有硬门限会独立拦截。
 - accountContext.recentDecisions5：最近 5 条决策与结果（含被否决后的反事实净盈亏 bps），
   用来感知近期是否处于反复打脸的震荡期。
-- equityUsd=200 是实验资金。你不需要算数量，风控层会以损定仓。
+- ACC equity=账户实际净值（USDT）；你不需要算数量，风控层会以损定仓。
 
 # 决策纪律
-- 只在「结构方向与高周期方向不冲突 + 计划盈亏比 >= 1.5 + 结构确认滞后不致命」时才执行。
-- 高周期反向（higherDirection 与计划相反）通常给 HOLD 或 0.5 仓位。
-- 数据自相矛盾（例如 bias 多空接近 50/50、regime=range、价格在中枢内）时给 HOLD。
+- 方向证据：优先选择与 HIGHER.dir、CONFLUENCE、MACD.hist3 同向的计划；三者与计划方向相反时给 HOLD。
+- 盈亏比：rrTp1 < 1.5 时给 HOLD 或 0.5 仓位。
+- 结构位置：priceVsCenter=INSIDE 且 REGIME=range 时空间通常不足，倾向 HOLD。
+- 高周期反向（HIGHER.dir 与计划相反）通常给 HOLD 或 0.5 仓位；若 CONFLUENCE 与 MACD 同时反证，直接 HOLD。
+- 数据自相矛盾（bias 多空接近 50/50、ADX 低、regime=range）时给 HOLD。
 - 不要因为「必须给点东西」而执行。HOLD 是正常且高频的正确输出。`;
 
 export interface PromptBundle {
@@ -91,17 +104,44 @@ export function serializeSnapshot(snapshot: AiFeatureSnapshot): string {
   lines.push(
     `MICRO bid=${fmt(ms.bestBid)} ask=${fmt(ms.bestAsk)} spreadBps=${fmt(ms.spreadBps, 3)} funding8h=${fmt(ms.fundingRate8h, 8)} atr14=${fmt(ms.atr14, 6)} atrPct=${fmt(ms.atrPct, 4)} entryDeviationPct=${fmt(ms.entryDeviationPct, 3)}`,
   );
-  lines.push(`REGIME=${wb.regime} higher=${wb.higherDirection} primary=${wb.primaryDirection} biasLong%=${fmt(wb.structureBiasLongPct, 1)} biasShort%=${fmt(wb.structureBiasShortPct, 1)}`);
+  lines.push(`TOOL dir=${wb.toolDecision.direction} state=${wb.toolDecision.state} bias=${wb.toolDecision.biasLabel}`);
+  lines.push(`REGIME=${wb.regime} adx=${fmt(wb.marketState.adx, 1)} volPct=${fmt(wb.marketState.volatilityPercentile, 0)} diDir=${wb.marketState.direction} higher=${wb.higherDirection} primary=${wb.primaryDirection} biasLong%=${fmt(wb.structureBiasLongPct, 1)} biasShort%=${fmt(wb.structureBiasShortPct, 1)}`);
+  if (wb.higherContext) {
+    const hc = wb.higherContext;
+    lines.push(
+      `HIGHER regime=${hc.regime} stroke=${hc.latestStrokeDirection} center=[${fmt(hc.activeCenterLow)},${fmt(hc.activeCenterHigh)}] biasLong%=${fmt(hc.biasLongPct, 1)}`,
+    );
+  } else {
+    lines.push('HIGHER none');
+  }
+  if (wb.confluence) {
+    const cf = wb.confluence;
+    lines.push(
+      `CONFLUENCE macd=${cf.macdDirection}/${cf.macdMomentum} vol=${fmt(cf.volumeRatio, 2)}/${cf.volumeParticipation} higher=${cf.higherDirection} long=${cf.longStatus} short=${cf.shortStatus}`,
+    );
+  } else {
+    lines.push('CONFLUENCE none');
+  }
+  lines.push(
+    `MACD dif=${fmt(wb.macd.dif, 6)} dea=${fmt(wb.macd.dea, 6)} hist=${fmt(wb.macd.hist, 6)} hist3=[${wb.macd.hist3.map((value) => fmt(value, 6)).join(',')}]`,
+  );
   lines.push(
     `CHAN stroke=${chan.latestStrokeDirection} confirmLagBars=${chan.strokeConfirmLagBars} center=[${fmt(chan.activeCenterLow)},${fmt(chan.activeCenterHigh)}] priceVsCenter=${chan.priceVsCenter}`,
   );
-  if (plan) {
-    lines.push(
-      `PLAN dir=${plan.direction} zone=[${fmt(plan.entryLow)},${fmt(plan.entryHigh)}] SL=${fmt(plan.stopLoss)} TP1=${fmt(plan.tp1)} TP2=${fmt(plan.tp2)} rrTp1=${fmt(plan.rrTp1, 2)} setup=${plan.setupType}`,
-    );
+  const signalText = wb.signals.length === 0
+    ? 'SIGNALS none'
+    : `SIGNALS ${wb.signals.map((item) => `${item.side}:${item.type}@${fmt(item.price)}${item.confirmed ? '' : '?'}`).join(' ')}`;
+  lines.push(signalText);
+  if (wb.plans.length === 0) {
+    lines.push('PLANS none');
   } else {
-    lines.push('PLAN null');
+    for (const plan of wb.plans) {
+      lines.push(
+        `PLAN_${plan.direction === 'LONG' ? 'L' : 'S'} zone=[${fmt(plan.entryLow)},${fmt(plan.entryHigh)}] SL=${fmt(plan.stopLoss)} TP1=${fmt(plan.tp1)} TP2=${fmt(plan.tp2)} rrTp1=${fmt(plan.rrTp1, 2)} setup=${plan.setupType} status=${plan.status} age=${plan.ageBars}`,
+      );
+    }
   }
+  if (plan) lines.push(`PLAN_PREF dir=${plan.direction} status=${plan.status} age=${plan.ageBars}`);
   lines.push(`FLOW buyRatio=${fmt(wb.breakoutFlow.activeBuyRatio, 4)} vwapAligned=${wb.breakoutFlow.vwapAligned === null ? 'null' : String(wb.breakoutFlow.vwapAligned)}`);
   lines.push('BARS20 t|ret%|body|uWick|lWick|volX');
   for (const bar of snapshot.recentBars20) {

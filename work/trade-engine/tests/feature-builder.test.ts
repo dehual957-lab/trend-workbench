@@ -157,6 +157,10 @@ test('快照里每个工作台字段都能用 lib 原函数在同一条 K 线上
   assert.ok(chosen, '应当选出候选计划');
   assert.equal(result.plan.source, chosen!.source);
   assert.equal(result.plan.planId, chosen!.planId);
+  assert.ok(result.plans.length >= 1);
+  assert.equal(snapshot.workbenchSignals.plans.length, result.plans.length);
+  assert.equal(snapshot.workbenchSignals.plans[0]!.direction, chosen!.plan.direction);
+  assert.ok(snapshot.workbenchSignals.macd.hist3.length <= 3);
   assert.equal(snapshot.workbenchSignals.tradePlan!.direction, chosen!.plan.direction);
   assert.equal(snapshot.workbenchSignals.tradePlan!.entryLow, round(chosen!.plan.entryLow, 8));
   assert.equal(snapshot.workbenchSignals.tradePlan!.entryHigh, round(chosen!.plan.entryHigh, 8));

@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 1,
+  "phase": "phase0-cost-grid",
+  "data": {
+    "market": "crypto",
+    "symbol": "SOLUSDT",
+    "interval": "1h",
+    "source": "Binance 现货",
+    "closedBars": 17519,
+    "firstTime": 1732867200,
+    "lastTime": 1795932000,
+    "capturedAt": "2026-11-29T07:10:55.239Z"
+  },
+  "method": {
+    "entryMode": "market",
+    "chaseLimit": true,
+    "limitTtlBars": 2,
+    "pessimisticIntrabar": true,
+    "oosRatio": 0.3,
+    "warmupFraction": 0.4,
+    "warmupBars": 7007,
+    "splitIndex": 14365,
+    "analysisWindow": 800,
+    "fees": {
+      "feeBps": 8,
+      "slippageBps": 0,
+      "fundingBps8h": 0.05103849315068501
+    },
+    "positionPolicy": "one open position per instrument per block; earliest publication wins",
+    "exit": "frozen stop or target2; no partial target1 exit",
+    "note": "Observations are frozen from prefix-only analysis. Fees/slippage are per side; funding is charged over holding time. Statistics use one-unit notional without compounding."
+  },
+  "inSample": {
+    "label": "in-sample",
+    "startIndex": 7007,
+    "endIndex": 14364,
+    "startTime": 1758092400,
+    "endTime": 1784577600,
+    "bars": 7358,
+    "stats": {
+      "published": 4589,
+      "conditionsMet": 273,
+      "modeledEntries": 190,
+      "completed": 189,
+      "outcomesByStatus": {
+        "invalidated-before-entry": 970,
+        "missed-condition": 2146,
+        "ambiguous-confirmation": 1181,
+        "skipped-entry": 4,
+        "closed": 189,
+        "overlap-rejected": 78,
+        "expired": 18,
+        "skipped-chase-limit": 1,
+        "open": 1,
+        "untriggered": 1
+      },
+      "wins": 61,
+      "losses": 128,
+      "winRatePct": 32.27513227513227,
+      "profitFactor": 0.6349561391359245,
+      "netReturnPctSum": -39.560341923947945,
+      "meanNetReturnPct": -0.209313978433587,
+      "medianNetReturnPct": -0.6438653392744164,
+      "meanNetR": -0.35330304172895655,
+      "medianNetR": -1.199963376732465,
+      "sharpeAnnualized": -2.8383453825533485,
+      "maxDrawdownPct": 51.831692186835426,
+      "skippedChaseLimit": 1,
+      "limitTtlMissed": 4,
+      "ambiguousExits": 0,
+      "fundingPaidPct": 0.051867868664383567,
+      "sampleStatus": "unvalidated",
+      "minimumCompleted": 30
+    }
+  },
+  "outOfSample": {
+    "label": "out-of-sample",
+    "startIndex": 14365,
+    "endIndex": 17518,
+    "startTime": 1784581200,
+    "endTime": 1795932000,
+    "bars": 3154,
+    "stats": {
+      "published": 1899,
+      "conditionsMet": 109,
+      "modeledEntries": 75,
+      "completed": 75,
+      "outcomesByStatus": {
+        "missed-condition": 888,
+        "ambiguous-confirmation": 510,
+        "skipped-entry": 5,
+        "invalidated-before-entry": 382,
+        "closed": 75,
+        "overlap-rejected": 28,
+        "expired": 8,
+        "skipped-chase-limit": 1,
+        "untriggered": 2
+      },
+      "wins": 32,
+      "losses": 43,
+      "winRatePct": 42.66666666666667,
+      "profitFactor": 0.6936552673031915,
+      "netReturnPctSum": -9.563606767305432,
+      "meanNetReturnPct": -0.12751475689740577,
+      "medianNetReturnPct": -0.47615114742821313,
+      "meanNetR": -0.19484880459526213,
+      "medianNetR": -1.2044522689994526,
+      "sharpeAnnualized": -2.3789648519155366,
+      "maxDrawdownPct": 16.48176224407504,
+      "skippedChaseLimit": 1,
+      "limitTtlMissed": 5,
+      "ambiguousExits": 0,
+      "fundingPaidPct": 0.01996881044520552,
+      "sampleStatus": "unvalidated",
+      "minimumCompleted": 30
+    }
+  },
+  "gate": {
+    "oosCompleted": 75,
+    "oosCompletedThreshold": 200,
+    "oosMeanNetReturnPct": -0.12751475689740577,
+    "oosSharpeAnnualized": -2.3789648519155366,
+    "oosMaxDrawdownPct": 16.48176224407504,
+    "oosNetExpectancyPositive": false,
+    "oosSharpeAtLeast1_2": false,
+    "drawdownWithin15Pct": false,
+    "sampleLargeEnough": false,
+    "passes": false
+  },
+  "provenance": {
+    "inputSha256": "cc96ff3ab0182846d5b8332d5829bd236f4448facbb166eb7906ef1527b6fc16"
+  }
+}

@@ -1,0 +1,271 @@
+{
+  "schemaVersion": 2,
+  "phase": "phase0-repainting",
+  "generatedAt": "2026-11-29T07:30:18.497Z",
+  "dataset": {
+    "market": "crypto",
+    "symbol": "BTCUSDT",
+    "interval": "1h",
+    "source": "Binance 现货",
+    "closedBars": 720,
+    "windowStart": "2026-11-20T03:00:00.000Z",
+    "windowEnd": "2026-11-29T06:00:00.000Z",
+    "samples": 220
+  },
+  "methodology": [
+    "Every t in [from..to] runs the production chain on candles[0..t] only: deriveHigherFromPrimary -> analyze -> buildForecast, with asOf set to the production availability time of bar t.",
+    "A single full-history analyze(candles[0..last]) run is the reference. Because buildForecast() needs a self-consistent snapshot and the engine stores no per-bar snapshot, \"retro plan at t\" cannot be rebuilt; the audit measures the structure revisions that cause plan repainting instead.",
+    "M1 counts confirmedAt - to.index for every confirmed stroke: how many bars of hindsight a stroke needed before the engine could use it.",
+    "M2/M3/M4 match structures by their raw index (centre.startIndex, signal.index, stroke.to.index) between the live snapshot and the full run.",
+    "M5 tracks consecutive ready plans: whether the anchor bar identified by the forecast changed, or the side flipped, between adjacent bars.",
+    "M6 compares the ready plan at t with the ready plan at t + median stroke confirmation lag, which quantifies 信号方向漂移 / 入场与止损点位偏移 over the hindsight window."
+  ],
+  "strokeConfirmationLag": {
+    "strokes": 59,
+    "meanBars": 13.35593220338983,
+    "medianBars": 13,
+    "p90Bars": 18.400000000000006,
+    "histogram": {
+      "5-8": 13,
+      ">8": 46
+    },
+    "confirmedLaterThanEndpointPct": 100
+  },
+  "centerRevision": {
+    "matched": 220,
+    "disappeared": 0,
+    "statusChanged": 0,
+    "disappearanceRatePct": 0,
+    "priceDriftPct": {
+      "mean": 0,
+      "median": 0,
+      "p90": 0,
+      "max": 0,
+      "samples": 220
+    }
+  },
+  "signalSurvival": {
+    "liveSignals": 220,
+    "survived": 220,
+    "disappeared": 0,
+    "disappearanceRatePct": 0
+  },
+  "strokeEndpointRevision": {
+    "checked": 10860,
+    "missing": 0,
+    "priceRewritten": 0,
+    "rewriteRatePct": 0,
+    "missingRatePct": 0,
+    "maxDriftPct": 0
+  },
+  "planStability": {
+    "readyPlans": 155,
+    "windowBars": 220,
+    "anchorChurnPct": 67.53246753246754,
+    "sideFlipPct": 0
+  },
+  "lagComparison": {
+    "lagBars": 13,
+    "pairs": 97,
+    "directionDriftPct": 0,
+    "triggerOffsetPct": {
+      "mean": 1.7374296226611632,
+      "median": 1.233480029339205,
+      "p90": 4.353896985548568
+    },
+    "stopOffsetPct": {
+      "mean": 1.8137539817288915,
+      "median": 1.3529072870187062,
+      "p90": 4.0934661874694145
+    },
+    "note": "Plan at t compared with the plan at t+lagBars, where lagBars is the median stroke confirmation lag. A non-zero offset means the plan geometry that a decision at t relied on was still moving when the structures finalised."
+  },
+  "samples": {
+    "plans": [
+      {
+        "index": 500,
+        "time": 1795143600,
+        "side": "short",
+        "anchorTime": 1795017600,
+        "anchorChanged": false,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 501,
+        "time": 1795147200,
+        "side": "short",
+        "anchorTime": 1794704400,
+        "anchorChanged": true,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 502,
+        "time": 1795150800,
+        "side": "short",
+        "anchorTime": 1795039200,
+        "anchorChanged": true,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 503,
+        "time": 1795154400,
+        "side": "short",
+        "anchorTime": 1795017600,
+        "anchorChanged": true,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 504,
+        "time": 1795158000,
+        "side": "short",
+        "anchorTime": 1794704400,
+        "anchorChanged": true,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 505,
+        "time": 1795161600,
+        "side": "short",
+        "anchorTime": 1794704400,
+        "anchorChanged": false,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 506,
+        "time": 1795165200,
+        "side": "short",
+        "anchorTime": 1794704400,
+        "anchorChanged": false,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 507,
+        "time": 1795168800,
+        "side": "short",
+        "anchorTime": 1795017600,
+        "anchorChanged": true,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 508,
+        "time": 1795172400,
+        "side": "short",
+        "anchorTime": 1794704400,
+        "anchorChanged": true,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 509,
+        "time": 1795176000,
+        "side": "short",
+        "anchorTime": 1794704400,
+        "anchorChanged": false,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 510,
+        "time": 1795179600,
+        "side": "short",
+        "anchorTime": 1794704400,
+        "anchorChanged": false,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 511,
+        "time": 1795183200,
+        "side": "short",
+        "anchorTime": 1794704400,
+        "anchorChanged": false,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 512,
+        "time": 1795186800,
+        "side": "short",
+        "anchorTime": 0,
+        "anchorChanged": true,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 513,
+        "time": 1795190400,
+        "side": "short",
+        "anchorTime": 0,
+        "anchorChanged": false,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 514,
+        "time": 1795194000,
+        "side": "short",
+        "anchorTime": 0,
+        "anchorChanged": false,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 518,
+        "time": 1795208400,
+        "side": "short",
+        "anchorTime": 1795201200,
+        "anchorChanged": true,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 519,
+        "time": 1795212000,
+        "side": "short",
+        "anchorTime": 1795201200,
+        "anchorChanged": false,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 520,
+        "time": 1795215600,
+        "side": "short",
+        "anchorTime": 1795208400,
+        "anchorChanged": true,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 521,
+        "time": 1795219200,
+        "side": "short",
+        "anchorTime": 1795208400,
+        "anchorChanged": false,
+        "sideFlipped": false,
+        "directionKey": "short"
+      },
+      {
+        "index": 522,
+        "time": 1795222800,
+        "side": "short",
+        "anchorTime": 1795208400,
+        "anchorChanged": false,
+        "sideFlipped": false,
+        "directionKey": "short"
+      }
+    ]
+  },
+  "provenance": {
+    "inputSha256": "d37257813b0e100202e11671cc52d8bc2a327ee4366aa2352e7cd98eb2050c1b",
+    "script": "scripts/audit-repainting.ts"
+  }
+}

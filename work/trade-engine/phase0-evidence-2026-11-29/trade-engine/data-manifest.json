@@ -1,0 +1,99 @@
+{
+  "generatedAt": "2026-11-29T07:10:23.581Z",
+  "years": 2,
+  "window": {
+    "start": "2024-11-29T07:10:23.580Z",
+    "end": "2026-11-29T07:10:23.580Z"
+  },
+  "files": [
+    {
+      "file": "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-cache\\BTCUSDT-1h.json",
+      "symbol": "BTCUSDT",
+      "interval": "1h",
+      "bars": 17519,
+      "firstTime": 1732867200,
+      "lastTime": 1795932000,
+      "sha256": "5e2b8676186464a85e23f826363d6e37a218834e49b7f99b2c72d6e9391c3f98",
+      "bytes": 2034678
+    },
+    {
+      "file": "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-cache\\BTCUSDT-4h.json",
+      "symbol": "BTCUSDT",
+      "interval": "4h",
+      "bars": 4379,
+      "firstTime": 1732867200,
+      "lastTime": 1795910400,
+      "sha256": "88959b7035d43fc629ce4ab3892145ba1ae986a7ba35742bffeb4673f5aade38",
+      "bytes": 511293
+    },
+    {
+      "file": "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-cache\\ETHUSDT-1h.json",
+      "symbol": "ETHUSDT",
+      "interval": "1h",
+      "bars": 17519,
+      "firstTime": 1732867200,
+      "lastTime": 1795932000,
+      "sha256": "24498ed776c58575abf18f4af5d0b2d9003dcaca56a0544a028a4bcb99355729",
+      "bytes": 1968792
+    },
+    {
+      "file": "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-cache\\ETHUSDT-4h.json",
+      "symbol": "ETHUSDT",
+      "interval": "4h",
+      "bars": 4379,
+      "firstTime": 1732867200,
+      "lastTime": 1795910400,
+      "sha256": "07c54af3658b48db7a4fcee5b73c233240ea2f6f623ba43ac8653247506ccd4d",
+      "bytes": 494494
+    },
+    {
+      "file": "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-cache\\SOLUSDT-1h.json",
+      "symbol": "SOLUSDT",
+      "interval": "1h",
+      "bars": 17519,
+      "firstTime": 1732867200,
+      "lastTime": 1795932000,
+      "sha256": "cc96ff3ab0182846d5b8332d5829bd236f4448facbb166eb7906ef1527b6fc16",
+      "bytes": 1883536
+    },
+    {
+      "file": "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-cache\\SOLUSDT-4h.json",
+      "symbol": "SOLUSDT",
+      "interval": "4h",
+      "bars": 4379,
+      "firstTime": 1732867200,
+      "lastTime": 1795910400,
+      "sha256": "0475d68e1410951114f68c72cb1697759170d1d0725dc3797a5e3609f0ebebc7",
+      "bytes": 473659
+    }
+  ],
+  "funding": [
+    {
+      "symbol": "BTCUSDT",
+      "count": 2190,
+      "meanBps": 0.4326593607305941,
+      "medianBps": 0.44725000000000004,
+      "p10Bps": -0.18219999999999997,
+      "p90Bps": 1,
+      "file": "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-cache\\BTCUSDT-funding.json"
+    },
+    {
+      "symbol": "ETHUSDT",
+      "count": 2190,
+      "meanBps": 0.3737715981735153,
+      "medianBps": 0.40515,
+      "p10Bps": -0.29669999999999996,
+      "p90Bps": 1,
+      "file": "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-cache\\ETHUSDT-funding.json"
+    },
+    {
+      "symbol": "SOLUSDT",
+      "count": 2190,
+      "meanBps": 0.05103849315068501,
+      "medianBps": 0.19175,
+      "p10Bps": -0.9695999999999999,
+      "p90Bps": 1,
+      "file": "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-cache\\SOLUSDT-funding.json"
+    }
+  ]
+}

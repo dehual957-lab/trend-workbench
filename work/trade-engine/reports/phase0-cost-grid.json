@@ -1,0 +1,2877 @@
+{
+  "schemaVersion": 1,
+  "phase": "phase0-cost-grid",
+  "generatedAt": "2026-11-29T07:29:04.853Z",
+  "contract": {
+    "spotFrictionBpsPerSide": [
+      14
+    ],
+    "contractFrictionBpsPerSide": [
+      8
+    ],
+    "fundingModel": "real 8h funding history, period mean applied over holding time",
+    "oosRatio": 0.3,
+    "warmupFraction": 0.4,
+    "windowBars": 800,
+    "pessimisticIntrabar": true
+  },
+  "datasets": [
+    {
+      "symbol": "BTCUSDT",
+      "interval": "1h",
+      "bars": 17519,
+      "first": "2024-11-29",
+      "last": "2026-11-29",
+      "rows": [
+        {
+          "runId": "BTCUSDT-1h-spot-5bps-market",
+          "symbol": "BTCUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 5,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 200,
+            "meanNetReturnPct": -0.09312558991937198,
+            "sharpeAnnualized": -2.2224849884804003,
+            "maxDrawdownPct": 20.25565743345219,
+            "winRatePct": 38
+          },
+          "outOfSample": {
+            "completed": 90,
+            "meanNetReturnPct": 0.08846921432178566,
+            "sharpeAnnualized": 2.0343391102074477,
+            "maxDrawdownPct": 5.744664830008711,
+            "winRatePct": 46.666666666666664,
+            "profitFactor": 1.382044772394235,
+            "netReturnPctSum": 7.962229288960709
+          },
+          "counts": {
+            "skippedChaseLimit": 3,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 2012,
+            "conditionsMet": 125
+          },
+          "gate": {
+            "oosCompleted": 90,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": 0.08846921432178566,
+            "oosSharpeAnnualized": 2.0343391102074477,
+            "oosMaxDrawdownPct": 5.744664830008711,
+            "oosNetExpectancyPositive": true,
+            "oosSharpeAtLeast1_2": true,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "BTCUSDT-1h-spot-5bps-limit_mid",
+          "symbol": "BTCUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 5,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 187,
+            "meanNetReturnPct": -0.12399008320643579,
+            "sharpeAnnualized": -3.0212004079904147,
+            "maxDrawdownPct": 24.882148225935218,
+            "winRatePct": 32.0855614973262
+          },
+          "outOfSample": {
+            "completed": 77,
+            "meanNetReturnPct": 0.036579494584534536,
+            "sharpeAnnualized": 0.8337571447267736,
+            "maxDrawdownPct": 4.891167720597471,
+            "winRatePct": 40.25974025974026,
+            "profitFactor": 1.1509419705306707,
+            "netReturnPctSum": 2.816621083009159
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 16,
+            "ambiguousExits": 0,
+            "published": 2012,
+            "conditionsMet": 125
+          },
+          "gate": {
+            "oosCompleted": 77,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": 0.036579494584534536,
+            "oosSharpeAnnualized": 0.8337571447267736,
+            "oosMaxDrawdownPct": 4.891167720597471,
+            "oosNetExpectancyPositive": true,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "BTCUSDT-1h-spot-10bps-market",
+          "symbol": "BTCUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 10,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 200,
+            "meanNetReturnPct": -0.19311430345579,
+            "sharpeAnnualized": -4.607942438213719,
+            "maxDrawdownPct": 39.452184263072176,
+            "winRatePct": 37.5
+          },
+          "outOfSample": {
+            "completed": 90,
+            "meanNetReturnPct": -0.011462918845488066,
+            "sharpeAnnualized": -0.2635249541686753,
+            "maxDrawdownPct": 10.785490399660034,
+            "winRatePct": 45.55555555555556,
+            "profitFactor": 0.9598063525205195,
+            "netReturnPctSum": -1.031662696093926
+          },
+          "counts": {
+            "skippedChaseLimit": 3,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 2012,
+            "conditionsMet": 125
+          },
+          "gate": {
+            "oosCompleted": 90,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.011462918845488066,
+            "oosSharpeAnnualized": -0.2635249541686753,
+            "oosMaxDrawdownPct": 10.785490399660034,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "BTCUSDT-1h-spot-10bps-limit_mid",
+          "symbol": "BTCUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 10,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 187,
+            "meanNetReturnPct": -0.22397177925473954,
+            "sharpeAnnualized": -5.456175664836847,
+            "maxDrawdownPct": 42.87752678633454,
+            "winRatePct": 31.550802139037433
+          },
+          "outOfSample": {
+            "completed": 77,
+            "meanNetReturnPct": -0.06333629733498904,
+            "sharpeAnnualized": -1.4431022614542162,
+            "maxDrawdownPct": 11.101740376183578,
+            "winRatePct": 40.25974025974026,
+            "profitFactor": 0.7903471825916368,
+            "netReturnPctSum": -4.876894894794156
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 16,
+            "ambiguousExits": 0,
+            "published": 2012,
+            "conditionsMet": 125
+          },
+          "gate": {
+            "oosCompleted": 77,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.06333629733498904,
+            "oosSharpeAnnualized": -1.4431022614542162,
+            "oosMaxDrawdownPct": 11.101740376183578,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "BTCUSDT-1h-spot-15bps-market",
+          "symbol": "BTCUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 15,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 200,
+            "meanNetReturnPct": -0.29310301699220803,
+            "sharpeAnnualized": -6.992550557813117,
+            "maxDrawdownPct": 58.76766863614065,
+            "winRatePct": 35.5
+          },
+          "outOfSample": {
+            "completed": 90,
+            "meanNetReturnPct": -0.11139505201276183,
+            "sharpeAnnualized": -2.560281499595551,
+            "maxDrawdownPct": 16.84426491888281,
+            "winRatePct": 42.22222222222222,
+            "profitFactor": 0.6736696368312388,
+            "netReturnPctSum": -10.025554681148565
+          },
+          "counts": {
+            "skippedChaseLimit": 3,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 2012,
+            "conditionsMet": 125
+          },
+          "gate": {
+            "oosCompleted": 90,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.11139505201276183,
+            "oosSharpeAnnualized": -2.560281499595551,
+            "oosMaxDrawdownPct": 16.84426491888281,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "BTCUSDT-1h-spot-15bps-limit_mid",
+          "symbol": "BTCUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 15,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 187,
+            "meanNetReturnPct": -0.3239534753030438,
+            "sharpeAnnualized": -7.890055969878675,
+            "maxDrawdownPct": 60.90786824174407,
+            "winRatePct": 30.481283422459892
+          },
+          "outOfSample": {
+            "completed": 77,
+            "meanNetReturnPct": -0.1632520892545127,
+            "sharpeAnnualized": -3.718311427451457,
+            "maxDrawdownPct": 17.599564468612968,
+            "winRatePct": 36.36363636363637,
+            "profitFactor": 0.5507540082603525,
+            "netReturnPctSum": -12.570410872597478
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 16,
+            "ambiguousExits": 0,
+            "published": 2012,
+            "conditionsMet": 125
+          },
+          "gate": {
+            "oosCompleted": 77,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.1632520892545127,
+            "oosSharpeAnnualized": -3.718311427451457,
+            "oosMaxDrawdownPct": 17.599564468612968,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "BTCUSDT-1h-spot-20bps-market",
+          "symbol": "BTCUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 20,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 200,
+            "meanNetReturnPct": -0.39309173052862634,
+            "sharpeAnnualized": -9.376308243248097,
+            "maxDrawdownPct": 78.61834610572527,
+            "winRatePct": 32
+          },
+          "outOfSample": {
+            "completed": 90,
+            "meanNetReturnPct": -0.21132718518003538,
+            "sharpeAnnualized": -4.8559299448383735,
+            "maxDrawdownPct": 23.942317029179133,
+            "winRatePct": 36.666666666666664,
+            "profitFactor": 0.4752832662707934,
+            "netReturnPctSum": -19.019446666203184
+          },
+          "counts": {
+            "skippedChaseLimit": 3,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 2012,
+            "conditionsMet": 125
+          },
+          "gate": {
+            "oosCompleted": 90,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.21132718518003538,
+            "oosSharpeAnnualized": -4.8559299448383735,
+            "oosMaxDrawdownPct": 23.942317029179133,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "BTCUSDT-1h-spot-20bps-limit_mid",
+          "symbol": "BTCUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 20,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 187,
+            "meanNetReturnPct": -0.4239351713513476,
+            "sharpeAnnualized": -10.322840611652662,
+            "maxDrawdownPct": 79.33762262256309,
+            "winRatePct": 28.342245989304814
+          },
+          "outOfSample": {
+            "completed": 77,
+            "meanNetReturnPct": -0.26316788117403644,
+            "sharpeAnnualized": -5.991871381865126,
+            "maxDrawdownPct": 24.097388561042365,
+            "winRatePct": 33.76623376623377,
+            "profitFactor": 0.3848207334482777,
+            "netReturnPctSum": -20.263926850400807
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 16,
+            "ambiguousExits": 0,
+            "published": 2012,
+            "conditionsMet": 125
+          },
+          "gate": {
+            "oosCompleted": 77,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.26316788117403644,
+            "oosSharpeAnnualized": -5.991871381865126,
+            "oosMaxDrawdownPct": 24.097388561042365,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "BTCUSDT-1h-contract-8bps-market",
+          "symbol": "BTCUSDT",
+          "interval": "1h",
+          "scenario": "contract",
+          "entryMode": "market",
+          "frictionBps": 8,
+          "fundingBps8h": 0.4326593607305941,
+          "inSample": {
+            "completed": 200,
+            "meanNetReturnPct": -0.15569854947957895,
+            "sharpeAnnualized": -3.714325323860175,
+            "maxDrawdownPct": 32.267886850858886,
+            "winRatePct": 38
+          },
+          "outOfSample": {
+            "completed": 90,
+            "meanNetReturnPct": 0.02575173099676383,
+            "sharpeAnnualized": 0.593152144761801,
+            "maxDrawdownPct": 8.888253296613975,
+            "winRatePct": 46.666666666666664,
+            "profitFactor": 1.0973146629862978,
+            "netReturnPctSum": 2.317655789708745
+          },
+          "counts": {
+            "skippedChaseLimit": 3,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 2012,
+            "conditionsMet": 125
+          },
+          "gate": {
+            "oosCompleted": 90,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": 0.02575173099676383,
+            "oosSharpeAnnualized": 0.593152144761801,
+            "oosMaxDrawdownPct": 8.888253296613975,
+            "oosNetExpectancyPositive": true,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "BTCUSDT-1h-contract-8bps-limit_mid",
+          "symbol": "BTCUSDT",
+          "interval": "1h",
+          "scenario": "contract",
+          "entryMode": "limit_mid",
+          "frictionBps": 8,
+          "fundingBps8h": 0.4326593607305941,
+          "inSample": {
+            "completed": 187,
+            "meanNetReturnPct": -0.18587343159262767,
+            "sharpeAnnualized": -4.529284771172693,
+            "maxDrawdownPct": 36.01739048774562,
+            "winRatePct": 32.0855614973262
+          },
+          "outOfSample": {
+            "completed": 77,
+            "meanNetReturnPct": -0.025076737460970815,
+            "sharpeAnnualized": -0.5719504776675475,
+            "maxDrawdownPct": 8.622132887613654,
+            "winRatePct": 40.25974025974026,
+            "profitFactor": 0.9100868208521,
+            "netReturnPctSum": -1.9309087844947528
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 16,
+            "ambiguousExits": 0,
+            "published": 2012,
+            "conditionsMet": 125
+          },
+          "gate": {
+            "oosCompleted": 77,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.025076737460970815,
+            "oosSharpeAnnualized": -0.5719504776675475,
+            "oosMaxDrawdownPct": 8.622132887613654,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        }
+      ]
+    },
+    {
+      "symbol": "BTCUSDT",
+      "interval": "4h",
+      "bars": 4379,
+      "first": "2024-11-29",
+      "last": "2026-11-29",
+      "rows": [
+        {
+          "runId": "BTCUSDT-4h-spot-5bps-market",
+          "symbol": "BTCUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 5,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 53,
+            "meanNetReturnPct": -0.11129318152245857,
+            "sharpeAnnualized": -0.7023566584836223,
+            "maxDrawdownPct": 8.747950605794518,
+            "winRatePct": 33.9622641509434
+          },
+          "outOfSample": {
+            "completed": 22,
+            "meanNetReturnPct": -0.4331435281980399,
+            "sharpeAnnualized": -4.683629007054694,
+            "maxDrawdownPct": 10.40327438542107,
+            "winRatePct": 22.727272727272727,
+            "profitFactor": 0.2869213505080125,
+            "netReturnPctSum": -9.529157620356878
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 567,
+            "conditionsMet": 29
+          },
+          "gate": {
+            "oosCompleted": 22,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.4331435281980399,
+            "oosSharpeAnnualized": -4.683629007054694,
+            "oosMaxDrawdownPct": 10.40327438542107,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "BTCUSDT-4h-spot-5bps-limit_mid",
+          "symbol": "BTCUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 5,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 47,
+            "meanNetReturnPct": -0.17952088586088713,
+            "sharpeAnnualized": -1.2412057320238816,
+            "maxDrawdownPct": 8.876287896712817,
+            "winRatePct": 27.659574468085108
+          },
+          "outOfSample": {
+            "completed": 20,
+            "meanNetReturnPct": -0.4400775206617228,
+            "sharpeAnnualized": -4.223571380381118,
+            "maxDrawdownPct": 9.718245205340581,
+            "winRatePct": 20,
+            "profitFactor": 0.29659406828660045,
+            "netReturnPctSum": -8.801550413234455
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 3,
+            "ambiguousExits": 0,
+            "published": 567,
+            "conditionsMet": 29
+          },
+          "gate": {
+            "oosCompleted": 20,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.4400775206617228,
+            "oosSharpeAnnualized": -4.223571380381118,
+            "oosMaxDrawdownPct": 9.718245205340581,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "BTCUSDT-4h-spot-10bps-market",
+          "symbol": "BTCUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 10,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 53,
+            "meanNetReturnPct": -0.21137243249823867,
+            "sharpeAnnualized": -1.3342068613586129,
+            "maxDrawdownPct": 11.41463854322056,
+            "winRatePct": 33.9622641509434
+          },
+          "outOfSample": {
+            "completed": 22,
+            "meanNetReturnPct": -0.5333017099393214,
+            "sharpeAnnualized": -5.765881716643111,
+            "maxDrawdownPct": 12.506267081695714,
+            "winRatePct": 22.727272727272727,
+            "profitFactor": 0.22127907037597458,
+            "netReturnPctSum": -11.73263761866507
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 567,
+            "conditionsMet": 29
+          },
+          "gate": {
+            "oosCompleted": 22,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.5333017099393214,
+            "oosSharpeAnnualized": -5.765881716643111,
+            "oosMaxDrawdownPct": 12.506267081695714,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "BTCUSDT-4h-spot-10bps-limit_mid",
+          "symbol": "BTCUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 10,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 47,
+            "meanNetReturnPct": -0.27952142330473123,
+            "sharpeAnnualized": -1.9328744258388013,
+            "maxDrawdownPct": 13.137506895322367,
+            "winRatePct": 27.659574468085108
+          },
+          "outOfSample": {
+            "completed": 20,
+            "meanNetReturnPct": -0.5402345039811898,
+            "sharpeAnnualized": -5.183860217549187,
+            "maxDrawdownPct": 11.62087627003302,
+            "winRatePct": 20,
+            "profitFactor": 0.23456977931968223,
+            "netReturnPctSum": -10.804690079623796
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 3,
+            "ambiguousExits": 0,
+            "published": 567,
+            "conditionsMet": 29
+          },
+          "gate": {
+            "oosCompleted": 20,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.5402345039811898,
+            "oosSharpeAnnualized": -5.183860217549187,
+            "oosMaxDrawdownPct": 11.62087627003302,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "BTCUSDT-4h-spot-15bps-market",
+          "symbol": "BTCUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 15,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 53,
+            "meanNetReturnPct": -0.31145168347401875,
+            "sharpeAnnualized": -1.9663060346615049,
+            "maxDrawdownPct": 16.506939224122995,
+            "winRatePct": 33.9622641509434
+          },
+          "outOfSample": {
+            "completed": 22,
+            "meanNetReturnPct": -0.6334598916806029,
+            "sharpeAnnualized": -6.8478442641366595,
+            "maxDrawdownPct": 14.60925977797036,
+            "winRatePct": 22.727272727272727,
+            "profitFactor": 0.1689701757657214,
+            "netReturnPctSum": -13.936117616973265
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 567,
+            "conditionsMet": 29
+          },
+          "gate": {
+            "oosCompleted": 22,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.6334598916806029,
+            "oosSharpeAnnualized": -6.8478442641366595,
+            "oosMaxDrawdownPct": 14.60925977797036,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "BTCUSDT-4h-spot-15bps-limit_mid",
+          "symbol": "BTCUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 15,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 47,
+            "meanNetReturnPct": -0.37952196074857514,
+            "sharpeAnnualized": -2.6247328701368757,
+            "maxDrawdownPct": 17.83753215518303,
+            "winRatePct": 27.659574468085108
+          },
+          "outOfSample": {
+            "completed": 20,
+            "meanNetReturnPct": -0.6403914873006571,
+            "sharpeAnnualized": -6.143795369018884,
+            "maxDrawdownPct": 13.523507334725466,
+            "winRatePct": 20,
+            "profitFactor": 0.1851964618487003,
+            "netReturnPctSum": -12.807829746013141
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 3,
+            "ambiguousExits": 0,
+            "published": 567,
+            "conditionsMet": 29
+          },
+          "gate": {
+            "oosCompleted": 20,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.6403914873006571,
+            "oosSharpeAnnualized": -6.143795369018884,
+            "oosMaxDrawdownPct": 13.523507334725466,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "BTCUSDT-4h-spot-20bps-market",
+          "symbol": "BTCUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 20,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 53,
+            "meanNetReturnPct": -0.4115309344497988,
+            "sharpeAnnualized": -2.59865393209507,
+            "maxDrawdownPct": 21.811139525839337,
+            "winRatePct": 33.9622641509434
+          },
+          "outOfSample": {
+            "completed": 22,
+            "meanNetReturnPct": -0.7336180734218846,
+            "sharpeAnnualized": -7.9295159959528885,
+            "maxDrawdownPct": 16.712252474245005,
+            "winRatePct": 22.727272727272727,
+            "profitFactor": 0.12630675985822412,
+            "netReturnPctSum": -16.13959761528146
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 567,
+            "conditionsMet": 29
+          },
+          "gate": {
+            "oosCompleted": 22,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.7336180734218846,
+            "oosSharpeAnnualized": -7.9295159959528885,
+            "oosMaxDrawdownPct": 16.712252474245005,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "BTCUSDT-4h-spot-20bps-limit_mid",
+          "symbol": "BTCUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 20,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 47,
+            "meanNetReturnPct": -0.4795224981924191,
+            "sharpeAnnualized": -3.316780659867648,
+            "maxDrawdownPct": 22.537557415043697,
+            "winRatePct": 27.659574468085108
+          },
+          "outOfSample": {
+            "completed": 20,
+            "meanNetReturnPct": -0.740548470620124,
+            "sharpeAnnualized": -7.103376387090947,
+            "maxDrawdownPct": 15.426138399417903,
+            "winRatePct": 20,
+            "profitFactor": 0.1449617323919546,
+            "netReturnPctSum": -14.81096941240248
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 3,
+            "ambiguousExits": 0,
+            "published": 567,
+            "conditionsMet": 29
+          },
+          "gate": {
+            "oosCompleted": 20,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.740548470620124,
+            "oosSharpeAnnualized": -7.103376387090947,
+            "oosMaxDrawdownPct": 15.426138399417903,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "BTCUSDT-4h-contract-8bps-market",
+          "symbol": "BTCUSDT",
+          "interval": "4h",
+          "scenario": "contract",
+          "entryMode": "market",
+          "frictionBps": 8,
+          "fundingBps8h": 0.4326593607305941,
+          "inSample": {
+            "completed": 53,
+            "meanNetReturnPct": -0.18236130073030973,
+            "sharpeAnnualized": -1.1565040112820049,
+            "maxDrawdownPct": 10.423533888732322,
+            "winRatePct": 33.9622641509434
+          },
+          "outOfSample": {
+            "completed": 22,
+            "meanNetReturnPct": -0.5037599262423937,
+            "sharpeAnnualized": -5.417520433761093,
+            "maxDrawdownPct": 11.894379464373074,
+            "winRatePct": 22.727272727272727,
+            "profitFactor": 0.2406564631175958,
+            "netReturnPctSum": -11.082718377332663
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 567,
+            "conditionsMet": 29
+          },
+          "gate": {
+            "oosCompleted": 22,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.5037599262423937,
+            "oosSharpeAnnualized": -5.417520433761093,
+            "oosMaxDrawdownPct": 11.894379464373074,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "BTCUSDT-4h-contract-8bps-limit_mid",
+          "symbol": "BTCUSDT",
+          "interval": "4h",
+          "scenario": "contract",
+          "entryMode": "limit_mid",
+          "frictionBps": 8,
+          "fundingBps8h": 0.4326593607305941,
+          "inSample": {
+            "completed": 47,
+            "meanNetReturnPct": -0.24693165056949412,
+            "sharpeAnnualized": -1.7147398822585522,
+            "maxDrawdownPct": 11.605787576766224,
+            "winRatePct": 27.659574468085108
+          },
+          "outOfSample": {
+            "completed": 20,
+            "meanNetReturnPct": -0.5080677439867364,
+            "sharpeAnnualized": -4.855524244771326,
+            "maxDrawdownPct": 11.017744510822713,
+            "winRatePct": 20,
+            "profitFactor": 0.25415093422785284,
+            "netReturnPctSum": -10.161354879734727
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 3,
+            "ambiguousExits": 0,
+            "published": 567,
+            "conditionsMet": 29
+          },
+          "gate": {
+            "oosCompleted": 20,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.5080677439867364,
+            "oosSharpeAnnualized": -4.855524244771326,
+            "oosMaxDrawdownPct": 11.017744510822713,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        }
+      ]
+    },
+    {
+      "symbol": "ETHUSDT",
+      "interval": "1h",
+      "bars": 17519,
+      "first": "2024-11-29",
+      "last": "2026-11-29",
+      "rows": [
+        {
+          "runId": "ETHUSDT-1h-spot-5bps-market",
+          "symbol": "ETHUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 5,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 221,
+            "meanNetReturnPct": -0.09425619103905214,
+            "sharpeAnnualized": -1.6403806709749722,
+            "maxDrawdownPct": 25.22546543409831,
+            "winRatePct": 36.199095022624434
+          },
+          "outOfSample": {
+            "completed": 86,
+            "meanNetReturnPct": -0.02507575133245261,
+            "sharpeAnnualized": -0.46023593100518057,
+            "maxDrawdownPct": 8.648942228846446,
+            "winRatePct": 37.2093023255814,
+            "profitFactor": 0.9293100760090124,
+            "netReturnPctSum": -2.1565146145909244
+          },
+          "counts": {
+            "skippedChaseLimit": 2,
+            "limitTtlMissed": 1,
+            "ambiguousExits": 0,
+            "published": 2095,
+            "conditionsMet": 122
+          },
+          "gate": {
+            "oosCompleted": 86,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.02507575133245261,
+            "oosSharpeAnnualized": -0.46023593100518057,
+            "oosMaxDrawdownPct": 8.648942228846446,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "ETHUSDT-1h-spot-5bps-limit_mid",
+          "symbol": "ETHUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 5,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 214,
+            "meanNetReturnPct": -0.19534538174927701,
+            "sharpeAnnualized": -4.01156862613385,
+            "maxDrawdownPct": 44.1424799008812,
+            "winRatePct": 27.570093457943923
+          },
+          "outOfSample": {
+            "completed": 84,
+            "meanNetReturnPct": 0.003787371402608631,
+            "sharpeAnnualized": 0.06559196376524133,
+            "maxDrawdownPct": 6.278240173375495,
+            "winRatePct": 34.523809523809526,
+            "profitFactor": 1.0109682999212746,
+            "netReturnPctSum": 0.31813919781912503
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 10,
+            "ambiguousExits": 0,
+            "published": 2095,
+            "conditionsMet": 122
+          },
+          "gate": {
+            "oosCompleted": 84,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": 0.003787371402608631,
+            "oosSharpeAnnualized": 0.06559196376524133,
+            "oosMaxDrawdownPct": 6.278240173375495,
+            "oosNetExpectancyPositive": true,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "ETHUSDT-1h-spot-10bps-market",
+          "symbol": "ETHUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 10,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 221,
+            "meanNetReturnPct": -0.19418329952001565,
+            "sharpeAnnualized": -3.3795661039687306,
+            "maxDrawdownPct": 44.806945631849814,
+            "winRatePct": 36.199095022624434
+          },
+          "outOfSample": {
+            "completed": 86,
+            "meanNetReturnPct": -0.12506371970811975,
+            "sharpeAnnualized": -2.296046496478339,
+            "maxDrawdownPct": 15.124406066545939,
+            "winRatePct": 37.2093023255814,
+            "profitFactor": 0.7003909943844369,
+            "netReturnPctSum": -10.755479894898299
+          },
+          "counts": {
+            "skippedChaseLimit": 2,
+            "limitTtlMissed": 1,
+            "ambiguousExits": 0,
+            "published": 2095,
+            "conditionsMet": 122
+          },
+          "gate": {
+            "oosCompleted": 86,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.12506371970811975,
+            "oosSharpeAnnualized": -2.296046496478339,
+            "oosMaxDrawdownPct": 15.124406066545939,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "ETHUSDT-1h-spot-10bps-limit_mid",
+          "symbol": "ETHUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 10,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 214,
+            "meanNetReturnPct": -0.2952400238579577,
+            "sharpeAnnualized": -6.062292460784839,
+            "maxDrawdownPct": 64.42033657052718,
+            "winRatePct": 27.570093457943923
+          },
+          "outOfSample": {
+            "completed": 84,
+            "meanNetReturnPct": -0.0961992238439554,
+            "sharpeAnnualized": -1.6665383741019113,
+            "maxDrawdownPct": 11.489769716109071,
+            "winRatePct": 34.523809523809526,
+            "profitFactor": 0.7657545370663869,
+            "netReturnPctSum": -8.080734802892254
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 10,
+            "ambiguousExits": 0,
+            "published": 2095,
+            "conditionsMet": 122
+          },
+          "gate": {
+            "oosCompleted": 84,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.0961992238439554,
+            "oosSharpeAnnualized": -1.6665383741019113,
+            "oosMaxDrawdownPct": 11.489769716109071,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "ETHUSDT-1h-spot-15bps-market",
+          "symbol": "ETHUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 15,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 221,
+            "meanNetReturnPct": -0.2941104080009793,
+            "sharpeAnnualized": -5.118864925900218,
+            "maxDrawdownPct": 66.03207615809873,
+            "winRatePct": 35.74660633484163
+          },
+          "outOfSample": {
+            "completed": 86,
+            "meanNetReturnPct": -0.2250516880837871,
+            "sharpeAnnualized": -4.132894715645079,
+            "maxDrawdownPct": 21.62463543603868,
+            "winRatePct": 33.72093023255814,
+            "profitFactor": 0.5326517489651129,
+            "netReturnPctSum": -19.35444517520569
+          },
+          "counts": {
+            "skippedChaseLimit": 2,
+            "limitTtlMissed": 1,
+            "ambiguousExits": 0,
+            "published": 2095,
+            "conditionsMet": 122
+          },
+          "gate": {
+            "oosCompleted": 86,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.2250516880837871,
+            "oosSharpeAnnualized": -4.132894715645079,
+            "oosMaxDrawdownPct": 21.62463543603868,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "ETHUSDT-1h-spot-15bps-limit_mid",
+          "symbol": "ETHUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 15,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 214,
+            "meanNetReturnPct": -0.39513466596663843,
+            "sharpeAnnualized": -8.112547801256683,
+            "maxDrawdownPct": 85.25923301751472,
+            "winRatePct": 27.102803738317753
+          },
+          "outOfSample": {
+            "completed": 84,
+            "meanNetReturnPct": -0.19618581909051946,
+            "sharpeAnnualized": -3.3997136854155348,
+            "maxDrawdownPct": 18.743925763973433,
+            "winRatePct": 33.33333333333333,
+            "profitFactor": 0.5885750876397008,
+            "netReturnPctSum": -16.479608803603636
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 10,
+            "ambiguousExits": 0,
+            "published": 2095,
+            "conditionsMet": 122
+          },
+          "gate": {
+            "oosCompleted": 84,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.19618581909051946,
+            "oosSharpeAnnualized": -3.3997136854155348,
+            "oosMaxDrawdownPct": 18.743925763973433,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "ETHUSDT-1h-spot-20bps-market",
+          "symbol": "ETHUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 20,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 221,
+            "meanNetReturnPct": -0.3940375164819428,
+            "sharpeAnnualized": -6.858275880616389,
+            "maxDrawdownPct": 87.81572004152085,
+            "winRatePct": 34.841628959276015
+          },
+          "outOfSample": {
+            "completed": 86,
+            "meanNetReturnPct": -0.3250396564594542,
+            "sharpeAnnualized": -5.970780518316088,
+            "maxDrawdownPct": 28.90382268795661,
+            "winRatePct": 31.3953488372093,
+            "profitFactor": 0.4080158670437731,
+            "netReturnPctSum": -27.953410455513062
+          },
+          "counts": {
+            "skippedChaseLimit": 2,
+            "limitTtlMissed": 1,
+            "ambiguousExits": 0,
+            "published": 2095,
+            "conditionsMet": 122
+          },
+          "gate": {
+            "oosCompleted": 86,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.3250396564594542,
+            "oosSharpeAnnualized": -5.970780518316088,
+            "oosMaxDrawdownPct": 28.90382268795661,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "ETHUSDT-1h-spot-20bps-limit_mid",
+          "symbol": "ETHUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 20,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 214,
+            "meanNetReturnPct": -0.495029308075319,
+            "sharpeAnnualized": -10.162333441822025,
+            "maxDrawdownPct": 106.43603524474598,
+            "winRatePct": 26.168224299065418
+          },
+          "outOfSample": {
+            "completed": 84,
+            "meanNetReturnPct": -0.29617241433708363,
+            "sharpeAnnualized": -5.133934069433301,
+            "maxDrawdownPct": 26.442537217051868,
+            "winRatePct": 30.952380952380953,
+            "profitFactor": 0.4567613953091863,
+            "netReturnPctSum": -24.878482804315027
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 10,
+            "ambiguousExits": 0,
+            "published": 2095,
+            "conditionsMet": 122
+          },
+          "gate": {
+            "oosCompleted": 84,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.29617241433708363,
+            "oosSharpeAnnualized": -5.133934069433301,
+            "oosMaxDrawdownPct": 26.442537217051868,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "ETHUSDT-1h-contract-8bps-market",
+          "symbol": "ETHUSDT",
+          "interval": "1h",
+          "scenario": "contract",
+          "entryMode": "market",
+          "frictionBps": 8,
+          "fundingBps8h": 0.3737715981735153,
+          "inSample": {
+            "completed": 221,
+            "meanNetReturnPct": -0.15608977048949746,
+            "sharpeAnnualized": -2.7176533268018073,
+            "maxDrawdownPct": 37.337846431973006,
+            "winRatePct": 36.199095022624434
+          },
+          "outOfSample": {
+            "completed": 86,
+            "meanNetReturnPct": -0.08726335395177878,
+            "sharpeAnnualized": -1.6019041786798704,
+            "maxDrawdownPct": 12.653732734616428,
+            "winRatePct": 37.2093023255814,
+            "profitFactor": 0.7783189919608546,
+            "netReturnPctSum": -7.504648439852976
+          },
+          "counts": {
+            "skippedChaseLimit": 2,
+            "limitTtlMissed": 1,
+            "ambiguousExits": 0,
+            "published": 2095,
+            "conditionsMet": 122
+          },
+          "gate": {
+            "oosCompleted": 86,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.08726335395177878,
+            "oosSharpeAnnualized": -1.6019041786798704,
+            "oosMaxDrawdownPct": 12.653732734616428,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "ETHUSDT-1h-contract-8bps-limit_mid",
+          "symbol": "ETHUSDT",
+          "interval": "1h",
+          "scenario": "contract",
+          "entryMode": "limit_mid",
+          "frictionBps": 8,
+          "fundingBps8h": 0.3737715981735153,
+          "inSample": {
+            "completed": 214,
+            "meanNetReturnPct": -0.25652880009016926,
+            "sharpeAnnualized": -5.270079990934515,
+            "maxDrawdownPct": 56.56102251693818,
+            "winRatePct": 27.570093457943923
+          },
+          "outOfSample": {
+            "completed": 84,
+            "meanNetReturnPct": -0.05755060846494283,
+            "sharpeAnnualized": -0.9966497020703465,
+            "maxDrawdownPct": 8.978728740258154,
+            "winRatePct": 34.523809523809526,
+            "profitFactor": 0.8506946243610497,
+            "netReturnPctSum": -4.834251111055198
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 10,
+            "ambiguousExits": 0,
+            "published": 2095,
+            "conditionsMet": 122
+          },
+          "gate": {
+            "oosCompleted": 84,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.05755060846494283,
+            "oosSharpeAnnualized": -0.9966497020703465,
+            "oosMaxDrawdownPct": 8.978728740258154,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        }
+      ]
+    },
+    {
+      "symbol": "ETHUSDT",
+      "interval": "4h",
+      "bars": 4379,
+      "first": "2024-11-29",
+      "last": "2026-11-29",
+      "rows": [
+        {
+          "runId": "ETHUSDT-4h-spot-5bps-market",
+          "symbol": "ETHUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 5,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 51,
+            "meanNetReturnPct": 0.011738983851461703,
+            "sharpeAnnualized": 0.05184220569759704,
+            "maxDrawdownPct": 15.356644371873356,
+            "winRatePct": 41.17647058823529
+          },
+          "outOfSample": {
+            "completed": 25,
+            "meanNetReturnPct": -0.12351033981074476,
+            "sharpeAnnualized": -0.8229237096606087,
+            "maxDrawdownPct": 5.8157185440994255,
+            "winRatePct": 36,
+            "profitFactor": 0.8064701527082289,
+            "netReturnPctSum": -3.087758495268619
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 542,
+            "conditionsMet": 32
+          },
+          "gate": {
+            "oosCompleted": 25,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.12351033981074476,
+            "oosSharpeAnnualized": -0.8229237096606087,
+            "oosMaxDrawdownPct": 5.8157185440994255,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "ETHUSDT-4h-spot-5bps-limit_mid",
+          "symbol": "ETHUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 5,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 49,
+            "meanNetReturnPct": -0.12171445043612705,
+            "sharpeAnnualized": -0.5428968069820271,
+            "maxDrawdownPct": 17.985438405838856,
+            "winRatePct": 34.69387755102041
+          },
+          "outOfSample": {
+            "completed": 23,
+            "meanNetReturnPct": -0.03359252258822368,
+            "sharpeAnnualized": -0.21456906345644505,
+            "maxDrawdownPct": 4.181365079759771,
+            "winRatePct": 34.78260869565217,
+            "profitFactor": 0.9414486888552009,
+            "netReturnPctSum": -0.7726280195291446
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 4,
+            "ambiguousExits": 0,
+            "published": 542,
+            "conditionsMet": 32
+          },
+          "gate": {
+            "oosCompleted": 23,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.03359252258822368,
+            "oosSharpeAnnualized": -0.21456906345644505,
+            "oosMaxDrawdownPct": 4.181365079759771,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "ETHUSDT-4h-spot-10bps-market",
+          "symbol": "ETHUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 10,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 51,
+            "meanNetReturnPct": -0.08816741372577724,
+            "sharpeAnnualized": -0.38941879977348626,
+            "maxDrawdownPct": 18.35038296893011,
+            "winRatePct": 41.17647058823529
+          },
+          "outOfSample": {
+            "completed": 25,
+            "meanNetReturnPct": -0.2235637797066694,
+            "sharpeAnnualized": -1.4898198835357075,
+            "maxDrawdownPct": 7.751772785237806,
+            "winRatePct": 36,
+            "profitFactor": 0.6815981454464486,
+            "netReturnPctSum": -5.589094492666735
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 542,
+            "conditionsMet": 32
+          },
+          "gate": {
+            "oosCompleted": 25,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.2235637797066694,
+            "oosSharpeAnnualized": -1.4898198835357075,
+            "oosMaxDrawdownPct": 7.751772785237806,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "ETHUSDT-4h-spot-10bps-limit_mid",
+          "symbol": "ETHUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 10,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 49,
+            "meanNetReturnPct": -0.22165071472025463,
+            "sharpeAnnualized": -0.9887631812089241,
+            "maxDrawdownPct": 21.288287167849248,
+            "winRatePct": 34.69387755102041
+          },
+          "outOfSample": {
+            "completed": 23,
+            "meanNetReturnPct": -0.1336562379622237,
+            "sharpeAnnualized": -0.8538345387699067,
+            "maxDrawdownPct": 5.533759480840748,
+            "winRatePct": 34.78260869565217,
+            "profitFactor": 0.7908091375802467,
+            "netReturnPctSum": -3.0740934731311453
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 4,
+            "ambiguousExits": 0,
+            "published": 542,
+            "conditionsMet": 32
+          },
+          "gate": {
+            "oosCompleted": 23,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.1336562379622237,
+            "oosSharpeAnnualized": -0.8538345387699067,
+            "oosMaxDrawdownPct": 5.533759480840748,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "ETHUSDT-4h-spot-15bps-market",
+          "symbol": "ETHUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 15,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 51,
+            "meanNetReturnPct": -0.18807381130301598,
+            "sharpeAnnualized": -0.8307931195520457,
+            "maxDrawdownPct": 21.344121565986857,
+            "winRatePct": 41.17647058823529
+          },
+          "outOfSample": {
+            "completed": 25,
+            "meanNetReturnPct": -0.32361721960259404,
+            "sharpeAnnualized": -2.1569492550209937,
+            "maxDrawdownPct": 10.151926260967969,
+            "winRatePct": 36,
+            "profitFactor": 0.5775723102506747,
+            "netReturnPctSum": -8.09043049006485
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 542,
+            "conditionsMet": 32
+          },
+          "gate": {
+            "oosCompleted": 25,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.32361721960259404,
+            "oosSharpeAnnualized": -2.1569492550209937,
+            "oosMaxDrawdownPct": 10.151926260967969,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "ETHUSDT-4h-spot-15bps-limit_mid",
+          "symbol": "ETHUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 15,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 49,
+            "meanNetReturnPct": -0.32158697900438227,
+            "sharpeAnnualized": -1.4347278010125548,
+            "maxDrawdownPct": 24.68486505297357,
+            "winRatePct": 34.69387755102041
+          },
+          "outOfSample": {
+            "completed": 23,
+            "meanNetReturnPct": -0.23371995333622378,
+            "sharpeAnnualized": -1.4932763383718086,
+            "maxDrawdownPct": 7.720873045791023,
+            "winRatePct": 34.78260869565217,
+            "profitFactor": 0.6680643252479611,
+            "netReturnPctSum": -5.375558926733147
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 4,
+            "ambiguousExits": 0,
+            "published": 542,
+            "conditionsMet": 32
+          },
+          "gate": {
+            "oosCompleted": 23,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.23371995333622378,
+            "oosSharpeAnnualized": -1.4932763383718086,
+            "oosMaxDrawdownPct": 7.720873045791023,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "ETHUSDT-4h-spot-20bps-market",
+          "symbol": "ETHUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 20,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 51,
+            "meanNetReturnPct": -0.287980208880255,
+            "sharpeAnnualized": -1.2722804901984586,
+            "maxDrawdownPct": 24.337860163043615,
+            "winRatePct": 41.17647058823529
+          },
+          "outOfSample": {
+            "completed": 25,
+            "meanNetReturnPct": -0.42367065949851856,
+            "sharpeAnnualized": -2.824311510321645,
+            "maxDrawdownPct": 12.552079736698127,
+            "winRatePct": 36,
+            "profitFactor": 0.48957470199936454,
+            "netReturnPctSum": -10.591766487462964
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 542,
+            "conditionsMet": 32
+          },
+          "gate": {
+            "oosCompleted": 25,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.42367065949851856,
+            "oosSharpeAnnualized": -2.824311510321645,
+            "oosMaxDrawdownPct": 12.552079736698127,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "ETHUSDT-4h-spot-20bps-limit_mid",
+          "symbol": "ETHUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 20,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 49,
+            "meanNetReturnPct": -0.42152324328850993,
+            "sharpeAnnualized": -1.8807903822207401,
+            "maxDrawdownPct": 28.0814429380979,
+            "winRatePct": 34.69387755102041
+          },
+          "outOfSample": {
+            "completed": 23,
+            "meanNetReturnPct": -0.3337836687102239,
+            "sharpeAnnualized": -2.132894095411777,
+            "maxDrawdownPct": 9.921013855367457,
+            "winRatePct": 34.78260869565217,
+            "profitFactor": 0.5661227121070249,
+            "netReturnPctSum": -7.6770243803351494
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 4,
+            "ambiguousExits": 0,
+            "published": 542,
+            "conditionsMet": 32
+          },
+          "gate": {
+            "oosCompleted": 23,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.3337836687102239,
+            "oosSharpeAnnualized": -2.132894095411777,
+            "oosMaxDrawdownPct": 9.921013855367457,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "ETHUSDT-4h-contract-8bps-market",
+          "symbol": "ETHUSDT",
+          "interval": "4h",
+          "scenario": "contract",
+          "entryMode": "market",
+          "frictionBps": 8,
+          "fundingBps8h": 0.3737715981735153,
+          "inSample": {
+            "completed": 51,
+            "meanNetReturnPct": -0.05513062254339094,
+            "sharpeAnnualized": -0.2437296347537075,
+            "maxDrawdownPct": 17.345379903166773,
+            "winRatePct": 41.17647058823529
+          },
+          "outOfSample": {
+            "completed": 25,
+            "meanNetReturnPct": -0.1892237320405369,
+            "sharpeAnnualized": -1.2605179024700883,
+            "maxDrawdownPct": 6.93000688626994,
+            "winRatePct": 36,
+            "profitFactor": 0.7218231556900637,
+            "netReturnPctSum": -4.730593301013423
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 542,
+            "conditionsMet": 32
+          },
+          "gate": {
+            "oosCompleted": 25,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.1892237320405369,
+            "oosSharpeAnnualized": -1.2605179024700883,
+            "oosMaxDrawdownPct": 6.93000688626994,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "ETHUSDT-4h-contract-8bps-limit_mid",
+          "symbol": "ETHUSDT",
+          "interval": "4h",
+          "scenario": "contract",
+          "entryMode": "limit_mid",
+          "frictionBps": 8,
+          "fundingBps8h": 0.3737715981735153,
+          "inSample": {
+            "completed": 49,
+            "meanNetReturnPct": -0.1864055639222685,
+            "sharpeAnnualized": -0.8323161860561717,
+            "maxDrawdownPct": 20.058607215169378,
+            "winRatePct": 34.69387755102041
+          },
+          "outOfSample": {
+            "completed": 23,
+            "meanNetReturnPct": -0.09671843023231791,
+            "sharpeAnnualized": -0.6179532402418884,
+            "maxDrawdownPct": 4.87895074368462,
+            "winRatePct": 34.78260869565217,
+            "profitFactor": 0.8426605955586058,
+            "netReturnPctSum": -2.224523895343312
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 4,
+            "ambiguousExits": 0,
+            "published": 542,
+            "conditionsMet": 32
+          },
+          "gate": {
+            "oosCompleted": 23,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.09671843023231791,
+            "oosSharpeAnnualized": -0.6179532402418884,
+            "oosMaxDrawdownPct": 4.87895074368462,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        }
+      ]
+    },
+    {
+      "symbol": "SOLUSDT",
+      "interval": "1h",
+      "bars": 17519,
+      "first": "2024-11-29",
+      "last": "2026-11-29",
+      "rows": [
+        {
+          "runId": "SOLUSDT-1h-spot-5bps-market",
+          "symbol": "SOLUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 5,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 189,
+            "meanNetReturnPct": -0.14906861194198473,
+            "sharpeAnnualized": -2.0214999115710564,
+            "maxDrawdownPct": 43.63294287650501,
+            "winRatePct": 32.27513227513227
+          },
+          "outOfSample": {
+            "completed": 75,
+            "meanNetReturnPct": -0.06726842206436169,
+            "sharpeAnnualized": -1.2549560107493156,
+            "maxDrawdownPct": 12.624843581056647,
+            "winRatePct": 42.66666666666667,
+            "profitFactor": 0.8237736667225647,
+            "netReturnPctSum": -5.045131654827127
+          },
+          "counts": {
+            "skippedChaseLimit": 1,
+            "limitTtlMissed": 5,
+            "ambiguousExits": 0,
+            "published": 1899,
+            "conditionsMet": 109
+          },
+          "gate": {
+            "oosCompleted": 75,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.06726842206436169,
+            "oosSharpeAnnualized": -1.2549560107493156,
+            "oosMaxDrawdownPct": 12.624843581056647,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "SOLUSDT-1h-spot-5bps-limit_mid",
+          "symbol": "SOLUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 5,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 189,
+            "meanNetReturnPct": -0.17098793355494674,
+            "sharpeAnnualized": -2.423222498417094,
+            "maxDrawdownPct": 45.82282959412595,
+            "winRatePct": 28.04232804232804
+          },
+          "outOfSample": {
+            "completed": 79,
+            "meanNetReturnPct": -0.06760624362025279,
+            "sharpeAnnualized": -1.2394293065383388,
+            "maxDrawdownPct": 17.163702895683155,
+            "winRatePct": 34.177215189873415,
+            "profitFactor": 0.8256096249816492,
+            "netReturnPctSum": -5.34089324599997
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 9,
+            "ambiguousExits": 0,
+            "published": 1899,
+            "conditionsMet": 109
+          },
+          "gate": {
+            "oosCompleted": 79,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.06760624362025279,
+            "oosSharpeAnnualized": -1.2394293065383388,
+            "oosMaxDrawdownPct": 17.163702895683155,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "SOLUSDT-1h-spot-10bps-market",
+          "symbol": "SOLUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 10,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 189,
+            "meanNetReturnPct": -0.24902016748209474,
+            "sharpeAnnualized": -3.376278004909092,
+            "maxDrawdownPct": 57.23064336832283,
+            "winRatePct": 32.27513227513227
+          },
+          "outOfSample": {
+            "completed": 75,
+            "meanNetReturnPct": -0.16723522877620836,
+            "sharpeAnnualized": -3.1200675169225787,
+            "maxDrawdownPct": 19.025395502297346,
+            "winRatePct": 42.66666666666667,
+            "profitFactor": 0.6190658908317923,
+            "netReturnPctSum": -12.542642158215626
+          },
+          "counts": {
+            "skippedChaseLimit": 1,
+            "limitTtlMissed": 5,
+            "ambiguousExits": 0,
+            "published": 1899,
+            "conditionsMet": 109
+          },
+          "gate": {
+            "oosCompleted": 75,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.16723522877620836,
+            "oosSharpeAnnualized": -3.1200675169225787,
+            "oosMaxDrawdownPct": 19.025395502297346,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "SOLUSDT-1h-spot-10bps-limit_mid",
+          "symbol": "SOLUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 10,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 189,
+            "meanNetReturnPct": -0.2709679819676893,
+            "sharpeAnnualized": -3.839440070373577,
+            "maxDrawdownPct": 59.623574041847576,
+            "winRatePct": 28.04232804232804
+          },
+          "outOfSample": {
+            "completed": 79,
+            "meanNetReturnPct": -0.16757042282960158,
+            "sharpeAnnualized": -3.072332395968808,
+            "maxDrawdownPct": 23.76207139352837,
+            "winRatePct": 34.177215189873415,
+            "profitFactor": 0.6304603695092259,
+            "netReturnPctSum": -13.238063403538526
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 9,
+            "ambiguousExits": 0,
+            "published": 1899,
+            "conditionsMet": 109
+          },
+          "gate": {
+            "oosCompleted": 79,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.16757042282960158,
+            "oosSharpeAnnualized": -3.072332395968808,
+            "oosMaxDrawdownPct": 23.76207139352837,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "SOLUSDT-1h-spot-15bps-market",
+          "symbol": "SOLUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 15,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 189,
+            "meanNetReturnPct": -0.34897172302220486,
+            "sharpeAnnualized": -4.73053217186037,
+            "maxDrawdownPct": 72.09463298230983,
+            "winRatePct": 32.27513227513227
+          },
+          "outOfSample": {
+            "completed": 75,
+            "meanNetReturnPct": -0.26720203548805493,
+            "sharpeAnnualized": -4.9853406613938835,
+            "maxDrawdownPct": 25.425947423538048,
+            "winRatePct": 41.333333333333336,
+            "profitFactor": 0.4617540433643925,
+            "netReturnPctSum": -20.040152661604118
+          },
+          "counts": {
+            "skippedChaseLimit": 1,
+            "limitTtlMissed": 5,
+            "ambiguousExits": 0,
+            "published": 1899,
+            "conditionsMet": 109
+          },
+          "gate": {
+            "oosCompleted": 75,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.26720203548805493,
+            "oosSharpeAnnualized": -4.9853406613938835,
+            "oosMaxDrawdownPct": 25.425947423538048,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "SOLUSDT-1h-spot-15bps-limit_mid",
+          "symbol": "SOLUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 15,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 189,
+            "meanNetReturnPct": -0.3709480303804318,
+            "sharpeAnnualized": -5.255148491394895,
+            "maxDrawdownPct": 74.71072971340206,
+            "winRatePct": 28.04232804232804
+          },
+          "outOfSample": {
+            "completed": 79,
+            "meanNetReturnPct": -0.26753460203895035,
+            "sharpeAnnualized": -4.905537193465767,
+            "maxDrawdownPct": 30.360439891373584,
+            "winRatePct": 34.177215189873415,
+            "profitFactor": 0.4847599292027068,
+            "netReturnPctSum": -21.135233561077076
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 9,
+            "ambiguousExits": 0,
+            "published": 1899,
+            "conditionsMet": 109
+          },
+          "gate": {
+            "oosCompleted": 79,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.26753460203895035,
+            "oosSharpeAnnualized": -4.905537193465767,
+            "oosMaxDrawdownPct": 30.360439891373584,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "SOLUSDT-1h-spot-20bps-market",
+          "symbol": "SOLUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 20,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 189,
+            "meanNetReturnPct": -0.4489232785623147,
+            "sharpeAnnualized": -6.084261859572369,
+            "maxDrawdownPct": 87.3023043097348,
+            "winRatePct": 32.27513227513227
+          },
+          "outOfSample": {
+            "completed": 75,
+            "meanNetReturnPct": -0.3671688421999017,
+            "sharpeAnnualized": -6.850774084184201,
+            "maxDrawdownPct": 32.01804559575387,
+            "winRatePct": 37.333333333333336,
+            "profitFactor": 0.3427379422368111,
+            "netReturnPctSum": -27.53766316499263
+          },
+          "counts": {
+            "skippedChaseLimit": 1,
+            "limitTtlMissed": 5,
+            "ambiguousExits": 0,
+            "published": 1899,
+            "conditionsMet": 109
+          },
+          "gate": {
+            "oosCompleted": 75,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.3671688421999017,
+            "oosSharpeAnnualized": -6.850774084184201,
+            "oosMaxDrawdownPct": 32.01804559575387,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "SOLUSDT-1h-spot-20bps-limit_mid",
+          "symbol": "SOLUSDT",
+          "interval": "1h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 20,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 189,
+            "meanNetReturnPct": -0.4709280787931743,
+            "sharpeAnnualized": -6.670347109365376,
+            "maxDrawdownPct": 91.20856794692575,
+            "winRatePct": 28.04232804232804
+          },
+          "outOfSample": {
+            "completed": 79,
+            "meanNetReturnPct": -0.36749878124829904,
+            "sharpeAnnualized": -6.739042443762356,
+            "maxDrawdownPct": 37.111136485327684,
+            "winRatePct": 30.37974683544304,
+            "profitFactor": 0.3742208406140655,
+            "netReturnPctSum": -29.032403718615626
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 9,
+            "ambiguousExits": 0,
+            "published": 1899,
+            "conditionsMet": 109
+          },
+          "gate": {
+            "oosCompleted": 79,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.36749878124829904,
+            "oosSharpeAnnualized": -6.739042443762356,
+            "oosMaxDrawdownPct": 37.111136485327684,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "SOLUSDT-1h-contract-8bps-market",
+          "symbol": "SOLUSDT",
+          "interval": "1h",
+          "scenario": "contract",
+          "entryMode": "market",
+          "frictionBps": 8,
+          "fundingBps8h": 0.05103849315068501,
+          "inSample": {
+            "completed": 189,
+            "meanNetReturnPct": -0.209313978433587,
+            "sharpeAnnualized": -2.8383453825533485,
+            "maxDrawdownPct": 51.831692186835426,
+            "winRatePct": 32.27513227513227
+          },
+          "outOfSample": {
+            "completed": 75,
+            "meanNetReturnPct": -0.12751475689740577,
+            "sharpeAnnualized": -2.3789648519155366,
+            "maxDrawdownPct": 16.48176224407504,
+            "winRatePct": 42.66666666666667,
+            "profitFactor": 0.6936552673031915,
+            "netReturnPctSum": -9.563606767305432
+          },
+          "counts": {
+            "skippedChaseLimit": 1,
+            "limitTtlMissed": 5,
+            "ambiguousExits": 0,
+            "published": 1899,
+            "conditionsMet": 109
+          },
+          "gate": {
+            "oosCompleted": 75,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.12751475689740577,
+            "oosSharpeAnnualized": -2.3789648519155366,
+            "oosMaxDrawdownPct": 16.48176224407504,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "SOLUSDT-1h-contract-8bps-limit_mid",
+          "symbol": "SOLUSDT",
+          "interval": "1h",
+          "scenario": "contract",
+          "entryMode": "limit_mid",
+          "frictionBps": 8,
+          "fundingBps8h": 0.05103849315068501,
+          "inSample": {
+            "completed": 189,
+            "meanNetReturnPct": -0.23116870717659366,
+            "sharpeAnnualized": -3.2759403492293724,
+            "maxDrawdownPct": 54.131219837758906,
+            "winRatePct": 28.04232804232804
+          },
+          "outOfSample": {
+            "completed": 79,
+            "meanNetReturnPct": -0.1277535335045408,
+            "sharpeAnnualized": -2.3423111816319735,
+            "maxDrawdownPct": 21.132867894903985,
+            "winRatePct": 34.177215189873415,
+            "profitFactor": 0.700977772930625,
+            "netReturnPctSum": -10.092529146858723
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 9,
+            "ambiguousExits": 0,
+            "published": 1899,
+            "conditionsMet": 109
+          },
+          "gate": {
+            "oosCompleted": 79,
+            "oosCompletedThreshold": 200,
+            "oosMeanNetReturnPct": -0.1277535335045408,
+            "oosSharpeAnnualized": -2.3423111816319735,
+            "oosMaxDrawdownPct": 21.132867894903985,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": false,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        }
+      ]
+    },
+    {
+      "symbol": "SOLUSDT",
+      "interval": "4h",
+      "bars": 4379,
+      "first": "2024-11-29",
+      "last": "2026-11-29",
+      "rows": [
+        {
+          "runId": "SOLUSDT-4h-spot-5bps-market",
+          "symbol": "SOLUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 5,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 59,
+            "meanNetReturnPct": -0.22849292020433215,
+            "sharpeAnnualized": -1.1222608127968516,
+            "maxDrawdownPct": 18.934902666075768,
+            "winRatePct": 32.20338983050847
+          },
+          "outOfSample": {
+            "completed": 11,
+            "meanNetReturnPct": -0.17039297600612568,
+            "sharpeAnnualized": -0.5286029470539567,
+            "maxDrawdownPct": 5.489648035574178,
+            "winRatePct": 36.36363636363637,
+            "profitFactor": 0.804470077571632,
+            "netReturnPctSum": -1.8743227360673824
+          },
+          "counts": {
+            "skippedChaseLimit": 2,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 418,
+            "conditionsMet": 13
+          },
+          "gate": {
+            "oosCompleted": 11,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.17039297600612568,
+            "oosSharpeAnnualized": -0.5286029470539567,
+            "oosMaxDrawdownPct": 5.489648035574178,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "SOLUSDT-4h-spot-5bps-limit_mid",
+          "symbol": "SOLUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 5,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 57,
+            "meanNetReturnPct": -0.29621925068550536,
+            "sharpeAnnualized": -1.5448167368331536,
+            "maxDrawdownPct": 22.35576983916129,
+            "winRatePct": 28.07017543859649
+          },
+          "outOfSample": {
+            "completed": 11,
+            "meanNetReturnPct": -0.37324702960130673,
+            "sharpeAnnualized": -1.157525495538012,
+            "maxDrawdownPct": 6.63269884310668,
+            "winRatePct": 27.27272727272727,
+            "profitFactor": 0.6156909284818018,
+            "netReturnPctSum": -4.105717325614374
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 1,
+            "ambiguousExits": 0,
+            "published": 418,
+            "conditionsMet": 13
+          },
+          "gate": {
+            "oosCompleted": 11,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.37324702960130673,
+            "oosSharpeAnnualized": -1.157525495538012,
+            "oosMaxDrawdownPct": 6.63269884310668,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "SOLUSDT-4h-spot-10bps-market",
+          "symbol": "SOLUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 10,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 59,
+            "meanNetReturnPct": -0.32849493677797614,
+            "sharpeAnnualized": -1.6131168063043397,
+            "maxDrawdownPct": 22.335253477756964,
+            "winRatePct": 32.20338983050847
+          },
+          "outOfSample": {
+            "completed": 11,
+            "meanNetReturnPct": -0.2703419889834115,
+            "sharpeAnnualized": -0.838634558639064,
+            "maxDrawdownPct": 5.88876059012944,
+            "winRatePct": 36.36363636363637,
+            "profitFactor": 0.7108744282833196,
+            "netReturnPctSum": -2.9737618788175264
+          },
+          "counts": {
+            "skippedChaseLimit": 2,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 418,
+            "conditionsMet": 13
+          },
+          "gate": {
+            "oosCompleted": 11,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.2703419889834115,
+            "oosSharpeAnnualized": -0.838634558639064,
+            "oosMaxDrawdownPct": 5.88876059012944,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "SOLUSDT-4h-spot-10bps-limit_mid",
+          "symbol": "SOLUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 10,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 57,
+            "meanNetReturnPct": -0.39624845452879487,
+            "sharpeAnnualized": -2.0661358163756027,
+            "maxDrawdownPct": 25.65835215434983,
+            "winRatePct": 28.07017543859649
+          },
+          "outOfSample": {
+            "completed": 11,
+            "meanNetReturnPct": -0.47306608273668843,
+            "sharpeAnnualized": -1.4669200565569989,
+            "maxDrawdownPct": 7.131199062799139,
+            "winRatePct": 27.27272727272727,
+            "profitFactor": 0.546807659655242,
+            "netReturnPctSum": -5.203726910103573
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 1,
+            "ambiguousExits": 0,
+            "published": 418,
+            "conditionsMet": 13
+          },
+          "gate": {
+            "oosCompleted": 11,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.47306608273668843,
+            "oosSharpeAnnualized": -1.4669200565569989,
+            "oosMaxDrawdownPct": 7.131199062799139,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "SOLUSDT-4h-spot-15bps-market",
+          "symbol": "SOLUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 15,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 59,
+            "meanNetReturnPct": -0.4284969533516198,
+            "sharpeAnnualized": -2.1037827184623596,
+            "maxDrawdownPct": 26.366090024446542,
+            "winRatePct": 32.20338983050847
+          },
+          "outOfSample": {
+            "completed": 11,
+            "meanNetReturnPct": -0.37029100196069736,
+            "sharpeAnnualized": -1.1486392719155307,
+            "maxDrawdownPct": 6.287873144684701,
+            "winRatePct": 36.36363636363637,
+            "profitFactor": 0.6291988941220449,
+            "netReturnPctSum": -4.073201021567671
+          },
+          "counts": {
+            "skippedChaseLimit": 2,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 418,
+            "conditionsMet": 13
+          },
+          "gate": {
+            "oosCompleted": 11,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.37029100196069736,
+            "oosSharpeAnnualized": -1.1486392719155307,
+            "oosMaxDrawdownPct": 6.287873144684701,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "SOLUSDT-4h-spot-15bps-limit_mid",
+          "symbol": "SOLUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 15,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 57,
+            "meanNetReturnPct": -0.49627765837208465,
+            "sharpeAnnualized": -2.587280535474233,
+            "maxDrawdownPct": 29.86863154349018,
+            "winRatePct": 28.07017543859649
+          },
+          "outOfSample": {
+            "completed": 11,
+            "meanNetReturnPct": -0.5728851358720701,
+            "sharpeAnnualized": -1.776243588893267,
+            "maxDrawdownPct": 7.889346813685824,
+            "winRatePct": 27.27272727272727,
+            "profitFactor": 0.4868872577029085,
+            "netReturnPctSum": -6.301736494592771
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 1,
+            "ambiguousExits": 0,
+            "published": 418,
+            "conditionsMet": 13
+          },
+          "gate": {
+            "oosCompleted": 11,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.5728851358720701,
+            "oosSharpeAnnualized": -1.776243588893267,
+            "oosMaxDrawdownPct": 7.889346813685824,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "SOLUSDT-4h-spot-20bps-market",
+          "symbol": "SOLUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "market",
+          "frictionBps": 20,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 59,
+            "meanNetReturnPct": -0.5284989699252638,
+            "sharpeAnnualized": -2.594258345139713,
+            "maxDrawdownPct": 31.96719990083208,
+            "winRatePct": 32.20338983050847
+          },
+          "outOfSample": {
+            "completed": 11,
+            "meanNetReturnPct": -0.47024001493798306,
+            "sharpeAnnualized": -1.4586168601304155,
+            "maxDrawdownPct": 6.686985699239962,
+            "winRatePct": 36.36363636363637,
+            "profitFactor": 0.5573026262735862,
+            "netReturnPctSum": -5.172640164317814
+          },
+          "counts": {
+            "skippedChaseLimit": 2,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 418,
+            "conditionsMet": 13
+          },
+          "gate": {
+            "oosCompleted": 11,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.47024001493798306,
+            "oosSharpeAnnualized": -1.4586168601304155,
+            "oosMaxDrawdownPct": 6.686985699239962,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "SOLUSDT-4h-spot-20bps-limit_mid",
+          "symbol": "SOLUSDT",
+          "interval": "4h",
+          "scenario": "spot",
+          "entryMode": "limit_mid",
+          "frictionBps": 20,
+          "fundingBps8h": 0,
+          "inSample": {
+            "completed": 57,
+            "meanNetReturnPct": -0.5963068622153743,
+            "sharpeAnnualized": -3.108250629206104,
+            "maxDrawdownPct": 35.2715347072488,
+            "winRatePct": 28.07017543859649
+          },
+          "outOfSample": {
+            "completed": 11,
+            "meanNetReturnPct": -0.6727041890074518,
+            "sharpeAnnualized": -2.0854959018602752,
+            "maxDrawdownPct": 8.78981471374108,
+            "winRatePct": 27.27272727272727,
+            "profitFactor": 0.4342872505614027,
+            "netReturnPctSum": -7.39974607908197
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 1,
+            "ambiguousExits": 0,
+            "published": 418,
+            "conditionsMet": 13
+          },
+          "gate": {
+            "oosCompleted": 11,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.6727041890074518,
+            "oosSharpeAnnualized": -2.0854959018602752,
+            "oosMaxDrawdownPct": 8.78981471374108,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "SOLUSDT-4h-contract-8bps-market",
+          "symbol": "SOLUSDT",
+          "interval": "4h",
+          "scenario": "contract",
+          "entryMode": "market",
+          "frictionBps": 8,
+          "fundingBps8h": 0.05103849315068501,
+          "inSample": {
+            "completed": 59,
+            "meanNetReturnPct": -0.2893332375782839,
+            "sharpeAnnualized": -1.4210749614551157,
+            "maxDrawdownPct": 20.999101244865304,
+            "winRatePct": 32.20338983050847
+          },
+          "outOfSample": {
+            "completed": 11,
+            "meanNetReturnPct": -0.231011964614415,
+            "sharpeAnnualized": -0.7166300581263397,
+            "maxDrawdownPct": 5.730901915567609,
+            "winRatePct": 36.36363636363637,
+            "profitFactor": 0.7461446721283936,
+            "netReturnPctSum": -2.541131610758565
+          },
+          "counts": {
+            "skippedChaseLimit": 2,
+            "limitTtlMissed": 0,
+            "ambiguousExits": 0,
+            "published": 418,
+            "conditionsMet": 13
+          },
+          "gate": {
+            "oosCompleted": 11,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.231011964614415,
+            "oosSharpeAnnualized": -0.7166300581263397,
+            "oosMaxDrawdownPct": 5.730901915567609,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        },
+        {
+          "runId": "SOLUSDT-4h-contract-8bps-limit_mid",
+          "symbol": "SOLUSDT",
+          "interval": "4h",
+          "scenario": "contract",
+          "entryMode": "limit_mid",
+          "frictionBps": 8,
+          "fundingBps8h": 0.05103849315068501,
+          "inSample": {
+            "completed": 57,
+            "meanNetReturnPct": -0.3567829744094076,
+            "sharpeAnnualized": -1.8607561079723423,
+            "maxDrawdownPct": 24.351865198822367,
+            "winRatePct": 28.07017543859649
+          },
+          "outOfSample": {
+            "completed": 11,
+            "meanNetReturnPct": -0.4335560491537688,
+            "sharpeAnnualized": -1.3444491439913768,
+            "maxDrawdownPct": 6.93281974478517,
+            "winRatePct": 27.27272727272727,
+            "profitFactor": 0.5728930790097573,
+            "netReturnPctSum": -4.769116540691456
+          },
+          "counts": {
+            "skippedChaseLimit": 0,
+            "limitTtlMissed": 1,
+            "ambiguousExits": 0,
+            "published": 418,
+            "conditionsMet": 13
+          },
+          "gate": {
+            "oosCompleted": 11,
+            "oosCompletedThreshold": 80,
+            "oosMeanNetReturnPct": -0.4335560491537688,
+            "oosSharpeAnnualized": -1.3444491439913768,
+            "oosMaxDrawdownPct": 6.93281974478517,
+            "oosNetExpectancyPositive": false,
+            "oosSharpeAtLeast1_2": false,
+            "drawdownWithin15Pct": true,
+            "sampleLargeEnough": false,
+            "passes": false
+          },
+          "passes": false
+        }
+      ]
+    }
+  ],
+  "funding": [
+    {
+      "symbol": "BTCUSDT",
+      "meanBps": 0.4326593607305941,
+      "medianBps": 0.44725000000000004,
+      "p10Bps": -0.18219999999999997,
+      "p90Bps": 1,
+      "count": 2190
+    },
+    {
+      "symbol": "ETHUSDT",
+      "meanBps": 0.3737715981735153,
+      "medianBps": 0.40515,
+      "p10Bps": -0.29669999999999996,
+      "p90Bps": 1,
+      "count": 2190
+    },
+    {
+      "symbol": "SOLUSDT",
+      "meanBps": 0.05103849315068501,
+      "medianBps": 0.19175,
+      "p10Bps": -0.9695999999999999,
+      "p90Bps": 1,
+      "count": 2190
+    }
+  ],
+  "verdict": {
+    "passesAnyGridRun": false,
+    "bestOosExpectancy": null,
+    "bestAnyLabel": "BTCUSDT 1h spot market @ 5bps",
+    "bestAnyOosExpectancy": 0.08846921432178566,
+    "maxOosCompleted": 90,
+    "bestLabel": null,
+    "conclusionLines": [
+      "共 60 组回测（6 个数据集 × 4 档现货摩擦 × 2 种入场模式 + 12 组合约场景（8 bps + 真实 funding））。",
+      "**没有任何组合通过四项门禁**（OOS 笔数、OOS 净期望、OOS 年化夏普、最大回撤）。",
+      "没有组合达到最小 OOS 样本量（门禁要求 1h ≥ 200 笔 / 4h ≥ 80 笔，实测 OOS 最大仅 90 笔），因此没有任何组合能取得有统计意义的净期望。",
+      "不计样本量时 OOS 净期望最高者：BTCUSDT 1h market @ 5bps → 0.088%（OOS 90 笔，夏普 2.03），样本量仍远低于门禁，仅作参考。",
+      "按契约，若所有品种均未跨过正期望门禁，应立即熔断止损、禁止进入 Phase 1 自动交易开发，仅在用户确认后转入策略调优或纯告警模式。"
+    ]
+  },
+  "rawRuns": [
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-1h-spot-5bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-1h-spot-5bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-1h-spot-10bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-1h-spot-10bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-1h-spot-15bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-1h-spot-15bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-1h-spot-20bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-1h-spot-20bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-1h-contract-8bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-1h-contract-8bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-4h-spot-5bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-4h-spot-5bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-4h-spot-10bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-4h-spot-10bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-4h-spot-15bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-4h-spot-15bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-4h-spot-20bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-4h-spot-20bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-4h-contract-8bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\BTCUSDT-4h-contract-8bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-1h-spot-5bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-1h-spot-5bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-1h-spot-10bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-1h-spot-10bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-1h-spot-15bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-1h-spot-15bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-1h-spot-20bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-1h-spot-20bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-1h-contract-8bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-1h-contract-8bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-4h-spot-5bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-4h-spot-5bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-4h-spot-10bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-4h-spot-10bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-4h-spot-15bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-4h-spot-15bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-4h-spot-20bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-4h-spot-20bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-4h-contract-8bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\ETHUSDT-4h-contract-8bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-1h-spot-5bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-1h-spot-5bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-1h-spot-10bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-1h-spot-10bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-1h-spot-15bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-1h-spot-15bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-1h-spot-20bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-1h-spot-20bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-1h-contract-8bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-1h-contract-8bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-4h-spot-5bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-4h-spot-5bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-4h-spot-10bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-4h-spot-10bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-4h-spot-15bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-4h-spot-15bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-4h-spot-20bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-4h-spot-20bps-limit_mid.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-4h-contract-8bps-market.json",
+    "F:\\codex_project\\deepdeek工作区\\trend-workbench\\outputs\\phase0-runs\\SOLUSDT-4h-contract-8bps-limit_mid.json"
+  ]
+}

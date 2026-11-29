@@ -1,0 +1,33 @@
+{
+  "name": "trend-workbench-trade-engine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Micro-capital AI live MVP: workbench features -> DeepSeek decisions -> hard risk -> Binance USD-M server-side protection -> training ledger",
+  "type": "module",
+  "engines": {
+    "node": ">=24.14.1"
+  },
+  "scripts": {
+    "start": "node --experimental-strip-types src/index.ts",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "test:unit": "node --experimental-strip-types --test tests/ai-decision-guard.test.ts tests/feature-builder.test.ts tests/position-sizer-200u.test.ts tests/config.test.ts tests/db-migrations.test.ts tests/risk-guard.test.ts tests/stale-guard.test.ts tests/broker-signing.test.ts tests/counterfactual.test.ts tests/reconciler.test.ts tests/engine-state-machine.test.ts",
+    "test:chaos": "node --experimental-strip-types --test tests/chaos-fault-injection.test.ts",
+    "typecheck": "tsc --noEmit",
+    "preflight": "node --experimental-strip-types scripts/preflight-check.ts",
+    "preflight:selftest": "node --experimental-strip-types scripts/preflight-selftest.ts",
+    "kill": "node --experimental-strip-types scripts/kill-switch.ts",
+    "export": "node --experimental-strip-types scripts/export-training-dataset.ts",
+    "export:evidence": "node --experimental-strip-types scripts/export-sqlite-evidence.ts",
+    "link-up": "node --experimental-strip-types scripts/testnet-linkup.ts",
+    "bench:analysis": "node --experimental-strip-types scripts/bench-analysis.ts"
+  },
+  "dependencies": {
+    "ccxt": "4.5.94",
+    "dotenv": "18.0.10",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,524 @@
+/**
+ * AI 特征快照构建（契约 §三 3.2）。
+ *
+ * 全部信号都直接调用 work/chan-market/lib/ 的纯函数，本文件不复制任何指标公式
+ * （ATR14 只在工作台 forecast 未给出 atr 时才用同口径兜底，且用同一公式实现）。
+ * 因此 feature-builder.test.ts 能做 100% 一致性比对：快照里的每个工作台字段，
+ * 都能用 lib 的原函数在同一条 K 线上复算出来。
+ *
+ * 关键约定：
+ *   - 只吃**已收盘** K 线；最右侧未闭合 K 线在调用方就被剔除（这里再兜一次）。
+ *   - 候选计划优先取 lib/trade-plans.ts 的未触发/已触发主计划；
+ *     没有计划时退到 lib/forecast.ts 的生产预测（Phase 0 成本实证用的同一模型），
+ *     且只在 forecast.direction 明确为 long/short 时采用（neutral 时两侧都 ready，
+ *     任意挑一侧等于让 AI 猜方向，违反「AI 无权反向瞎猜」）。
+ *   - closedBarTimeMs = 该 1h K 线的**开盘时间**（毫秒）。decision_hash 与反事实结算
+ *     都以它为锚，含义写在 prompt 里，避免模型误解。
+ */
+import { analyze } from '../../../chan-market/lib/chan.ts';
+import { evaluateMarketRegime } from '../../../chan-market/lib/market-regime.ts';
+import { deriveHigherFromPrimary } from '../../../chan-market/lib/higher-from-primary.ts';
+import { buildForecast } from '../../../chan-market/lib/forecast.ts';
+import type { Candle, MarketData, TradePlan } from '../../../chan-market/lib/market-types.ts';
+import type { MarketForecast } from '../../../chan-market/lib/forecast-types.ts';
+
+import type { Kline } from '../brokers/types.ts';
+import { toCandle } from '../brokers/types.ts';
+
+export const FEATURE_SCHEMA_VERSION = 'v1' as const;
+/** 与工作台默认取数深度对齐：800 根滚动窗口 */
+export const DEFAULT_ANALYSIS_WINDOW_BARS = 800;
+/** 高周期聚合至少需要 35 根 4h（higher-from-primary.ts 的硬门槛） */
+export const MIN_HIGHER_BARS = 35;
+
+export interface AiFeatureSnapshot {
+  schemaVersion: 'v1';
+  promptVersion: string;
+  symbol: string;
+  timeframe: '1h';
+  higherTimeframe: '4h';
+  closedBarTimeMs: number;
+  marketMicrostructure: {
+    bestBid: number;
+    bestAsk: number;
+    spreadBps: number;
+    fundingRate8h: number;
+    atr14: number;
+    atrPct: number;
+    entryDeviationPct: number;
+  };
+  workbenchSignals: {
+    regime: string;
+    higherDirection: string;
+    primaryDirection: string;
+    structureBiasLongPct: number;
+    structureBiasShortPct: number;
+    chanContext: {
+      latestStrokeDirection: string;
+      strokeConfirmLagBars: number;
+      activeCenterHigh: number | null;
+      activeCenterLow: number | null;
+      priceVsCenter: 'ABOVE' | 'INSIDE' | 'BELOW' | 'NONE';
+    };
+    tradePlan: {
+      direction: 'LONG' | 'SHORT';
+      entryLow: number;
+      entryHigh: number;
+      stopLoss: number;
+      tp1: number;
+      tp2: number | null;
+      rrTp1: number;
+      setupType: string;
+    } | null;
+    breakoutFlow: {
+      activeBuyRatio: number | null;
+      vwapAligned: boolean | null;
+    };
+  };
+  recentBars20: Array<{
+    t: number;
+    retPct: number;
+    bodyRatio: number;
+    upperWickRatio: number;
+    lowerWickRatio: number;
+    volRatioToMa20: number;
+  }>;
+  accountContext: {
+    equityUsd: number;
+    hasOpenPosition: boolean;
+    dailyRealizedPnlUsd: number;
+    consecutiveLosses: number;
+    recentDecisions5: Array<{
+      symbol: string;
+      action: string;
+      realizedOrCfPnlBps: number | null;
+      reasoningSummary: string;
+    }>;
+  };
+}
+
+export interface RecentDecisionSummary {
+  symbol: string;
+  action: string;
+  realizedOrCfPnlBps: number | null;
+  reasoningSummary: string;
+}
+
+export interface PlanSelection {
+  plan: NonNullable<AiFeatureSnapshot['workbenchSignals']['tradePlan']>;
+  source: 'trade-plans' | 'forecast';
+  planId: string;
+  status: string;
+  priority: string;
+}
+
+export interface BuildFeatureInput {
+  symbol: string;
+  closedBarTimeMs: number;
+  /** 已收盘 1h K 线，升序 */
+  candles1h: Kline[];
+  /** 直接抓取的 4h K 线（可选；缺失时用 1h 聚合兜底） */
+  candles4h?: Kline[];
+  book: { bestBid: number; bestAsk: number };
+  fundingRate8h: number;
+  account: {
+    equityUsd: number;
+    hasOpenPosition: boolean;
+    dailyRealizedPnlUsd: number;
+    consecutiveLosses: number;
+    recentDecisions5: RecentDecisionSummary[];
+  };
+  promptVersion: string;
+  analysisWindowBars?: number;
+  /** 可选：统一参考价（盘口中轴 / 标记价）。给了它，entryDeviationPct 与风控偏离门就用同一个数。 */
+  referencePrice?: number;
+  /** 可选：lib/spot-flow.ts 的主动买入占比（crypto 现货流不可用时为 null） */
+  activeBuyRatio?: number | null;
+  /** 可选：lib/breakout-vwap.ts 的 VWAP 对齐结论 */
+  vwapAligned?: boolean | null;
+  nowMs?: number;
+}
+
+export type FeatureFailureCode =
+  | 'INSUFFICIENT_BARS'
+  | 'TARGET_BAR_NOT_CLOSED'
+  | 'INVALID_MARKET_DATA'
+  | 'NO_DIRECTION';
+
+export interface FeatureDiagnostics {
+  barsUsed: number;
+  windowStartTime: number;
+  windowEndTime: number;
+  higherSource: 'DIRECT' | 'DERIVED' | 'NONE';
+  higherBars: number;
+  planSource: PlanSelection['source'] | null;
+  planStatus: string | null;
+  planPriority: string | null;
+  analysisMs: number;
+  totalMs: number;
+  atrSource: 'forecast' | 'computed';
+  warnings: string[];
+}
+
+export type FeatureResult =
+  | { ok: true; snapshot: AiFeatureSnapshot; plan: PlanSelection; diagnostics: FeatureDiagnostics }
+  | { ok: false; code: FeatureFailureCode; detail: string; diagnostics: FeatureDiagnostics };
+
+export const MARKET_SOURCE = 'Binance USD-M Futures';
+/** higher-from-primary.ts 的 adjustmentKind() 认得出这个值，'none' 会直接判成不可比 */
+export const MARKET_ADJUSTMENT = 'unadjusted';
+
+function buildMarketData(symbol: string, interval: '1h' | '4h', candles: Candle[], nowMs: number): MarketData {
+  return {
+    instrument: {
+      id: symbol,
+      symbol,
+      name: symbol,
+      market: 'crypto',
+      exchange: 'Binance',
+      currency: 'USDT',
+    },
+    interval,
+    candles,
+    source: MARKET_SOURCE,
+    asOf: new Date(nowMs).toISOString(),
+    delayNotice: '',
+    adjustment: MARKET_ADJUSTMENT,
+    warnings: [],
+    availableIntervals: ['1h', '4h'],
+  };
+}
+
+function isFiniteCandle(candle: Candle): boolean {
+  return (
+    Number.isFinite(candle.time) &&
+    Number.isFinite(candle.open) &&
+    Number.isFinite(candle.high) &&
+    Number.isFinite(candle.low) &&
+    Number.isFinite(candle.close) &&
+    candle.high >= Math.max(candle.open, candle.close) &&
+    candle.low <= Math.min(candle.open, candle.close) &&
+    candle.low > 0
+  );
+}
+
+/** 与 lib/trade-plans.ts 的 atr14 同口径：最近 14 根真实波幅的算术平均。 */
+export function atr14Of(bars: Candle[]): number {
+  if (bars.length === 0) return 0;
+  const start = Math.max(0, bars.length - 14);
+  const slice = bars.slice(start);
+  let sum = 0;
+  slice.forEach((bar, index) => {
+    const previous = bars[start + index - 1]?.close ?? bar.open;
+    sum += Math.max(bar.high - bar.low, Math.abs(bar.high - previous), Math.abs(bar.low - previous));
+  });
+  return sum / Math.min(14, bars.length);
+}
+
+function planFromTradePlan(plan: TradePlan): PlanSelection | null {
+  const direction = plan.side === 'long' ? 'LONG' : 'SHORT';
+  const entryLow = plan.entryLow;
+  const entryHigh = plan.entryHigh;
+  const stopLoss = plan.stopLoss;
+  const tp1 = plan.target1;
+  const tp2 = Number.isFinite(plan.target2) ? plan.target2 : null;
+  if (!(entryLow > 0) || !(entryHigh > 0) || !(stopLoss > 0) || !(tp1 > 0)) return null;
+  const mid = (entryLow + entryHigh) / 2;
+  if (direction === 'LONG' && !(stopLoss < mid && tp1 > mid)) return null;
+  if (direction === 'SHORT' && !(stopLoss > mid && tp1 < mid)) return null;
+  return {
+    source: 'trade-plans',
+    planId: plan.id,
+    status: plan.status,
+    priority: plan.priority,
+    plan: {
+      direction,
+      entryLow,
+      entryHigh,
+      stopLoss,
+      tp1,
+      tp2,
+      rrTp1: Number.isFinite(plan.rr1) ? plan.rr1 : riskReward(mid, stopLoss, tp1),
+      setupType: plan.strategy,
+    },
+  };
+}
+
+function riskReward(entry: number, stop: number, target: number): number {
+  const risk = Math.abs(entry - stop);
+  return risk > 0 ? Math.abs(target - entry) / risk : 0;
+}
+
+function planFromForecast(forecast: MarketForecast): PlanSelection | null {
+  const direction = forecast.direction === 'long' ? 'LONG' : forecast.direction === 'short' ? 'SHORT' : null;
+  if (!direction) return null;
+  const side = direction === 'LONG' ? forecast.long : forecast.short;
+  if (side.status !== 'ready') return null;
+  const mid = (side.zoneLow + side.zoneHigh) / 2;
+  const tp1 = side.targets[0].price;
+  const tp2 = side.targets[1]?.price ?? null;
+  return {
+    source: 'forecast',
+    planId: side.id,
+    status: 'forecast-ready',
+    priority: 'primary',
+    plan: {
+      direction,
+      entryLow: side.zoneLow,
+      entryHigh: side.zoneHigh,
+      stopLoss: side.invalidationPrice,
+      tp1,
+      tp2,
+      rrTp1: riskReward(mid, side.invalidationPrice, tp1),
+      setupType: side.kind,
+    },
+  };
+}
+
+export function selectCandidatePlan(analysis: ReturnType<typeof analyze>, forecast: MarketForecast): PlanSelection | null {
+  const active = analysis.tradePlans.filter((plan) => plan.status === 'untriggered' || plan.status === 'triggered');
+  const ranked = [...active].sort((a, b) => {
+    // MVP 是「1h 收线后 5 秒市价入场」：只有价格已进入计划入场区（triggered）的计划
+    // 才是可执行候选；untriggered 的计划价格还没到入场区，市价入场等于提前抢跑，
+    // 会被偏离门正确地拦成 SKIPPED_CHASE_LIMIT——保留为次选，让拦截留下明确记录。
+    const statusRank = (plan: TradePlan) => (plan.status === 'triggered' ? 0 : 1);
+    if (statusRank(a) !== statusRank(b)) return statusRank(a) - statusRank(b);
+    const priorityRank = (plan: TradePlan) => (plan.priority === 'primary' ? 0 : plan.priority === 'alternative' ? 1 : 2);
+    if (priorityRank(a) !== priorityRank(b)) return priorityRank(a) - priorityRank(b);
+    return b.generatedAt - a.generatedAt;
+  });
+  for (const plan of ranked) {
+    const selected = planFromTradePlan(plan);
+    if (selected) return selected;
+  }
+  return planFromForecast(forecast);
+}
+
+function priceVsCenter(close: number, center: { low: number; high: number } | null): 'ABOVE' | 'INSIDE' | 'BELOW' | 'NONE' {
+  if (!center) return 'NONE';
+  if (close > center.high) return 'ABOVE';
+  if (close < center.low) return 'BELOW';
+  return 'INSIDE';
+}
+
+function normalizeBars(bars: Candle[], count: number): AiFeatureSnapshot['recentBars20'] {
+  const tail = bars.slice(-count);
+  const baseline = bars.slice(-Math.max(count, 20));
+  const avgVolume = baseline.length > 0 ? baseline.reduce((sum, bar) => sum + bar.volume, 0) / baseline.length : 0;
+  return tail.map((bar) => {
+    const range = bar.high - bar.low;
+    const body = Math.abs(bar.close - bar.open);
+    const upperWick = bar.high - Math.max(bar.open, bar.close);
+    const lowerWick = Math.min(bar.open, bar.close) - bar.low;
+    return {
+      t: bar.time,
+      retPct: round(bar.open > 0 ? ((bar.close - bar.open) / bar.open) * 100 : 0, 3),
+      bodyRatio: round(range > 0 ? body / range : 0, 3),
+      upperWickRatio: round(range > 0 ? Math.max(0, upperWick) / range : 0, 3),
+      lowerWickRatio: round(range > 0 ? Math.max(0, lowerWick) / range : 0, 3),
+      volRatioToMa20: round(avgVolume > 0 ? bar.volume / avgVolume : 0, 2),
+    };
+  });
+}
+
+export function buildAiFeatureSnapshot(input: BuildFeatureInput): FeatureResult {
+  const startedAt = performance.now();
+  const nowMs = input.nowMs ?? Date.now();
+  const windowBars = input.analysisWindowBars ?? DEFAULT_ANALYSIS_WINDOW_BARS;
+  const warnings: string[] = [];
+
+  const allClosed = input.candles1h.filter((bar) => bar.closed === true).map(toCandle);
+  const candles1h = allClosed.filter(isFiniteCandle);
+  if (candles1h.length !== allClosed.length) {
+    warnings.push(`剔除了 ${allClosed.length - candles1h.length} 根非法 1h K 线`);
+  }
+  const baseDiagnostics: FeatureDiagnostics = {
+    barsUsed: 0,
+    windowStartTime: 0,
+    windowEndTime: 0,
+    higherSource: 'NONE',
+    higherBars: 0,
+    planSource: null,
+    planStatus: null,
+    planPriority: null,
+    analysisMs: 0,
+    totalMs: 0,
+    atrSource: 'forecast',
+    warnings,
+  };
+
+  if (candles1h.length < 120) {
+    return {
+      ok: false,
+      code: 'INSUFFICIENT_BARS',
+      detail: `已收盘 1h K 线仅 ${candles1h.length} 根，至少需要 120 根`,
+      diagnostics: { ...baseDiagnostics, barsUsed: candles1h.length, totalMs: performance.now() - startedAt },
+    };
+  }
+
+  const targetIndex = candles1h.findIndex((bar) => bar.time * 1000 === input.closedBarTimeMs);
+  if (targetIndex < 0) {
+    return {
+      ok: false,
+      code: 'TARGET_BAR_NOT_CLOSED',
+      detail: `目标 K 线 ${new Date(input.closedBarTimeMs).toISOString()} 不在已收盘序列中`,
+      diagnostics: { ...baseDiagnostics, barsUsed: candles1h.length, totalMs: performance.now() - startedAt },
+    };
+  }
+
+  // 严格截断到目标收盘 K 线，杜绝把后续 K 线喂进分析（防未来函数）
+  const targetIndexCapped = targetIndex;
+  const windowStart = Math.max(0, targetIndexCapped + 1 - windowBars);
+  const window = candles1h.slice(windowStart, targetIndexCapped + 1);
+  if (window.length < 120) {
+    return {
+      ok: false,
+      code: 'INSUFFICIENT_BARS',
+      detail: `目标窗口只有 ${window.length} 根，至少需要 120 根`,
+      diagnostics: { ...baseDiagnostics, barsUsed: window.length, totalMs: performance.now() - startedAt },
+    };
+  }
+  const lastBar = window[window.length - 1]!;
+
+  const analysisStarted = performance.now();
+  const primaryMarket = buildMarketData(input.symbol, '1h', window, nowMs);
+
+  // 高周期：优先直接用抓到的 4h 收盘 K 线；不足 35 根时用 1h 同源聚合兜底
+  const direct4h = (input.candles4h ?? [])
+    .filter((bar) => bar.closed === true)
+    .map(toCandle)
+    .filter(isFiniteCandle)
+    .filter((bar) => bar.time * 1000 + 4 * 3_600_000 <= lastBar.time * 1000 + 3_600_000);
+  let higherMarket: MarketData | null = null;
+  let higherSource: FeatureDiagnostics['higherSource'] = 'NONE';
+  if (direct4h.length >= MIN_HIGHER_BARS) {
+    higherMarket = buildMarketData(input.symbol, '4h', direct4h.slice(-800), nowMs);
+    higherSource = 'DIRECT';
+  } else {
+    const derived = deriveHigherFromPrimary({ ...primaryMarket, asOf: new Date(lastBar.time * 1000 + 3_600_000 + 5000).toISOString() });
+    if (derived && derived.candles.length >= MIN_HIGHER_BARS) {
+      higherMarket = derived;
+      higherSource = 'DERIVED';
+      warnings.push(`4h 直采不足（${direct4h.length} 根），改用 1h 同源聚合`);
+    }
+  }
+
+  const context = higherMarket
+    ? {
+        market: 'crypto' as const,
+        interval: '1h' as const,
+        symbol: input.symbol,
+        source: MARKET_SOURCE,
+        adjustment: MARKET_ADJUSTMENT,
+        higher: { interval: '4h' as const, status: 'ready' as const, data: higherMarket },
+      }
+    : undefined;
+
+  const analysis = analyze(window, { skipCalibration: true, context });
+  const regime = evaluateMarketRegime(window, { asOf: lastBar.time });
+  const forecast = buildForecast(window, analysis, {
+    market: 'crypto',
+    symbol: input.symbol,
+    interval: '1h',
+    source: MARKET_SOURCE,
+    adjustment: MARKET_ADJUSTMENT,
+  });
+  const higherAnalysis = higherMarket
+    ? analyze(higherMarket.candles.slice(-400), { skipCalibration: true, skipTradePlans: true })
+    : null;
+  const analysisMs = performance.now() - analysisStarted;
+
+  const close = lastBar.close;
+  const bookMid = input.book.bestBid > 0 && input.book.bestAsk > 0 ? (input.book.bestBid + input.book.bestAsk) / 2 : close;
+  const referencePrice = input.referencePrice && input.referencePrice > 0 ? input.referencePrice : bookMid;
+  const plan = selectCandidatePlan(analysis, forecast);
+  const atrFromForecast = typeof forecast.atr === 'number' && forecast.atr > 0 ? forecast.atr : null;
+  const atr14 = atrFromForecast ?? atr14Of(window);
+  const latestStroke = analysis.strokes.filter((stroke) => stroke.confirmed).at(-1) ?? null;
+  const activeCenter = analysis.centers.filter((center) => center.status === 'active').at(-1) ?? null;
+  const centerRange = activeCenter ? { low: activeCenter.low, high: activeCenter.high } : null;
+  const higherDirection = higherAnalysis?.decision.biasDirection ?? analysis.confluence?.higher.direction ?? 'neutral';
+  const spreadBps = input.book.bestAsk > 0 && input.book.bestBid > 0
+    ? ((input.book.bestAsk - input.book.bestBid) / ((input.book.bestAsk + input.book.bestBid) / 2)) * 10_000
+    : 0;
+  const entryMid = plan ? (plan.plan.entryLow + plan.plan.entryHigh) / 2 : close;
+  const snapshot: AiFeatureSnapshot = {
+    schemaVersion: FEATURE_SCHEMA_VERSION,
+    promptVersion: input.promptVersion,
+    symbol: input.symbol,
+    timeframe: '1h',
+    higherTimeframe: '4h',
+    closedBarTimeMs: lastBar.time * 1000,
+    marketMicrostructure: {
+      bestBid: input.book.bestBid,
+      bestAsk: input.book.bestAsk,
+      spreadBps: round(spreadBps, 3),
+      fundingRate8h: input.fundingRate8h,
+      atr14: round(atr14, 8),
+      atrPct: round(close > 0 ? (atr14 / close) * 100 : 0, 4),
+      entryDeviationPct: round(entryMid > 0 ? ((referencePrice - entryMid) / entryMid) * 100 : 0, 4),
+    },
+    workbenchSignals: {
+      regime: regime.state ?? 'unknown',
+      higherDirection,
+      primaryDirection: analysis.decision.biasDirection,
+      structureBiasLongPct: analysis.bias.long,
+      structureBiasShortPct: analysis.bias.short,
+      chanContext: {
+        latestStrokeDirection: latestStroke?.direction ?? 'none',
+        strokeConfirmLagBars: latestStroke ? Math.max(0, latestStroke.confirmedAt - latestStroke.to.index) : 0,
+        activeCenterHigh: centerRange ? round(centerRange.high, 8) : null,
+        activeCenterLow: centerRange ? round(centerRange.low, 8) : null,
+        priceVsCenter: priceVsCenter(close, centerRange),
+      },
+      tradePlan: plan ? { ...plan.plan, entryLow: round(plan.plan.entryLow, 8), entryHigh: round(plan.plan.entryHigh, 8), stopLoss: round(plan.plan.stopLoss, 8), tp1: round(plan.plan.tp1, 8), tp2: plan.plan.tp2 === null ? null : round(plan.plan.tp2, 8), rrTp1: round(plan.plan.rrTp1, 3) } : null,
+      breakoutFlow: {
+        activeBuyRatio: input.activeBuyRatio ?? null,
+        vwapAligned: input.vwapAligned ?? null,
+      },
+    },
+    recentBars20: normalizeBars(window, 20),
+    accountContext: {
+      equityUsd: input.account.equityUsd,
+      hasOpenPosition: input.account.hasOpenPosition,
+      dailyRealizedPnlUsd: input.account.dailyRealizedPnlUsd,
+      consecutiveLosses: input.account.consecutiveLosses,
+      recentDecisions5: input.account.recentDecisions5.slice(0, 5),
+    },
+  };
+
+  const diagnostics: FeatureDiagnostics = {
+    barsUsed: window.length,
+    windowStartTime: window[0]!.time,
+    windowEndTime: lastBar.time,
+    higherSource,
+    higherBars: higherMarket?.candles.length ?? 0,
+    planSource: plan?.source ?? null,
+    planStatus: plan?.status ?? null,
+    planPriority: plan?.priority ?? null,
+    analysisMs: round(analysisMs, 3),
+    totalMs: round(performance.now() - startedAt, 3),
+    atrSource: atrFromForecast !== null ? 'forecast' : 'computed',
+    warnings,
+  };
+
+  if (!plan) {
+    // 契约 §3.2 前置预过滤：工作台没有候选计划就不调用 DeepSeek，也不下单。
+    return { ok: false, code: 'NO_DIRECTION', detail: '工作台当前没有可执行候选计划（tradePlan=null）', diagnostics };
+  }
+
+  return { ok: true, snapshot, plan, diagnostics };
+}
+
+function round(value: number, digits: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}
+
+/** 估算快照序列化后的 token 数（保守：中文字符按 1 token，英文按 4 字符 1 token）。 */
+export function estimateTokens(text: string): number {
+  const cjk = (text.match(/[\u4e00-\u9fff]/g) ?? []).length;
+  const other = text.length - cjk;
+  return Math.ceil(cjk + other / 4);
+}

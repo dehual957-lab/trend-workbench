@@ -1,0 +1,574 @@
+/**
+ * 启动自愈对账 + 每 60 秒周期巡检（契约 §四 4.2-6）。
+ *
+ * 启动时先锁 reconcile_status='DIRTY'，然后：
+ *   1. Write-Ahead 意图查单：PENDING_SUBMIT 但交易所已成交 → 采纳（绝不重新下单）。
+ *   2. 持仓无止损 → 补挂；标记价已击穿止损 → 立刻市价 reduceOnly 平仓。
+ *   3. 孤儿挂单 / 重复保护单 → 撤销。
+ *   4. 退出单成交但本地未平仓 → 用交易所真实成交价补记平仓。
+ * 全部清零才置 CLEAN 并放开新开仓。
+ */
+import type { Db } from '../db/client.ts';
+import {
+  allIntents,
+  findIntentByClientOrderId,
+  getHealth,
+  openIntents,
+  ordersForIntent,
+  updateBrokerOrderByClientId,
+  updateHealth,
+  updateIntent,
+  type IntentRow,
+} from '../db/ledger.ts';
+import type { BrokerAdapter, ExchangeSymbolFilters, OrderSnapshot, PositionSnapshot } from '../brokers/types.ts';
+import type { ExecutionEngine } from './engine.ts';
+import { describeError } from './engine.ts';
+import type { TpMode } from '../ai/schema.ts';
+
+export interface ReconcileIssue {
+  kind:
+    | 'ENTRY_NOT_FOUND'
+    | 'ENTRY_PENDING'
+    | 'ADOPTED_ENTRY'
+    | 'POSITION_WITHOUT_STOP'
+    | 'STOP_BREACHED_FLATTEN'
+    | 'DUPLICATE_STOP'
+    | 'ORPHAN_ORDER'
+    | 'EXIT_DETECTED'
+    | 'POSITION_MISSING_UNEXPLAINED'
+    | 'REPROTECT_FAILED'
+    | 'CANCEL_FAILED';
+  symbol: string;
+  intentId: number | null;
+  detail: string;
+  resolution: string;
+  blocking: boolean;
+}
+
+export interface ReconcileReport {
+  startedAtMs: number;
+  finishedAtMs: number;
+  durationMs: number;
+  clean: boolean;
+  blocking: number;
+  issues: ReconcileIssue[];
+  openIntents: number;
+  exchangePositions: number;
+  exchangeOrders: number;
+  adoptedEntries: number;
+  reattachedStops: number;
+  cancelledOrphans: number;
+  flattened: number;
+  nakedRecoveries: Array<{ intentId: number; nakedMs: number }>;
+}
+
+export interface ReconcilerDeps {
+  db: Db;
+  broker: BrokerAdapter;
+  engine: ExecutionEngine;
+  clock?: () => number;
+  logger?: (line: string) => void;
+  alert?: (level: 'INFO' | 'WARN' | 'CRITICAL', title: string, detail: string) => void | Promise<void>;
+  nakedPositionMaxMs?: number;
+  /** 默认 true：撤销孤儿挂单 */
+  cancelOrphanOrders?: boolean;
+}
+
+export type ReconcileStatus = 'CLEAN' | 'DIRTY';
+
+export function baseOfClientOrderId(clientOrderId: string): string {
+  return clientOrderId.replace(/_(SL|T1|T2|EM)$/, '');
+}
+
+export class Reconciler {
+  private readonly db: Db;
+  private readonly broker: BrokerAdapter;
+  private readonly engine: ExecutionEngine;
+  private readonly clock: () => number;
+  private readonly log: (line: string) => void;
+  private readonly alert: (level: 'INFO' | 'WARN' | 'CRITICAL', title: string, detail: string) => void | Promise<void>;
+  private readonly nakedPositionMaxMs: number;
+  private readonly cancelOrphanOrders: boolean;
+  private lastReport: ReconcileReport | null = null;
+
+  constructor(deps: ReconcilerDeps) {
+    this.db = deps.db;
+    this.broker = deps.broker;
+    this.engine = deps.engine;
+    this.clock = deps.clock ?? (() => Date.now());
+    this.log = deps.logger ?? (() => {});
+    this.alert = deps.alert ?? (() => {});
+    this.nakedPositionMaxMs = deps.nakedPositionMaxMs ?? 5000;
+    this.cancelOrphanOrders = deps.cancelOrphanOrders ?? true;
+  }
+
+  get report(): ReconcileReport | null {
+    return this.lastReport;
+  }
+
+  /** 启动自愈：先 DIRTY，跑完再决定是否 CLEAN。 */
+  async runStartup(): Promise<ReconcileReport> {
+    updateHealth(this.db, { reconcileStatus: 'DIRTY' }, this.clock());
+    this.log('[reconcile] 启动自愈开始，reconcile_status=DIRTY');
+    const report = await this.runCycle('startup');
+    return report;
+  }
+
+  async runCycle(trigger: 'startup' | 'periodic' = 'periodic'): Promise<ReconcileReport> {
+    const startedAtMs = this.clock();
+    const issues: ReconcileIssue[] = [];
+    const nakedRecoveries: Array<{ intentId: number; nakedMs: number }> = [];
+    let adoptedEntries = 0;
+    let reattachedStops = 0;
+    let cancelledOrphans = 0;
+    let flattened = 0;
+
+    let positions: PositionSnapshot[] = [];
+    let exchangeOrders: OrderSnapshot[] = [];
+    try {
+      positions = (await this.broker.getPositions()).filter((position) => Math.abs(position.positionAmt) > 0);
+      exchangeOrders = await this.broker.getOpenOrders();
+    } catch (error) {
+      const message = describeError(error);
+      issues.push({
+        kind: 'ENTRY_PENDING',
+        symbol: '*',
+        intentId: null,
+        detail: `交易所状态不可读: ${message}`,
+        resolution: '保持 DIRTY，等待下一轮',
+        blocking: true,
+      });
+      return this.finish(startedAtMs, issues, { adoptedEntries, reattachedStops, cancelledOrphans, flattened, nakedRecoveries, positions, exchangeOrders }, trigger);
+    }
+
+    const filtersBySymbol = await this.loadFilters([...new Set(openIntents(this.db).map((intent) => intent.symbol))], issues);
+    const intents = openIntents(this.db);
+
+    for (const intent of intents) {
+      await this.reconcileIntent(intent, positions, exchangeOrders, filtersBySymbol, issues, {
+        onAdopted: () => {
+          adoptedEntries += 1;
+        },
+        onReattached: (nakedMs) => {
+          reattachedStops += 1;
+          nakedRecoveries.push({ intentId: intent.id, nakedMs });
+        },
+        onFlattened: () => {
+          flattened += 1;
+        },
+      });
+    }
+
+    // 孤儿挂单与重复保护单
+    const liveIntents = new Map<intentKey, IntentRow>();
+    for (const intent of allIntents(this.db)) liveIntents.set(intent.symbol + '|' + intent.client_order_id, intent);
+
+    for (const order of exchangeOrders) {
+      if (!order.clientOrderId.startsWith('tw_')) continue;
+      const base = baseOfClientOrderId(order.clientOrderId);
+      const intent = findIntentByClientOrderId(this.db, base);
+      if (!intent) {
+        if (this.cancelOrphanOrders) {
+          const cancelled = await this.safeCancel(order.symbol, order.clientOrderId, issues);
+          if (cancelled) {
+            cancelledOrphans += 1;
+            issues.push({
+              kind: 'ORPHAN_ORDER',
+              symbol: order.symbol,
+              intentId: null,
+              detail: `本地无对应意图的挂单 ${order.clientOrderId}（${order.type} ${order.side}）`,
+              resolution: '已撤销',
+              blocking: false,
+            });
+          }
+        }
+        continue;
+      }
+      if (intent.state === 'CLOSED' || intent.state === 'CANCELED') {
+        if (this.cancelOrphanOrders) {
+          const cancelled = await this.safeCancel(order.symbol, order.clientOrderId, issues);
+          if (cancelled) cancelledOrphans += 1;
+        }
+        continue;
+      }
+      // 同一意图的重复止损单：只保留最早挂上的那个
+      if (order.type === 'STOP_MARKET' || order.type === 'STOP') {
+        const siblings = exchangeOrders.filter(
+          (candidate) =>
+            candidate.symbol === order.symbol &&
+            baseOfClientOrderId(candidate.clientOrderId) === base &&
+            (candidate.type === 'STOP_MARKET' || candidate.type === 'STOP'),
+        );
+        if (siblings.length > 1 && siblings[0]!.clientOrderId !== order.clientOrderId) {
+          const cancelled = await this.safeCancel(order.symbol, order.clientOrderId, issues);
+          if (cancelled) {
+            cancelledOrphans += 1;
+            issues.push({
+              kind: 'DUPLICATE_STOP',
+              symbol: order.symbol,
+              intentId: intent.id,
+              detail: `意图 ${intent.id} 有 ${siblings.length} 张止损单`,
+              resolution: `保留 ${siblings[0]!.clientOrderId}，撤销 ${order.clientOrderId}`,
+              blocking: false,
+            });
+          }
+        }
+      }
+    }
+
+    const report = this.finish(
+      startedAtMs,
+      issues,
+      { adoptedEntries, reattachedStops, cancelledOrphans, flattened, nakedRecoveries, positions, exchangeOrders },
+      trigger,
+    );
+    const blocking = report.blocking;
+    updateHealth(
+      this.db,
+      {
+        reconcileStatus: blocking === 0 ? 'CLEAN' : 'DIRTY',
+        lastReconcileMs: report.finishedAtMs,
+        lastError: blocking === 0 ? null : issues.filter((issue) => issue.blocking).map((issue) => `${issue.kind}:${issue.detail}`).join(' | ').slice(0, 500),
+      },
+      report.finishedAtMs,
+    );
+    if (blocking === 0 && getHealth(this.db).reconcileStatus !== 'CLEAN') {
+      this.log('[reconcile] 对账清零，reconcile_status=CLEAN');
+    }
+    this.lastReport = report;
+    return report;
+  }
+
+  private async reconcileIntent(
+    intent: IntentRow,
+    positions: PositionSnapshot[],
+    exchangeOrders: OrderSnapshot[],
+    filtersBySymbol: Map<string, ExchangeSymbolFilters>,
+    issues: ReconcileIssue[],
+    counters: {
+      onAdopted: () => void;
+      onReattached: (nakedMs: number) => void;
+      onFlattened: () => void;
+    },
+  ): Promise<void> {
+    const direction: 'LONG' | 'SHORT' = intent.side === 'BUY' ? 'LONG' : 'SHORT';
+
+    // ① PENDING_SUBMIT：可能已经下出去了（进程被杀在「下单成功但还没落库成交」之间）
+    if (intent.state === 'PENDING_SUBMIT') {
+      const order = await this.safeQuery(intent.symbol, intent.client_order_id, issues);
+      if (!order) {
+        updateIntent(this.db, intent.id, { state: 'CANCELED' }, this.clock());
+        updateBrokerOrderByClientId(this.db, intent.client_order_id, { status: 'NOT_FOUND' }, this.clock());
+        issues.push({
+          kind: 'ENTRY_NOT_FOUND',
+          symbol: intent.symbol,
+          intentId: intent.id,
+          detail: `PENDING_SUBMIT 意图 ${intent.client_order_id} 在交易所查不到`,
+          resolution: '标记 CANCELED（交易所未收到，没有重复下单风险）',
+          blocking: false,
+        });
+        return;
+      }
+      if (order.executedQty <= 0) {
+        issues.push({
+          kind: 'ENTRY_PENDING',
+          symbol: intent.symbol,
+          intentId: intent.id,
+          detail: `入场单 ${order.clientOrderId} 已存在但未成交（status=${order.status}）`,
+          resolution: '保持 DIRTY，等待成交或人工处理',
+          blocking: true,
+        });
+        return;
+      }
+      const avg = order.avgPrice > 0 ? order.avgPrice : intent.planned_entry;
+      updateIntent(
+        this.db,
+        intent.id,
+        { state: 'ENTRY_FILLED', netFilledQty: order.executedQty, avgEntryPrice: avg },
+        this.clock(),
+      );
+      updateBrokerOrderByClientId(
+        this.db,
+        intent.client_order_id,
+        { exchangeOrderId: order.exchangeOrderId, status: order.status, filledQty: order.executedQty, avgFillPrice: avg },
+        this.clock(),
+      );
+      counters.onAdopted();
+      issues.push({
+        kind: 'ADOPTED_ENTRY',
+        symbol: intent.symbol,
+        intentId: intent.id,
+        detail: `重启后发现入场单已成交 ${order.executedQty}@${avg}，采纳既有成交（不重复下单）`,
+        resolution: '转为 ENTRY_FILLED 并补挂保护单',
+        blocking: false,
+      });
+      intent = { ...intent, state: 'ENTRY_FILLED', net_filled_qty: order.executedQty, avg_entry_price: avg };
+    }
+
+    const qty = intent.net_filled_qty;
+    const position = positions.find(
+      (candidate) => candidate.symbol === intent.symbol && Math.sign(candidate.positionAmt) === (direction === 'LONG' ? 1 : -1),
+    );
+
+    // ② 持仓已消失：说明止损/止盈在停机期间成交了
+    if (!position) {
+      const detected = await this.detectExitFill(intent, issues);
+      if (detected) {
+        await this.engine.closeIntent({
+          intentId: intent.id,
+          exitPrice: detected.price,
+          qty: detected.qty,
+          reason: detected.reason,
+          nowMs: this.clock(),
+        });
+        issues.push({
+          kind: 'EXIT_DETECTED',
+          symbol: intent.symbol,
+          intentId: intent.id,
+          detail: `停机期间 ${detected.clientOrderId} 已成交 ${detected.qty}@${detected.price}`,
+          resolution: '按交易所成交价补齐平仓记录',
+          blocking: false,
+        });
+      } else if (intent.state === 'ENTRY_FILLED' || intent.state === 'EXIT_PROTECTED' || intent.state === 'ERROR_RECONCILE') {
+        updateIntent(this.db, intent.id, { state: 'ERROR_RECONCILE' }, this.clock());
+        issues.push({
+          kind: 'POSITION_MISSING_UNEXPLAINED',
+          symbol: intent.symbol,
+          intentId: intent.id,
+          detail: `意图 ${intent.id} 仍为 ${intent.state}，但交易所已无持仓且找不到成交回报`,
+          resolution: '标记 ERROR_RECONCILE，需人工核对',
+          blocking: true,
+        });
+      }
+      return;
+    }
+
+    // ③ 有持仓：必须确认保护单在场
+    const base = intent.client_order_id;
+    const ownOrders = exchangeOrders.filter((order) => baseOfClientOrderId(order.clientOrderId) === base);
+    const stopOrders = ownOrders.filter((order) => order.type === 'STOP_MARKET' || order.type === 'STOP');
+    const exchangeQty = Math.abs(position.positionAmt);
+
+    if (stopOrders.length === 0) {
+      const stopPrice = intent.planned_stop;
+      const breached =
+        direction === 'LONG' ? position.markPrice <= stopPrice : position.markPrice >= stopPrice;
+      const nakedFromMs = this.nakedSince(intent);
+      const nakedMs = Math.max(0, this.clock() - nakedFromMs);
+
+      if (breached) {
+        const okFlatten = await this.engine.flattenPosition({
+          intentId: intent.id,
+          symbol: intent.symbol,
+          direction,
+          qty: exchangeQty,
+          reason: 'EMERGENCY_CLOSE',
+          nowMs: this.clock(),
+        });
+        counters.onFlattened();
+        await this.alert(
+          'CRITICAL',
+          '裸奔仓位已击穿止损，已市价平仓',
+          `${intent.symbol} ${direction} mark=${position.markPrice} stop=${stopPrice} qty=${exchangeQty}`,
+        );
+        issues.push({
+          kind: 'STOP_BREACHED_FLATTEN',
+          symbol: intent.symbol,
+          intentId: intent.id,
+          detail: `无止损且标记价 ${position.markPrice} 已越过止损 ${stopPrice}（裸奔 ${nakedMs}ms）`,
+          resolution: okFlatten ? '已市价 reduceOnly 平仓' : '平仓失败，需人工介入',
+          blocking: !okFlatten,
+        });
+        return;
+      }
+
+      const filters = filtersBySymbol.get(intent.symbol);
+      if (!filters) {
+        issues.push({
+          kind: 'REPROTECT_FAILED',
+          symbol: intent.symbol,
+          intentId: intent.id,
+          detail: '拿不到交易所过滤器，无法补挂止损',
+          resolution: '保持 DIRTY',
+          blocking: true,
+        });
+        return;
+      }
+      const repair = await this.engine.reprotect({
+        intentId: intent.id,
+        symbol: intent.symbol,
+        direction,
+        qty: exchangeQty,
+        stopPrice,
+        tp1: intent.planned_tp1,
+        tp2: intent.planned_tp2,
+        tpMode: 'TP1_FULL',
+        filters,
+      });
+      if (repair.stopLossOrderId) {
+        updateIntent(this.db, intent.id, { state: 'EXIT_PROTECTED' }, this.clock());
+        counters.onReattached(nakedMs);
+        this.log(
+          `[reconcile] NAKED_POSITION_RECOVERED intentId=${intent.id} symbol=${intent.symbol} nakedMs=${nakedMs} stop=${repair.stopLossOrderId}`,
+        );
+        if (nakedMs > this.nakedPositionMaxMs) {
+          await this.alert('CRITICAL', '裸奔仓位超时未保护', `${intent.symbol} 裸奔 ${nakedMs}ms > ${this.nakedPositionMaxMs}ms`);
+        }
+        issues.push({
+          kind: 'POSITION_WITHOUT_STOP',
+          symbol: intent.symbol,
+          intentId: intent.id,
+          detail: `持仓 ${exchangeQty} 无止损（裸奔 ${nakedMs}ms）`,
+          resolution: `已补挂 STOP_MARKET ${repair.stopLossOrderId}`,
+          blocking: false,
+        });
+      } else {
+        issues.push({
+          kind: 'REPROTECT_FAILED',
+          symbol: intent.symbol,
+          intentId: intent.id,
+          detail: `补挂止损失败: ${repair.errors.join(' | ')}`,
+          resolution: '保持 DIRTY，等待下一轮或人工介入',
+          blocking: true,
+        });
+      }
+      return;
+    }
+
+    // 保护单在场但数量与持仓不一致（部分成交后会这样）→ 用交易所持仓数量校正
+    const stopQty = Math.max(...stopOrders.map((order) => order.origQty));
+    if (Math.abs(stopQty - exchangeQty) > 1e-9) {
+      issues.push({
+        kind: 'POSITION_WITHOUT_STOP',
+        symbol: intent.symbol,
+        intentId: intent.id,
+        detail: `止损数量 ${stopQty} 与持仓 ${exchangeQty} 不一致`,
+        resolution: '下一轮用 engine.reprotect 校正（保留原止损，不重复下）',
+        blocking: false,
+      });
+    }
+  }
+
+  private nakedSince(intent: IntentRow): number {
+    const entryOrder = ordersForIntent(this.db, intent.id).find((row) => row.role === 'ENTRY');
+    if (entryOrder?.updated_at_ms) return entryOrder.updated_at_ms;
+    return intent.updated_at_ms;
+  }
+
+  private async detectExitFill(
+    intent: IntentRow,
+    issues: ReconcileIssue[],
+  ): Promise<{ clientOrderId: string; price: number; qty: number; reason: 'STOP_LOSS' | 'TP1' | 'TP2' } | null> {
+    const locals = ordersForIntent(this.db, intent.id);
+    for (const row of locals) {
+      if (row.role === 'ENTRY' || row.role === 'EMERGENCY_CLOSE') continue;
+      const order = await this.safeQuery(intent.symbol, row.client_order_id, issues);
+      if (!order || order.executedQty <= 0) continue;
+      const reason = row.role === 'STOP_LOSS' ? 'STOP_LOSS' : row.role === 'TP2' ? 'TP2' : 'TP1';
+      const price = order.avgPrice > 0 ? order.avgPrice : order.stopPrice;
+      updateBrokerOrderByClientId(
+        this.db,
+        row.client_order_id,
+        { status: order.status, filledQty: order.executedQty, avgFillPrice: price },
+        this.clock(),
+      );
+      return { clientOrderId: row.client_order_id, price, qty: order.executedQty, reason };
+    }
+    return null;
+  }
+
+  private async loadFilters(symbols: string[], issues: ReconcileIssue[]): Promise<Map<string, ExchangeSymbolFilters>> {
+    if (symbols.length === 0) return new Map();
+    try {
+      return await this.broker.getSymbolFilters(symbols);
+    } catch (error) {
+      issues.push({
+        kind: 'REPROTECT_FAILED',
+        symbol: symbols.join(','),
+        intentId: null,
+        detail: `拉取 exchangeInfo 失败: ${describeError(error)}`,
+        resolution: '保持 DIRTY',
+        blocking: true,
+      });
+      return new Map();
+    }
+  }
+
+  private async safeQuery(symbol: string, clientOrderId: string, issues: ReconcileIssue[]): Promise<OrderSnapshot | null> {
+    try {
+      return await this.broker.queryOrder(symbol, clientOrderId);
+    } catch (error) {
+      issues.push({
+        kind: 'ENTRY_PENDING',
+        symbol,
+        intentId: null,
+        detail: `查单失败 ${clientOrderId}: ${describeError(error)}`,
+        resolution: '保持 DIRTY',
+        blocking: true,
+      });
+      return null;
+    }
+  }
+
+  private async safeCancel(symbol: string, clientOrderId: string, issues: ReconcileIssue[]): Promise<boolean> {
+    try {
+      await this.broker.cancelOrder(symbol, clientOrderId);
+      updateBrokerOrderByClientId(this.db, clientOrderId, { status: 'CANCELED' }, this.clock());
+      return true;
+    } catch (error) {
+      issues.push({
+        kind: 'CANCEL_FAILED',
+        symbol,
+        intentId: null,
+        detail: `撤单失败 ${clientOrderId}: ${describeError(error)}`,
+        resolution: '下一轮重试',
+        blocking: false,
+      });
+      return false;
+    }
+  }
+
+  private finish(
+    startedAtMs: number,
+    issues: ReconcileIssue[],
+    counters: {
+      adoptedEntries: number;
+      reattachedStops: number;
+      cancelledOrphans: number;
+      flattened: number;
+      nakedRecoveries: Array<{ intentId: number; nakedMs: number }>;
+      positions: PositionSnapshot[];
+      exchangeOrders: OrderSnapshot[];
+    },
+    trigger: 'startup' | 'periodic',
+  ): ReconcileReport {
+    const finishedAtMs = this.clock();
+    const blocking = issues.filter((issue) => issue.blocking).length;
+    const report: ReconcileReport = {
+      startedAtMs,
+      finishedAtMs,
+      durationMs: finishedAtMs - startedAtMs,
+      clean: blocking === 0,
+      blocking,
+      issues,
+      openIntents: openIntents(this.db).length,
+      exchangePositions: counters.positions.length,
+      exchangeOrders: counters.exchangeOrders.length,
+      adoptedEntries: counters.adoptedEntries,
+      reattachedStops: counters.reattachedStops,
+      cancelledOrphans: counters.cancelledOrphans,
+      flattened: counters.flattened,
+      nakedRecoveries: counters.nakedRecoveries,
+    };
+    this.log(
+      `[reconcile] ${trigger} 完成 clean=${report.clean} blocking=${blocking} adopted=${report.adoptedEntries} reattached=${report.reattachedStops} orphanCancelled=${report.cancelledOrphans} flattened=${report.flattened} durationMs=${report.durationMs}`,
+    );
+    return report;
+  }
+}
+
+type intentKey = string;
+
+export function tpModeOf(intent: IntentRow): TpMode {
+  return intent.planned_tp2 === null ? 'TP1_FULL' : 'SPLIT_50_50';
+}

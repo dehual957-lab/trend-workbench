@@ -1,0 +1,131 @@
+{
+  "schemaVersion": 1,
+  "phase": "phase0-cost-grid",
+  "data": {
+    "market": "crypto",
+    "symbol": "ETHUSDT",
+    "interval": "1h",
+    "source": "Binance 现货",
+    "closedBars": 17519,
+    "firstTime": 1732867200,
+    "lastTime": 1795932000,
+    "capturedAt": "2026-11-29T07:10:44.006Z"
+  },
+  "method": {
+    "entryMode": "limit_mid",
+    "chaseLimit": true,
+    "limitTtlBars": 2,
+    "pessimisticIntrabar": true,
+    "oosRatio": 0.3,
+    "warmupFraction": 0.4,
+    "warmupBars": 7007,
+    "splitIndex": 14365,
+    "analysisWindow": 800,
+    "fees": {
+      "feeBps": 20,
+      "slippageBps": 0,
+      "fundingBps8h": 0
+    },
+    "positionPolicy": "one open position per instrument per block; earliest publication wins",
+    "exit": "frozen stop or target2; no partial target1 exit",
+    "note": "Observations are frozen from prefix-only analysis. Fees/slippage are per side; funding is charged over holding time. Statistics use one-unit notional without compounding."
+  },
+  "inSample": {
+    "label": "in-sample",
+    "startIndex": 7007,
+    "endIndex": 14364,
+    "startTime": 1758092400,
+    "endTime": 1784577600,
+    "bars": 7358,
+    "stats": {
+      "published": 4391,
+      "conditionsMet": 291,
+      "modeledEntries": 241,
+      "completed": 214,
+      "outcomesByStatus": {
+        "closed": 214,
+        "ambiguous-confirmation": 1095,
+        "missed-condition": 2038,
+        "invalidated-before-entry": 954,
+        "overlap-rejected": 50,
+        "skipped-entry": 26,
+        "expired": 12,
+        "open": 1,
+        "untriggered": 1
+      },
+      "wins": 56,
+      "losses": 158,
+      "winRatePct": 26.168224299065418,
+      "profitFactor": 0.25139675113193677,
+      "netReturnPctSum": -105.93627192811826,
+      "meanNetReturnPct": -0.495029308075319,
+      "medianNetReturnPct": -0.7830827294137801,
+      "meanNetR": -1.0949745086798892,
+      "medianNetR": -1.7103830065813606,
+      "sharpeAnnualized": -10.162333441822025,
+      "maxDrawdownPct": 106.43603524474598,
+      "skippedChaseLimit": 0,
+      "limitTtlMissed": 26,
+      "ambiguousExits": 0,
+      "fundingPaidPct": 0,
+      "sampleStatus": "unvalidated",
+      "minimumCompleted": 30
+    }
+  },
+  "outOfSample": {
+    "label": "out-of-sample",
+    "startIndex": 14365,
+    "endIndex": 17518,
+    "startTime": 1784581200,
+    "endTime": 1795932000,
+    "bars": 3154,
+    "stats": {
+      "published": 2095,
+      "conditionsMet": 122,
+      "modeledEntries": 94,
+      "completed": 84,
+      "outcomesByStatus": {
+        "ambiguous-confirmation": 557,
+        "missed-condition": 965,
+        "invalidated-before-entry": 441,
+        "closed": 84,
+        "overlap-rejected": 28,
+        "expired": 8,
+        "skipped-entry": 10,
+        "untriggered": 2
+      },
+      "wins": 26,
+      "losses": 58,
+      "winRatePct": 30.952380952380953,
+      "profitFactor": 0.4567613953091863,
+      "netReturnPctSum": -24.878482804315027,
+      "meanNetReturnPct": -0.29617241433708363,
+      "medianNetReturnPct": -0.7178844177958135,
+      "meanNetR": -0.9342393263960934,
+      "medianNetR": -1.805143182847616,
+      "sharpeAnnualized": -5.133934069433301,
+      "maxDrawdownPct": 26.442537217051868,
+      "skippedChaseLimit": 0,
+      "limitTtlMissed": 10,
+      "ambiguousExits": 0,
+      "fundingPaidPct": 0,
+      "sampleStatus": "unvalidated",
+      "minimumCompleted": 30
+    }
+  },
+  "gate": {
+    "oosCompleted": 84,
+    "oosCompletedThreshold": 200,
+    "oosMeanNetReturnPct": -0.29617241433708363,
+    "oosSharpeAnnualized": -5.133934069433301,
+    "oosMaxDrawdownPct": 26.442537217051868,
+    "oosNetExpectancyPositive": false,
+    "oosSharpeAtLeast1_2": false,
+    "drawdownWithin15Pct": false,
+    "sampleLargeEnough": false,
+    "passes": false
+  },
+  "provenance": {
+    "inputSha256": "24498ed776c58575abf18f4af5d0b2d9003dcaca56a0544a028a4bcb99355729"
+  }
+}

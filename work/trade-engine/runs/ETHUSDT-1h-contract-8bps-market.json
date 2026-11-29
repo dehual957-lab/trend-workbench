@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "phase": "phase0-cost-grid",
+  "data": {
+    "market": "crypto",
+    "symbol": "ETHUSDT",
+    "interval": "1h",
+    "source": "Binance 现货",
+    "closedBars": 17519,
+    "firstTime": 1732867200,
+    "lastTime": 1795932000,
+    "capturedAt": "2026-11-29T07:10:44.006Z"
+  },
+  "method": {
+    "entryMode": "market",
+    "chaseLimit": true,
+    "limitTtlBars": 2,
+    "pessimisticIntrabar": true,
+    "oosRatio": 0.3,
+    "warmupFraction": 0.4,
+    "warmupBars": 7007,
+    "splitIndex": 14365,
+    "analysisWindow": 800,
+    "fees": {
+      "feeBps": 8,
+      "slippageBps": 0,
+      "fundingBps8h": 0.3737715981735153
+    },
+    "positionPolicy": "one open position per instrument per block; earliest publication wins",
+    "exit": "frozen stop or target2; no partial target1 exit",
+    "note": "Observations are frozen from prefix-only analysis. Fees/slippage are per side; funding is charged over holding time. Statistics use one-unit notional without compounding."
+  },
+  "inSample": {
+    "label": "in-sample",
+    "startIndex": 7007,
+    "endIndex": 14364,
+    "startTime": 1758092400,
+    "endTime": 1784577600,
+    "bars": 7358,
+    "stats": {
+      "published": 4391,
+      "conditionsMet": 291,
+      "modeledEntries": 222,
+      "completed": 221,
+      "outcomesByStatus": {
+        "closed": 221,
+        "ambiguous-confirmation": 1095,
+        "missed-condition": 2038,
+        "invalidated-before-entry": 954,
+        "overlap-rejected": 68,
+        "expired": 12,
+        "skipped-chase-limit": 1,
+        "open": 1,
+        "untriggered": 1
+      },
+      "wins": 80,
+      "losses": 141,
+      "winRatePct": 36.199095022624434,
+      "profitFactor": 0.6684133257799404,
+      "netReturnPctSum": -34.49583927817894,
+      "meanNetReturnPct": -0.15608977048949746,
+      "medianNetReturnPct": -0.5594876001991703,
+      "meanNetR": -0.3333980565640923,
+      "medianNetR": -1.2154806296393255,
+      "sharpeAnnualized": -2.7176533268018073,
+      "maxDrawdownPct": 37.337846431973006,
+      "skippedChaseLimit": 1,
+      "limitTtlMissed": 0,
+      "ambiguousExits": 0,
+      "fundingPaidPct": 0.41488647397260225,
+      "sampleStatus": "unvalidated",
+      "minimumCompleted": 30
+    }
+  },
+  "outOfSample": {
+    "label": "out-of-sample",
+    "startIndex": 14365,
+    "endIndex": 17518,
+    "startTime": 1784581200,
+    "endTime": 1795932000,
+    "bars": 3154,
+    "stats": {
+      "published": 2095,
+      "conditionsMet": 122,
+      "modeledEntries": 86,
+      "completed": 86,
+      "outcomesByStatus": {
+        "ambiguous-confirmation": 557,
+        "missed-condition": 965,
+        "invalidated-before-entry": 441,
+        "closed": 86,
+        "overlap-rejected": 33,
+        "expired": 8,
+        "skipped-chase-limit": 2,
+        "skipped-entry": 1,
+        "untriggered": 2
+      },
+      "wins": 32,
+      "losses": 54,
+      "winRatePct": 37.2093023255814,
+      "profitFactor": 0.7783189919608546,
+      "netReturnPctSum": -7.504648439852976,
+      "meanNetReturnPct": -0.08726335395177878,
+      "medianNetReturnPct": -0.47988057343134316,
+      "meanNetR": -0.2738808493486672,
+      "medianNetR": -1.2785035890975895,
+      "sharpeAnnualized": -1.6019041786798704,
+      "maxDrawdownPct": 12.653732734616428,
+      "skippedChaseLimit": 2,
+      "limitTtlMissed": 1,
+      "ambiguousExits": 0,
+      "fundingPaidPct": 0.18875465707762512,
+      "sampleStatus": "unvalidated",
+      "minimumCompleted": 30
+    }
+  },
+  "gate": {
+    "oosCompleted": 86,
+    "oosCompletedThreshold": 200,
+    "oosMeanNetReturnPct": -0.08726335395177878,
+    "oosSharpeAnnualized": -1.6019041786798704,
+    "oosMaxDrawdownPct": 12.653732734616428,
+    "oosNetExpectancyPositive": false,
+    "oosSharpeAtLeast1_2": false,
+    "drawdownWithin15Pct": true,
+    "sampleLargeEnough": false,
+    "passes": false
+  },
+  "provenance": {
+    "inputSha256": "24498ed776c58575abf18f4af5d0b2d9003dcaca56a0544a028a4bcb99355729"
+  }
+}

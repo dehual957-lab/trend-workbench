@@ -1,0 +1,61 @@
+{
+  "configVersion": "v1",
+  "mode": "PAPER",
+  "accountEquityUsd": 200,
+  "leverage": 1,
+  "marginType": "ISOLATED",
+  "positionMode": "ONE_WAY",
+  "maxConcurrentPositions": 1,
+  "riskPerTradePct": 0.015,
+  "maxNotionalPct": 0.85,
+  "estimatedRoundTripCostPct": 0.0016,
+  "maxDailyLossPct": 0.05,
+  "maxTotalDrawdownPct": 0.2,
+  "maxConsecutiveLosses": 3,
+  "cooldownHours": 4,
+  "entryDeviation": {
+    "atrMultiplier": 0.25,
+    "stopDistanceMultiplier": 0.25
+  },
+  "minConfidence": 0.62,
+  "symbols": [
+    { "symbol": "ETHUSDT", "enabled": true, "timeframe": "1h", "higherTimeframe": "4h" },
+    { "symbol": "SOLUSDT", "enabled": true, "timeframe": "1h", "higherTimeframe": "4h" },
+    { "symbol": "BTCUSDT", "enabled": false, "timeframe": "1h", "higherTimeframe": "4h" }
+  ],
+  "analysisWindowBars": 800,
+  "entryDelayMs": 5000,
+  "staleGuard": {
+    "closeDelayToleranceMs": 3000,
+    "consecutiveErrorsToHalt": 2,
+    "recoveryCycles": 2
+  },
+  "reconcileIntervalMs": 60000,
+  "protection": {
+    "stopLossRetries": 3,
+    "retryDelayMs": 400,
+    "workingType": "MARK_PRICE",
+    "nakedPositionMaxMs": 5000
+  },
+  "ai": {
+    "baseUrl": "https://api.deepseek.com/v1",
+    "model": "deepseek-chat",
+    "temperature": 0.1,
+    "maxTokens": 800,
+    "timeoutMs": 15000,
+    "promptVersion": "tw-ai-prompt-v1.0.0",
+    "schemaVersion": "v1",
+    "maxFeatureTokens": 2500
+  },
+  "counterfactual": {
+    "settleAfterHours": 24,
+    "klineInterval": "5m",
+    "roundTripCostBps": 16,
+    "intervalMs": 3600000
+  },
+  "scheduler": {
+    "barIntervalMs": 3600000,
+    "entryOffsetMs": 5000,
+    "catchUpMaxBars": 3
+  }
+}

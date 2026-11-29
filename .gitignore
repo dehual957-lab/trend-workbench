@@ -13,3 +13,7 @@ __pycache__/
 .DS_Store
 vendor/
 signing-tools/
+# micro-capital AI live MVP (Stage 1 trade engine)
+work/trade-engine/.env
+work/trade-engine/data/
+work/trade-engine/logs/

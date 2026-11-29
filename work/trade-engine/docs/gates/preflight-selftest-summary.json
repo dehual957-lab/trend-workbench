@@ -1,0 +1,30 @@
+{
+  "generatedAt": "2026-11-29T14:21:52.011Z",
+  "allPassed": true,
+  "summary": [
+    {
+      "scenario": "A-clean",
+      "expectation": "不出现 [FAIL]",
+      "exitCode": 2,
+      "passed": true
+    },
+    {
+      "scenario": "B-clock-skew",
+      "expectation": "出现 [FAIL] 时钟偏差",
+      "exitCode": 1,
+      "passed": true
+    },
+    {
+      "scenario": "C-leverage-5x",
+      "expectation": "出现 [WARN] 杠杆/保证金",
+      "exitCode": 2,
+      "passed": true
+    },
+    {
+      "scenario": "D-withdrawal-allowed",
+      "expectation": "出现 [FAIL] API 提现权限",
+      "exitCode": 1,
+      "passed": true
+    }
+  ]
+}

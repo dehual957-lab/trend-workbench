@@ -1,0 +1,101 @@
+{
+  "total": 46,
+  "byStatus": [
+    {
+      "final_gate_status": "VETOED_BY_AI",
+      "c": 24
+    },
+    {
+      "final_gate_status": "AI_FALLBACK_HOLD",
+      "c": 19
+    },
+    {
+      "final_gate_status": "REJECTED_BY_RISK",
+      "c": 3
+    }
+  ],
+  "bySymbol": [
+    {
+      "symbol": "ETHUSDT",
+      "c": 16
+    },
+    {
+      "symbol": "SOLUSDT",
+      "c": 30
+    }
+  ],
+  "latency": {
+    "mn": 5783,
+    "mx": 15008,
+    "avg": 9156.869565217392
+  },
+  "topReasons": [
+    {
+      "reject_reason": "AI_FALLBACK: DeepSeek 调用失败/输出非法，强制降级 HOLD",
+      "c": 19
+    },
+    {
+      "reject_reason": "AI_VETO_HOLD: AI 主动否决（confidence=0.34）",
+      "c": 4
+    },
+    {
+      "reject_reason": "AI_VETO_HOLD: AI 主动否决（confidence=0.33）",
+      "c": 4
+    },
+    {
+      "reject_reason": "AI_VETO_HOLD: AI 主动否决（confidence=0.28）",
+      "c": 4
+    },
+    {
+      "reject_reason": "AI_VETO_HOLD: AI 主动否决（confidence=0.3）",
+      "c": 3
+    },
+    {
+      "reject_reason": "AI_VETO_HOLD: AI 主动否决（confidence=0.32）",
+      "c": 2
+    },
+    {
+      "reject_reason": "AI_VETO_HOLD: AI 主动否决（confidence=0.25）",
+      "c": 2
+    },
+    {
+      "reject_reason": "AI_VETO_HOLD: AI 主动否决（confidence=0.22）",
+      "c": 2
+    }
+  ],
+  "fallbackKinds": {
+    "UNEXPECTED_FIELD": 8,
+    "TRUNCATED": 5,
+    "T": 4,
+    "SCHEMA_MISMATCH": 2
+  },
+  "sampleRows": [
+    {
+      "id": 19,
+      "symbol": "ETHUSDT",
+      "bar": "2026-11-29 02:00:00",
+      "ai_action": "LONG",
+      "ai_confidence": 0.63,
+      "final_gate_status": "REJECTED_BY_RISK",
+      "rr": "SKIPPED_CHASE_LIMIT: 盘口偏离 8.357125 > 预算 1.803571（min(0.25·AT"
+    },
+    {
+      "id": 21,
+      "symbol": "ETHUSDT",
+      "bar": "2026-11-29 00:00:00",
+      "ai_action": "LONG",
+      "ai_confidence": 0.63,
+      "final_gate_status": "REJECTED_BY_RISK",
+      "rr": "SKIPPED_CHASE_LIMIT: 盘口偏离 12.307125 > 预算 1.826786（min(0.25·A"
+    },
+    {
+      "id": 23,
+      "symbol": "ETHUSDT",
+      "bar": "2026-11-28 22:00:00",
+      "ai_action": "LONG",
+      "ai_confidence": 0.63,
+      "final_gate_status": "REJECTED_BY_RISK",
+      "rr": "SKIPPED_CHASE_LIMIT: 盘口偏离 6.787125 > 预算 1.877500（min(0.25·AT"
+    }
+  ]
+}

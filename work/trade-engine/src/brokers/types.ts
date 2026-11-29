@@ -1,0 +1,185 @@
+/**
+ * BrokerAdapter 统一接口（契约 §二）。执行引擎只依赖这个接口，
+ * 因此同一套状态机既能跑 Binance 真实/测试网，也能跑混沌测试里的本地仿真。
+ */
+import type { Candle } from '../../../chan-market/lib/market-types.ts';
+
+export type OrderSide = 'BUY' | 'SELL';
+export type OrderType = 'MARKET' | 'STOP_MARKET' | 'TAKE_PROFIT_MARKET';
+export type WorkingType = 'MARK_PRICE' | 'CONTRACT_PRICE';
+export type PositionSideMode = 'ONE_WAY' | 'HEDGE';
+
+/** K 线：字段与 work/chan-market lib 的 Candle 结构兼容，可直接喂给 analyze()。 */
+export interface Kline {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  closed: boolean;
+}
+
+export function toCandle(kline: Kline): Candle {
+  return {
+    time: kline.time,
+    open: kline.open,
+    high: kline.high,
+    low: kline.low,
+    close: kline.close,
+    volume: kline.volume,
+    closed: kline.closed,
+  };
+}
+
+export interface ExchangeSymbolFilters {
+  symbol: string;
+  tickSize: number;
+  stepSize: number;
+  minQty: number;
+  minNotional: number;
+  quantityPrecision: number;
+  pricePrecision: number;
+  status: string;
+}
+
+export interface BookTicker {
+  symbol: string;
+  bidPrice: number;
+  askPrice: number;
+  timeMs: number;
+}
+
+export interface PremiumIndex {
+  symbol: string;
+  markPrice: number;
+  /** 每 8 小时资金费率（小数，0.0001 = 1bp/8h） */
+  fundingRate8h: number;
+  nextFundingTimeMs: number | null;
+}
+
+export interface AccountSnapshot {
+  totalEquityUsd: number;
+  walletBalanceUsd: number;
+  availableUsd: number;
+  unrealizedPnlUsd: number;
+  raw?: unknown;
+}
+
+export interface PositionSnapshot {
+  symbol: string;
+  positionAmt: number;
+  entryPrice: number;
+  markPrice: number;
+  unrealizedPnl: number;
+  leverage: number;
+  marginType: string | null;
+  positionSide: string;
+  updateTimeMs: number;
+}
+
+export interface OrderSnapshot {
+  symbol: string;
+  clientOrderId: string;
+  exchangeOrderId: string | null;
+  side: OrderSide;
+  type: string;
+  status: string;
+  origQty: number;
+  executedQty: number;
+  avgPrice: number;
+  price: number;
+  stopPrice: number;
+  reduceOnly: boolean;
+  workingType: string | null;
+  updateTimeMs: number;
+  raw?: unknown;
+}
+
+export interface CreateOrderRequest {
+  symbol: string;
+  side: OrderSide;
+  type: OrderType;
+  quantity: number;
+  clientOrderId: string;
+  reduceOnly?: boolean;
+  stopPrice?: number;
+  workingType?: WorkingType;
+  priceProtect?: boolean;
+}
+
+export type BrokerErrorKind =
+  | 'TIMEOUT'
+  | 'NETWORK'
+  | 'RATE_LIMIT'
+  | 'SERVER'
+  | 'AUTH'
+  | 'EXCHANGE'
+  | 'PARSE'
+  | 'UNKNOWN';
+
+export class BrokerError extends Error {
+  readonly kind: BrokerErrorKind;
+  readonly httpStatus: number | null;
+  readonly code: number | null;
+  readonly body: string | null;
+  /**
+   * true 表示「请求已发出但结果未知」（超时 / 连接中断 / 5xx）。
+   * 这类错误绝不允许直接重试下单，必须先按 clientOrderId 查单。
+   */
+  readonly isUnknownOutcome: boolean;
+
+  constructor(input: {
+    kind: BrokerErrorKind;
+    message: string;
+    httpStatus?: number | null;
+    code?: number | null;
+    body?: string | null;
+    isUnknownOutcome?: boolean;
+  }) {
+    super(input.message);
+    this.name = 'BrokerError';
+    this.kind = input.kind;
+    this.httpStatus = input.httpStatus ?? null;
+    this.code = input.code ?? null;
+    this.body = input.body ?? null;
+    this.isUnknownOutcome = input.isUnknownOutcome ?? (input.kind === 'TIMEOUT' || input.kind === 'NETWORK' || input.kind === 'SERVER');
+  }
+}
+
+export function isUnknownOutcomeError(error: unknown): boolean {
+  return error instanceof BrokerError && error.isUnknownOutcome;
+}
+
+export interface BrokerAdapter {
+  readonly name: string;
+  readonly mode: 'PAPER' | 'LIVE';
+
+  ping(): Promise<void>;
+  getServerTimeMs(): Promise<number>;
+  /** 校准本地与交易所的时钟偏移（毫秒，正数表示本地慢） */
+  syncTime(): Promise<number>;
+  getSymbolFilters(symbols: string[]): Promise<Map<string, ExchangeSymbolFilters>>;
+  getAccount(): Promise<AccountSnapshot>;
+  getPositions(symbol?: string): Promise<PositionSnapshot[]>;
+  getOpenOrders(symbol?: string): Promise<OrderSnapshot[]>;
+  getKlines(symbol: string, interval: '1h' | '4h' | '5m', limit: number, endTimeMs?: number): Promise<Kline[]>;
+  getBookTicker(symbol: string): Promise<BookTicker>;
+  getPremiumIndex(symbol: string): Promise<PremiumIndex>;
+
+  /** 强制逐仓 + 1× + 单向持仓；返回是否需要变更。 */
+  ensurePositionModeOneWay(): Promise<{ changed: boolean; mode: PositionSideMode }>;
+  ensureIsolated(symbol: string): Promise<{ changed: boolean }>;
+  ensureLeverage(symbol: string, leverage: number): Promise<{ changed: boolean; leverage: number }>;
+
+  createOrder(request: CreateOrderRequest): Promise<OrderSnapshot>;
+  queryOrder(symbol: string, clientOrderId: string): Promise<OrderSnapshot | null>;
+  cancelOrder(symbol: string, clientOrderId: string): Promise<void>;
+  cancelAllOpenOrders(symbol: string): Promise<void>;
+
+  /** 提现权限等 API Key 范围探测（部分环境不可用，返回值需允许 unknown）。 */
+  getApiRestrictions(): Promise<
+    | { available: true; enableWithdrawals: boolean | null; enableFutures: boolean | null; raw: unknown }
+    | { available: false; reason: string }
+  >;
+}

@@ -1,0 +1,1173 @@
+diff --git a/work/chan-market/lib/forecast-phase0.ts b/work/chan-market/lib/forecast-phase0.ts
+new file mode 100644
+index 0000000..f279962
+--- /dev/null
++++ b/work/chan-market/lib/forecast-phase0.ts
+@@ -0,0 +1,457 @@
++/** Phase 0 research engine: all-cost IS/OOS backtest with execution-model variants.
++ *
++ * This module is additive research infrastructure. It does NOT place orders, read
++ * credentials or change production behaviour: the production engine
++ * (lib/forecast-validation.ts) keeps its defaults and remains the source of truth
++ * for the dashboard's own report. Here we reuse the production observation freeze
++ * and market-entry simulation, then add the Phase 0 gate parameters required by
++ * the execution contract: funding, entry mode (market vs zone-mid limit with TTL),
++ * entry-deviation circuit breaker, pessimistic same-bar resolution and a strict
++ * chronological IS/OOS split with extended statistics.
++ */
++import { analyze } from './chan.ts';
++import { buildForecast } from './forecast.ts';
++import {
++  enforceSinglePosition, freezeValidationForecast, simulateFrozenForecast,
++  validationClosedBars, type ForecastValidationOutcome, type FrozenForecastObservation,
++} from './forecast-validation.ts';
++import { deriveHigherFromPrimary } from './higher-from-primary.ts';
++import { candleAvailableAt } from './timeframe-context.ts';
++import type { Candle, MarketData } from './market-types';
++
++export type Phase0EntryMode = 'market' | 'limit_mid';
++
++/** Research-only outcome that adds the Phase 0 entry-deviation rejection reason.
++ * The production union keeps its existing statuses; this file never mutates it. */
++export type Phase0Outcome = ForecastValidationOutcome | (Omit<ForecastValidationOutcome, 'status'> & { status: 'skipped-chase-limit' });
++
++export interface Phase0Options {
++  /** Per-side taker fee in basis points. */
++  feeBps: number;
++  /** Per-side adverse slippage in basis points (market entry/exit only). */
++  slippageBps: number;
++  /** Estimated funding in basis points per 8 hours, charged over the holding time. 0 for spot. */
++  fundingBps8h: number;
++  entryMode: Phase0EntryMode;
++  /** Force stop-first when one bar covers both stop and target2. */
++  pessimisticIntrabar: boolean;
++  /** Fraction of the post-warmup sample used as out-of-sample (0 < r < 1). */
++  oosRatio: number;
++  /** Enable the entry-deviation circuit breaker (SKIPPED_CHASE_LIMIT). */
++  chaseLimit?: boolean;
++  /** Limit-order time to live, in bars. Contract caps it at 2 bars. */
++  limitTtlBars?: number;
++  warmupFraction?: number;
++  minimumCompleted?: number;
++  /** Rolling window fed to the strategy chain per step (0 = full growing prefix).
++   * analyze() is quadratic, so two-year hourly replays need a bounded window. */
++  analysisWindow?: number;
++}
++
++export interface Phase0TradeStats {
++  published: number;
++  conditionsMet: number;
++  modeledEntries: number;
++  completed: number;
++  outcomesByStatus: Record<string, number>;
++  wins: number;
++  losses: number;
++  winRatePct: number | null;
++  profitFactor: number | null;
++  netReturnPctSum: number | null;
++  meanNetReturnPct: number | null;
++  medianNetReturnPct: number | null;
++  meanNetR: number | null;
++  medianNetR: number | null;
++  sharpeAnnualized: number | null;
++  maxDrawdownPct: number | null;
++  skippedChaseLimit: number;
++  limitTtlMissed: number;
++  ambiguousExits: number;
++  fundingPaidPct: number;
++  sampleStatus: 'insufficient' | 'unvalidated';
++  minimumCompleted: number;
++}
++
++export interface Phase0Block {
++  label: 'in-sample' | 'out-of-sample';
++  startIndex: number;
++  endIndex: number;
++  startTime: number;
++  endTime: number;
++  bars: number;
++  stats: Phase0TradeStats;
++}
++
++export interface Phase0Result {
++  schemaVersion: 1;
++  phase: 'phase0-cost-grid';
++  data: {
++    market: string; symbol: string; interval: string; source: string;
++    closedBars: number; firstTime: number | null; lastTime: number | null; capturedAt: string;
++  };
++  method: {
++    entryMode: Phase0EntryMode;
++    chaseLimit: boolean;
++    limitTtlBars: number;
++    pessimisticIntrabar: boolean;
++    oosRatio: number;
++    warmupFraction: number;
++    warmupBars: number;
++    splitIndex: number;
++    analysisWindow: number;
++    fees: { feeBps: number; slippageBps: number; fundingBps8h: number };
++    positionPolicy: string;
++    exit: string;
++    note: string;
++  };
++  inSample: Phase0Block;
++  outOfSample: Phase0Block;
++  gate: {
++    oosCompleted: number;
++    oosCompletedThreshold: number;
++    oosMeanNetReturnPct: number | null;
++    oosSharpeAnnualized: number | null;
++    oosMaxDrawdownPct: number | null;
++    oosNetExpectancyPositive: boolean;
++    oosSharpeAtLeast1_2: boolean;
++    drawdownWithin15Pct: boolean;
++    sampleLargeEnough: boolean;
++    passes: boolean;
++  };
++}
++
++const SPAN: Record<string, number> = { '1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '4h': 14400, '1d': 86400, '1w': 604800 };
++const FINITE_POSITIVE = (n: number) => Number.isFinite(n) && n > 0;
++
++function mean(values: readonly number[]): number | null {
++  return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
++}
++function median(values: readonly number[]): number | null {
++  if (!values.length) return null;
++  const v = [...values].sort((a, b) => a - b);
++  const mid = (v[Math.floor((v.length - 1) / 2)] + v[Math.floor(v.length / 2)]) / 2;
++  return Number.isFinite(mid) ? mid : null;
++}
++function stdDev(values: readonly number[]): number | null {
++  if (values.length < 2) return null;
++  const m = mean(values);
++  if (m === null) return null;
++  const variance = values.reduce((sum, v) => sum + (v - m) * (v - m), 0) / (values.length - 1);
++  return Math.sqrt(variance);
++}
++
++/** Average True Range over the last `period` closed bars ending at `endIndex`. */
++export function atrAt(candles: readonly Candle[], endIndex: number, period = 14): number {
++  const from = Math.max(1, endIndex - period + 1);
++  const ranges: number[] = [];
++  for (let i = from; i <= endIndex; i++) {
++    const bar = candles[i], prev = candles[i - 1];
++    if (!bar || !prev) continue;
++    ranges.push(Math.max(bar.high - bar.low, Math.abs(bar.high - prev.close), Math.abs(bar.low - prev.close)));
++  }
++  const value = mean(ranges);
++  return value && Number.isFinite(value) ? value : 0;
++}
++
++interface Phase0Observation {
++  observation: FrozenForecastObservation;
++  atr14: number;
++}
++
++/** Build one frozen production forecast per closed bar.
++ *
++ * `analysisWindow` bounds how many bars are fed to the strategy chain on each
++ * step. analyze() is quadratic in input length, so a full-prefix replay over two
++ * years of hourly bars is not tractable; a rolling window of 800 bars matches the
++ * workbench's own default fetch depth and keeps every snapshot production-shaped.
++ * `publicationIndex` stays the ABSOLUTE index in the closed series so the
++ * production execution model can still look forward to the next bar. */
++function buildObservations(primary: MarketData, candles: readonly Candle[], fromIndex: number, toIndex: number, analysisWindow: number): Phase0Observation[] {
++  const out: Phase0Observation[] = [];
++  const seen = new Set<string>();
++  for (let index = fromIndex; index <= toIndex; index++) {
++    const windowStart = analysisWindow > 0 ? Math.max(0, index - analysisWindow + 1) : 0;
++    const prefix = candles.slice(windowStart, index + 1);
++    const asOf = candleAvailableAt(candles[index], primary.instrument.market, primary.interval, primary.source);
++    const snapshot: MarketData = { ...primary, candles: prefix, asOf: new Date(asOf * 1000).toISOString() };
++    const higher = deriveHigherFromPrimary(snapshot);
++    const context = { market: primary.instrument.market, symbol: primary.instrument.symbol, interval: primary.interval, source: primary.source, adjustment: primary.adjustment };
++    const analysis = analyze(prefix, {
++      penMode: 'new', skipCalibration: true, skipTradePlans: true,
++      context: { ...context, higher: higher ? { interval: higher.interval, status: 'ready', data: higher } : { interval: primary.interval, status: 'none' } },
++    } as Parameters<typeof analyze>[1]);
++    const forecast = buildForecast(prefix, analysis, { ...context, asOf });
++    const observation = freezeValidationForecast(forecast, index, 1, analysis.ruleVersion);
++    if (!observation || seen.has(observation.id)) continue;
++    seen.add(observation.id);
++    out.push({ observation, atr14: atrAt(candles, index) });
++  }
++  return out;
++}
++
++function planEntryReference(observation: FrozenForecastObservation, mode: Phase0EntryMode): number {
++  const p = observation.forecast;
++  return mode === 'limit_mid' ? (p.zoneLow + p.zoneHigh) / 2 : p.triggerPrice;
++}
++
++/** Entry-deviation circuit breaker: |actual - planned| must stay below
++ * min(0.25*ATR14, 0.25*|planned - stop|). */
++export function chaseLimitBreached(observation: FrozenForecastObservation, atr14: number, actualEntry: number, mode: Phase0EntryMode): { breached: boolean; deviation: number; threshold: number } {
++  const reference = planEntryReference(observation, mode);
++  const stop = observation.forecast.invalidationPrice;
++  const threshold = Math.min(0.25 * atr14, 0.25 * Math.abs(reference - stop));
++  const deviation = Math.abs(actualEntry - reference);
++  return { breached: threshold > 0 && deviation > threshold, deviation, threshold };
++}
++
++function fundingPct(options: Phase0Options, entryAt: number, exitAt: number): number {
++  if (!options.fundingBps8h) return 0;
++  const hours = Math.max(0, exitAt - entryAt) / 3600;
++  return (options.fundingBps8h / 10000) * (hours / 8) * 100;
++}
++
++/** Resolve a same-bar stop/target2 ambiguity pessimistically: assume the stop
++ * filled first, using the production stop price and the same all-cost formula. */
++function pessimisticResolve(outcome: ForecastValidationOutcome, observation: FrozenForecastObservation, options: Phase0Options): ForecastValidationOutcome {
++  if (!options.pessimisticIntrabar || outcome.status !== 'ambiguous-exit') return outcome;
++  const entry = outcome.entryPrice;
++  if (entry === undefined || outcome.exitIndex === undefined) return outcome;
++  const p = observation.forecast, buy = p.side === 'long', sign = buy ? 1 : -1;
++  const slip = options.slippageBps / 10000, fee = options.feeBps / 10000;
++  const exit = p.invalidationPrice * (1 - sign * slip);
++  const net = sign * (exit - entry) - (entry + exit) * fee;
++  return {
++    ...outcome, status: 'closed', exitPrice: exit, exitReason: 'stop', intrabarResolution: undefined,
++    netReturnPct: (net / entry) * 100, netR: net / Math.abs(entry - p.invalidationPrice),
++    reason: 'Pessimistic same-bar resolution: stop assumed to fill before target2.',
++  };
++}
++
++function applyFundingToClosed(outcomes: Phase0Outcome[], options: Phase0Options): { outcomes: Phase0Outcome[]; fundingTotalPct: number } {
++  let fundingTotalPct = 0;
++  const mapped = outcomes.map(outcome => {
++    if (outcome.status !== 'closed' || outcome.entryAt === undefined || outcome.exitAt === undefined || outcome.entryPrice === undefined || outcome.netReturnPct === undefined) return outcome;
++    const costPct = fundingPct(options, outcome.entryAt, outcome.exitAt);
++    if (!costPct) return outcome;
++    fundingTotalPct += costPct;
++    return { ...outcome, netReturnPct: outcome.netReturnPct - costPct };
++  });
++  return { outcomes: mapped, fundingTotalPct };
++}
++
++/** Limit entry at the entry-zone mid with strict penetration and a bounded TTL. */
++function simulateLimitEntry(observation: FrozenForecastObservation, data: MarketData, options: Phase0Options, endIndex: number): ForecastValidationOutcome {
++  const trigger = simulateFrozenForecast(observation, data, { feeBps: options.feeBps, slippageBps: 0 }, endIndex);
++  const base: ForecastValidationOutcome = { ...trigger, shadowAccepted: observation.shadowAccepted, duplicateGeometry: observation.duplicateGeometry };
++  if (trigger.conditionIndex === undefined) return { ...base, entryPrice: undefined };
++  const bars = data.candles, p = observation.forecast, buy = p.side === 'long';
++  const limit = (p.zoneLow + p.zoneHigh) / 2;
++  const ttl = Math.max(1, Math.min(2, options.limitTtlBars ?? 2));
++  const span = SPAN[data.interval] ?? 3600;
++  let entryIndex = -1, entryPrice = Number.NaN;
++  for (let j = trigger.conditionIndex + 1; j <= Math.min(endIndex, trigger.conditionIndex + ttl); j++) {
++    const bar = bars[j];
++    if (!bar || bar.closed !== true) break;
++    if (bar.time - bars[j - 1].time > span + 1) {
++      return { ...base, status: 'data-gap', reason: 'A missing bar inside the limit-order TTL prevents a defensible fill.' };
++    }
++    const penetrated = buy ? bar.low < limit : bar.high > limit;
++    if (penetrated) { entryIndex = j; entryPrice = limit; break; }
++  }
++  if (entryIndex < 0) {
++    return { ...base, status: 'skipped-entry', reason: `Zone-mid limit was not penetrated within ${ttl} bars; order expired unfilled (TTL).` };
++  }
++  const conditionAt = base.conditionAt as number;
++  const entered: ForecastValidationOutcome = {
++    ...base, status: 'open', entryAt: candleAvailableAt(bars[entryIndex], data.instrument.market, data.interval, data.source),
++    entryIndex, entryPrice, reason: 'Resolved at the window end; excluded from completed outcome statistics.',
++  };
++  if (entered.entryAt !== undefined && entered.entryAt < conditionAt) {
++    return { ...base, status: 'unavailable-entry', reason: 'The limit fill became available before the confirmation was known.' };
++  }
++  const fee = options.feeBps / 10000;
++  for (let i = entryIndex; i <= endIndex; i++) {
++    const bar = bars[i];
++    if (!bar || bar.closed !== true) break;
++    if (i > entryIndex && bar.time - bars[i - 1].time > span + 1) {
++      return { ...entered, status: 'data-gap', reason: 'A post-entry data gap leaves the modeled position outcome unknown.' };
++    }
++    const gapStop = buy ? bar.open <= p.invalidationPrice : bar.open >= p.invalidationPrice;
++    const stopped = buy ? bar.low <= p.invalidationPrice : bar.high >= p.invalidationPrice;
++    const targeted = buy ? bar.high >= p.targets[1].price : bar.low <= p.targets[1].price;
++    if (!stopped && !targeted) continue;
++    const opensAtTarget = buy ? bar.open >= p.targets[1].price : bar.open <= p.targets[1].price;
++    let exitReason: ForecastValidationOutcome['exitReason'] = gapStop ? 'gap-stop' : opensAtTarget || !stopped ? 'target2' : 'stop';
++    let rawExit = gapStop ? bar.open : exitReason === 'stop' ? p.invalidationPrice : p.targets[1].price;
++    let exitAt = candleAvailableAt(bar, data.instrument.market, data.interval, data.source);
++    if (stopped && targeted && !gapStop && !opensAtTarget) {
++      if (options.pessimisticIntrabar) exitReason = 'stop';
++      else {
++        return {
++          ...entered, status: 'ambiguous-exit', exitIndex: i, exitAt,
++          reason: 'Both exit levels were touched inside the fill bar; their order is unknown and no return is credited.',
++        };
++      }
++    }
++    // Limit fills take the limit price without adverse slippage; exits still pay slippage.
++    const exit = rawExit * (1 - Math.sign(buy ? 1 : -1) * (options.slippageBps / 10000));
++    const net = (buy ? 1 : -1) * (exit - entryPrice) - (entryPrice + exit) * fee;
++    return {
++      ...entered, status: 'closed', exitAt, exitIndex: i, exitPrice: exit, exitReason,
++      netReturnPct: (net / entryPrice) * 100,
++      netR: net / Math.abs(entryPrice - p.invalidationPrice),
++      reason: 'One-unit hypothetical event outcome with frozen stop/T2, zone-mid limit entry and all-cost accounting.',
++    };
++  }
++  return entered;
++}
++
++export function summarizePhase0(outcomes: readonly Phase0Outcome[], minimumCompleted: number, blockYears: number, fundingTotalPct: number): Phase0TradeStats {
++  const completed = outcomes.filter(o => o.status === 'closed');
++  const returns = completed.map(o => o.netReturnPct!).filter(Number.isFinite);
++  const risks = completed.map(o => o.netR!).filter(Number.isFinite);
++  const wins = returns.filter(r => r > 0), losses = returns.filter(r => r <= 0);
++  const grossWin = wins.reduce((a, b) => a + b, 0);
++  const grossLoss = Math.abs(losses.reduce((a, b) => a + b, 0));
++  const sd = stdDev(returns);
++  const tradesPerYear = blockYears > 0 ? completed.length / blockYears : null;
++  const sharpe = sd && sd > 0 && tradesPerYear !== null ? (mean(returns)! / sd) * Math.sqrt(tradesPerYear) : null;
++  let equity = 0, peak = 0, maxDrawdown = 0;
++  for (const r of returns) {
++    equity += r;
++    if (equity > peak) peak = equity;
++    const drawdown = peak - equity;
++    if (drawdown > maxDrawdown) maxDrawdown = drawdown;
++  }
++  const byStatus: Record<string, number> = {};
++  for (const o of outcomes) byStatus[o.status] = (byStatus[o.status] ?? 0) + 1;
++  return {
++    published: outcomes.length,
++    conditionsMet: outcomes.filter(o => o.conditionAt !== undefined).length,
++    modeledEntries: outcomes.filter(o => o.entryPrice !== undefined).length,
++    completed: completed.length,
++    outcomesByStatus: byStatus,
++    wins: wins.length,
++    losses: losses.length,
++    winRatePct: completed.length ? (wins.length / completed.length) * 100 : null,
++    profitFactor: grossLoss > 0 ? grossWin / grossLoss : null,
++    netReturnPctSum: completed.length ? returns.reduce((a, b) => a + b, 0) : null,
++    meanNetReturnPct: mean(returns),
++    medianNetReturnPct: median(returns),
++    meanNetR: mean(risks),
++    medianNetR: median(risks),
++    sharpeAnnualized: sharpe,
++    maxDrawdownPct: completed.length ? maxDrawdown : null,
++    skippedChaseLimit: byStatus['skipped-chase-limit'] ?? 0,
++    limitTtlMissed: byStatus['skipped-entry'] ?? 0,
++    ambiguousExits: byStatus['ambiguous-exit'] ?? 0,
++    fundingPaidPct: fundingTotalPct,
++    sampleStatus: completed.length < minimumCompleted ? 'insufficient' : 'unvalidated',
++    minimumCompleted,
++  };
++}
++
++function evaluateBlock(
++  observations: readonly Phase0Observation[], data: MarketData, options: Phase0Options,
++  startIndex: number, endIndex: number, label: 'in-sample' | 'out-of-sample',
++): Phase0Block {
++  const inside = observations.filter(o => o.observation.publicationIndex >= startIndex && o.observation.publicationIndex <= endIndex);
++  const raw = inside.map(entry => {
++    const outcome = options.entryMode === 'limit_mid'
++      ? simulateLimitEntry(entry.observation, data, options, endIndex)
++      : simulateFrozenForecast(entry.observation, data, { feeBps: options.feeBps, slippageBps: options.slippageBps }, endIndex);
++    if (options.chaseLimit && outcome.entryPrice !== undefined) {
++      const gate = chaseLimitBreached(entry.observation, entry.atr14, outcome.entryPrice, options.entryMode);
++      if (gate.breached) {
++        return {
++          ...outcome, status: 'skipped-chase-limit' as const, entryPrice: undefined, entryAt: undefined, entryIndex: undefined,
++          exitAt: undefined, exitIndex: undefined, exitPrice: undefined, exitReason: undefined, netReturnPct: undefined, netR: undefined,
++          reason: `Entry deviation ${gate.deviation.toFixed(4)} exceeded the chase limit ${gate.threshold.toFixed(4)}.`,
++        };
++      }
++    }
++    return pessimisticResolve(outcome, entry.observation, options);
++  });
++  const single = enforceSinglePosition(raw as readonly ForecastValidationOutcome[]) as Phase0Outcome[];
++  const funded = applyFundingToClosed(single, options);
++  const startTime = data.candles[startIndex]?.time ?? 0, endTime = data.candles[endIndex]?.time ?? 0;
++  const blockYears = Math.max(0, endTime - startTime) / (365.25 * 86400);
++  return {
++    label, startIndex, endIndex, startTime, endTime, bars: endIndex - startIndex + 1,
++    stats: summarizePhase0(funded.outcomes, options.minimumCompleted ?? 30, blockYears, funded.fundingTotalPct),
++  };
++}
++
++interface Prepared { candles: Candle[]; data: MarketData; observations: Phase0Observation[]; warmup: number; splitIndex: number; replayable: number }
++
++function prepare(primary: MarketData, options: Phase0Options): Prepared {
++  const candles = validationClosedBars(primary);
++  if (!candles.length) throw new Error('No closed candles available for the Phase 0 backtest.');
++  const warmupFraction = options.warmupFraction ?? 0.4;
++  if (!(options.oosRatio > 0 && options.oosRatio < 1)) throw new Error('--oos-ratio must be strictly between 0 and 1.');
++  if (!Number.isFinite(options.feeBps) || options.feeBps < 0 || options.feeBps >= 1000) throw new Error('--fee-bps must be finite and between 0 and 1000.');
++  if (!Number.isFinite(options.slippageBps) || options.slippageBps < 0 || options.slippageBps >= 1000) throw new Error('--slippage-bps must be finite and between 0 and 1000.');
++  if (!Number.isFinite(options.fundingBps8h) || options.fundingBps8h < 0 || options.fundingBps8h >= 1000) throw new Error('--funding-bps-8h must be finite and between 0 and 1000.');
++  const warmup = Math.max(60, Math.floor(candles.length * warmupFraction));
++  if (candles.length - warmup < 60) throw new Error('Not enough post-warmup bars for an IS/OOS split.');
++  const replayable = candles.length - 1;
++  const splitIndex = warmup + Math.floor((replayable - warmup + 1) * (1 - options.oosRatio));
++  const analysisWindow = options.analysisWindow ?? 0;
++  const observations = buildObservations(primary, candles, warmup, replayable, analysisWindow);
++  return { candles, data: { ...primary, candles }, observations, warmup, splitIndex, replayable };
++}
++
++/** Reuse one observation pass across cost/entry-mode variants (the chain is the
++ * expensive part; execution modelling is cheap and identical in inputs). */
++export function runPhase0Variants(primary: MarketData, base: Phase0Options, variants: readonly Phase0Options[]): Phase0Result[] {
++  const prepared = prepare(primary, base);
++  return variants.map(variant => finish(primary, variant, prepared));
++}
++
++export function runPhase0Backtest(primary: MarketData, options: Phase0Options): Phase0Result {
++  return finish(primary, options, prepare(primary, options));
++}
++
++function finish(primary: MarketData, options: Phase0Options, prepared: Prepared): Phase0Result {
++  const { candles, data, observations, warmup, splitIndex, replayable } = prepared;
++  const warmupFraction = options.warmupFraction ?? 0.4;
++  const minimumCompleted = options.minimumCompleted ?? 30;
++  const analysisWindow = options.analysisWindow ?? 0;
++
++  const inSample = evaluateBlock(observations, data, options, warmup, splitIndex - 1, 'in-sample');
++  const outOfSample = evaluateBlock(observations, data, options, splitIndex, replayable, 'out-of-sample');
++  const threshold = primary.interval === '4h' ? 80 : 200;
++  const gate = {
++    oosCompleted: outOfSample.stats.completed,
++    oosCompletedThreshold: threshold,
++    oosMeanNetReturnPct: outOfSample.stats.meanNetReturnPct,
++    oosSharpeAnnualized: outOfSample.stats.sharpeAnnualized,
++    oosMaxDrawdownPct: outOfSample.stats.maxDrawdownPct,
++    oosNetExpectancyPositive: (outOfSample.stats.meanNetReturnPct ?? -1) > 0,
++    oosSharpeAtLeast1_2: (outOfSample.stats.sharpeAnnualized ?? -Infinity) >= 1.2,
++    drawdownWithin15Pct: (outOfSample.stats.maxDrawdownPct ?? Infinity) <= 15,
++    sampleLargeEnough: outOfSample.stats.completed >= threshold,
++    passes: false,
++  };
++  gate.passes = gate.oosNetExpectancyPositive && gate.oosSharpeAtLeast1_2 && gate.drawdownWithin15Pct && gate.sampleLargeEnough;
++  return {
++    schemaVersion: 1,
++    phase: 'phase0-cost-grid',
++    data: {
++      market: primary.instrument.market, symbol: primary.instrument.symbol, interval: primary.interval,
++      source: primary.source, closedBars: candles.length,
++      firstTime: candles[0]?.time ?? null, lastTime: candles.at(-1)?.time ?? null, capturedAt: primary.asOf,
++    },
++    method: {
++      entryMode: options.entryMode, chaseLimit: options.chaseLimit ?? true,
++      limitTtlBars: options.limitTtlBars ?? 2, pessimisticIntrabar: options.pessimisticIntrabar,
++      oosRatio: options.oosRatio, warmupFraction, warmupBars: warmup, splitIndex, analysisWindow,
++      fees: { feeBps: options.feeBps, slippageBps: options.slippageBps, fundingBps8h: options.fundingBps8h },
++      positionPolicy: 'one open position per instrument per block; earliest publication wins',
++      exit: 'frozen stop or target2; no partial target1 exit',
++      note: 'Observations are frozen from prefix-only analysis. Fees/slippage are per side; funding is charged over holding time. Statistics use one-unit notional without compounding.',
++    },
++    inSample, outOfSample, gate,
++  };
++}
+diff --git a/work/chan-market/scripts/audit-repainting.ts b/work/chan-market/scripts/audit-repainting.ts
+new file mode 100644
+index 0000000..da12d78
+--- /dev/null
++++ b/work/chan-market/scripts/audit-repainting.ts
+@@ -0,0 +1,219 @@
++/** Phase 0 task 0.3: walk-forward repainting audit (structure-level).
++ *
++ * Feeds only candles[0..t] into the real strategy chain for every t and compares
++ * that live snapshot with a single full-history run of the same series.
++ *
++ * A "retro plan at t" cannot be rebuilt from the full run: buildForecast()
++ * requires a self-consistent analysis snapshot (`analysis.macd.at(-1)` and
++ * `matchesInput`; see lib/forecast.ts), and the engine keeps no per-bar
++ * snapshots. This audit therefore measures the revisions that produce plan
++ * repainting, using index-keyed structures:
++ *   M1 stroke confirmation lag      - bars of hindsight a stroke needs
++ *   M2 centre revision              - same startIndex: disappeared / drift / status
++ *   M3 signal survival              - same index: survived / disappeared
++ *   M4 stroke endpoint revision     - same to.index: endpoint price/time rewritten?
++ *   M5 plan anchor churn / flips    - consecutive ready plans: anchor or side changed?
++ *
++ * Usage:
++ *   node --experimental-strip-types scripts/audit-repainting.ts INPUT.json OUTPUT.json [--from 500] [--to 719]
++ */
++import {readFile,writeFile,mkdir} from 'node:fs/promises';
++import {createHash} from 'node:crypto';
++import {dirname,resolve} from 'node:path';
++import {fileURLToPath,pathToFileURL} from 'node:url';
++import {analyze} from '../lib/chan.ts';
++import {buildForecast} from '../lib/forecast.ts';
++import {deriveHigherFromPrimary} from '../lib/higher-from-primary.ts';
++import {candleAvailableAt,higherInterval} from '../lib/timeframe-context.ts';
++import type {Analysis,Candle,Center,MarketData,Signal,StructureLine} from '../lib/market-types';
++
++export interface RepaintingOptions {from:number;to:number}
++
++interface LiveSnapshot {
++  index:number;time:number;
++  direction:'long'|'short'|'neutral'|'unavailable';
++  plan:{zoneLow:number;zoneHigh:number;trigger:number;stop:number;tp1:number;tp2:number;anchorTime:number}|null;
++  strokes:StructureLine[];centers:Center[];signals:Signal[];
++}
++
++function percentile(values:readonly number[],q:number):number|null {
++  if(!values.length)return null;
++  const sorted=[...values].sort((a,b)=>a-b);
++  const position=(sorted.length-1)*q;
++  const low=Math.floor(position),high=Math.ceil(position);
++  return sorted[low]+(sorted[high]-sorted[low])*(position-low);
++}
++const mean=(values:readonly number[])=>values.length?values.reduce((a,b)=>a+b,0)/values.length:null;
++const pctOf=(part:number,total:number)=>total?part/total*100:null;
++
++function closedCandles(data:MarketData):Candle[] {
++  return data.candles.filter(c=>c.closed!==false&&[c.open,c.high,c.low,c.close].every(Number.isFinite)&&c.high>=Math.max(c.open,c.close)&&c.low<=Math.min(c.open,c.close));
++}
++
++function liveAt(data:MarketData,candles:readonly Candle[],index:number):LiveSnapshot {
++  const prefix=candles.slice(0,index+1);
++  const asOf=candleAvailableAt(candles[index],data.instrument.market,data.interval,data.source);
++  const snapshot:MarketData={...data,candles:prefix,asOf:new Date(asOf*1000).toISOString()};
++  const higher=deriveHigherFromPrimary(snapshot);
++  const expected=higherInterval(data.instrument.market,data.interval);
++  const context={market:data.instrument.market,symbol:data.instrument.symbol,interval:data.interval,source:data.source,adjustment:data.adjustment};
++  const analysis:Analysis=analyze(prefix,{
++    penMode:'new',skipCalibration:true,skipTradePlans:true,
++    context:{...context,higher:higher?{interval:higher.interval,status:'ready',data:higher}:{interval:expected??data.interval,status:'none'}},
++  } as Parameters<typeof analyze>[1]);
++  const forecast=buildForecast(prefix,analysis,{...context,asOf});
++  const readySide=forecast.status==='ready'&&forecast.direction!=='neutral'
++    ?(forecast.direction==='long'?forecast.long:forecast.short):null;
++  const geometry=readySide&&readySide.status==='ready'?readySide:null;
++  return {
++    index,time:candles[index].time,
++    direction:forecast.status==='ready'?forecast.direction:'unavailable',
++    plan:geometry?{
++      zoneLow:geometry.zoneLow,zoneHigh:geometry.zoneHigh,trigger:geometry.triggerPrice,
++      stop:geometry.invalidationPrice,tp1:geometry.targets[0].price,tp2:geometry.targets[1].price,
++      anchorTime:geometry.anchor.time??0,
++    }:null,
++    strokes:analysis.strokes.filter(line=>line.confirmed),centers:analysis.centers,signals:analysis.signals,
++  };
++}
++
++export function auditRepainting(data:MarketData,options:RepaintingOptions) {
++  const candles=closedCandles(data);
++  const from=options.from,to=options.to;
++  if(!Number.isInteger(from)||!Number.isInteger(to)||from<60||to>=candles.length||to<=from)throw new Error('Need 60 <= from < to < closedBars.');
++  const full:Analysis=analyze(candles,{penMode:'new',skipCalibration:true,skipTradePlans:true} as Parameters<typeof analyze> [1]);
++  const fullCenters=new Map<number,Center>();
++  for(const center of full.centers)if(!fullCenters.has(center.startIndex))fullCenters.set(center.startIndex,center);
++  const fullSignals=new Map<number,Signal>();
++  for(const signal of full.signals)if(!fullSignals.has(signal.index))fullSignals.set(signal.index,signal);
++  const fullStrokesByTo=new Map<number,StructureLine>();
++  for(const stroke of full.strokes)if(!fullStrokesByTo.has(stroke.to.index))fullStrokesByTo.set(stroke.to.index,stroke);
++
++  const centerRows:{matched:number;disappeared:number;drifts:number[];statusChanged:number}[]=[];
++  const signalRows:{total:number;survived:number;disappeared:number}[]=[];
++  const strokeRows:{checked:number;missing:number;priceRewritten:number;maxDriftPct:number}[]=[];
++  const planRows:{index:number;time:number;side:string;anchorTime:number;anchorChanged:boolean;sideFlipped:boolean;directionKey:string}[]=[];
++  const liveAtCache=new Map<number,LiveSnapshot>();
++  let directionalPlans=0;
++
++  for(let index=from;index<=to;index++){
++    const live=liveAt(data,candles,index);
++    liveAtCache.set(index,live);
++
++    let matched=0,missing=0,statusChanged=0;const drifts:number[]=[];
++    for(const center of live.centers){
++      const retro=fullCenters.get(center.startIndex);
++      if(!retro){missing++;continue;}
++      matched++;
++      const reference=Math.max(Math.abs(center.high),1e-9);
++      drifts.push(Math.abs(retro.high-center.high)/reference*100);
++      if(retro.status!==center.status)statusChanged++;
++    }
++    centerRows.push({matched,disappeared:missing,drifts,statusChanged});
++
++    let survived=0,disappeared=0;
++    for(const signal of live.signals){if(fullSignals.has(signal.index))survived++;else disappeared++;}
++    signalRows.push({total:live.signals.length,survived,disappeared});
++
++    let checked=0,strokeMissing=0,priceRewritten=0,maxDrift=0;
++    for(const stroke of live.strokes){
++      const retro=fullStrokesByTo.get(stroke.to.index);
++      checked++;
++      if(!retro){strokeMissing++;continue;}
++      const drift=Math.abs(retro.to.price-stroke.to.price)/Math.max(Math.abs(stroke.to.price),1e-9)*100;
++      if(drift>1e-9)priceRewritten++;
++      if(drift>maxDrift)maxDrift=drift;
++    }
++    strokeRows.push({checked,missing:strokeMissing,priceRewritten,maxDriftPct:maxDrift});
++
++    if(live.plan){
++      directionalPlans++;
++      const previous=planRows.at(-1);
++      const anchorChanged=previous?previous.anchorTime!==live.plan.anchorTime:false;
++      const sideFlipped=previous?previous.side!==live.direction:false;
++      planRows.push({index,time:live.time,side:live.direction,anchorTime:live.plan.anchorTime,anchorChanged,sideFlipped,directionKey:live.direction});
++    }
++  }
++
++  const centerTotals=centerRows.reduce((acc,row)=>({matched:acc.matched+row.matched,disappeared:acc.disappeared+row.disappeared,statusChanged:acc.statusChanged+row.statusChanged}),{matched:0,disappeared:0,statusChanged:0});
++  const allDrifts=centerRows.flatMap(row=>row.drifts);
++  const signalTotals=signalRows.reduce((acc,row)=>({total:acc.total+row.total,survived:acc.survived+row.survived,disappeared:acc.disappeared+row.disappeared}),{total:0,survived:0,disappeared:0});
++  const strokeTotals=strokeRows.reduce((acc,row)=>acc+row.checked,0);
++  const strokeMissing=strokeRows.reduce((acc,row)=>acc+row.missing,0);
++  const strokeRewritten=strokeRows.reduce((acc,row)=>acc+row.priceRewritten,0);
++  const lagValues=full.strokes.filter(line=>line.confirmed).map(line=>line.confirmedAt-line.to.index);
++  const lagHistogram:Record<string,number>={};
++  for(const lag of lagValues){const key=lag<=0?'0':lag===1?'1':lag===2?'2':lag<=4?'3-4':lag<=8?'5-8':'>8';lagHistogram[key]=(lagHistogram[key]??0)+1;}
++
++  // Hindsight comparison at the measured confirmation lag: how much the entry
++  // trigger and stop move once the structures that a plan relies on are final.
++  const lagBars=Math.max(1,Math.round(percentile(lagValues,.5)??0));
++  const planByIndex=new Map(planRows.map(row=>[row.index,row]));
++  const lagLevels:{index:number;triggerOffsetPct:number;stopOffsetPct:number;sideSame:boolean}[]=[];
++  for(const row of planRows){
++    const later=planByIndex.get(row.index+lagBars);
++    if(!later)continue;
++    const current=liveAtCache.get(row.index),ahead=liveAtCache.get(row.index+lagBars);
++    if(!current?.plan||!ahead?.plan)continue;
++    lagLevels.push({
++      index:row.index,
++      triggerOffsetPct:Math.abs(ahead.plan.trigger-current.plan.trigger)/Math.max(Math.abs(current.plan.trigger),1e-9)*100,
++      stopOffsetPct:Math.abs(ahead.plan.stop-current.plan.stop)/Math.max(Math.abs(current.plan.stop),1e-9)*100,
++      sideSame:row.side===later.side,
++    });
++  }
++  const lagComparison={
++    lagBars,pairs:lagLevels.length,
++    directionDriftPct:pctOf(lagLevels.filter(row=>!row.sideSame).length,lagLevels.length),
++    triggerOffsetPct:{mean:mean(lagLevels.map(r=>r.triggerOffsetPct)),median:percentile(lagLevels.map(r=>r.triggerOffsetPct),.5),p90:percentile(lagLevels.map(r=>r.triggerOffsetPct),.9)},
++    stopOffsetPct:{mean:mean(lagLevels.map(r=>r.stopOffsetPct)),median:percentile(lagLevels.map(r=>r.stopOffsetPct),.5),p90:percentile(lagLevels.map(r=>r.stopOffsetPct),.9)},
++    note:'Plan at t compared with the plan at t+lagBars, where lagBars is the median stroke confirmation lag. A non-zero offset means the plan geometry that a decision at t relied on was still moving when the structures finalised.',
++  };
++  return {
++    schemaVersion:2,phase:'phase0-repainting',
++    generatedAt:new Date().toISOString(),
++    dataset:{
++      market:data.instrument.market,symbol:data.instrument.symbol,interval:data.interval,source:data.source,
++      closedBars:candles.length,windowStart:new Date(candles[from].time*1000).toISOString(),
++      windowEnd:new Date(candles[to].time*1000).toISOString(),samples:to-from+1,
++    },
++    methodology:[
++      'Every t in [from..to] runs the production chain on candles[0..t] only: deriveHigherFromPrimary -> analyze -> buildForecast, with asOf set to the production availability time of bar t.',
++      'A single full-history analyze(candles[0..last]) run is the reference. Because buildForecast() needs a self-consistent snapshot and the engine stores no per-bar snapshot, "retro plan at t" cannot be rebuilt; the audit measures the structure revisions that cause plan repainting instead.',
++      'M1 counts confirmedAt - to.index for every confirmed stroke: how many bars of hindsight a stroke needed before the engine could use it.',
++      'M2/M3/M4 match structures by their raw index (centre.startIndex, signal.index, stroke.to.index) between the live snapshot and the full run.',
++      'M5 tracks consecutive ready plans: whether the anchor bar identified by the forecast changed, or the side flipped, between adjacent bars.',
++      'M6 compares the ready plan at t with the ready plan at t + median stroke confirmation lag, which quantifies 信号方向漂移 / 入场与止损点位偏移 over the hindsight window.',
++    ],
++    strokeConfirmationLag:{strokes:lagValues.length,meanBars:mean(lagValues),medianBars:percentile(lagValues,.5),p90Bars:percentile(lagValues,.9),histogram:lagHistogram,confirmedLaterThanEndpointPct:pctOf(lagValues.filter(lag=>lag>0).length,lagValues.length)},
++    centerRevision:{matched:centerTotals.matched,disappeared:centerTotals.disappeared,statusChanged:centerTotals.statusChanged,disappearanceRatePct:pctOf(centerTotals.disappeared,centerTotals.matched+centerTotals.disappeared),priceDriftPct:{mean:mean(allDrifts),median:percentile(allDrifts,.5),p90:percentile(allDrifts,.9),max:allDrifts.length?Math.max(...allDrifts):null,samples:allDrifts.length}},
++    signalSurvival:{liveSignals:signalTotals.total,survived:signalTotals.survived,disappeared:signalTotals.disappeared,disappearanceRatePct:pctOf(signalTotals.disappeared,signalTotals.total)},
++    strokeEndpointRevision:{checked:strokeTotals,missing:strokeMissing,priceRewritten:strokeRewritten,rewriteRatePct:pctOf(strokeRewritten,strokeTotals),missingRatePct:pctOf(strokeMissing,strokeTotals),maxDriftPct:strokeRows.reduce((acc,row)=>Math.max(acc,row.maxDriftPct),0)},
++    planStability:{readyPlans:directionalPlans,windowBars:to-from+1,anchorChurnPct:pctOf(planRows.filter(row=>row.anchorChanged).length,Math.max(0,planRows.length-1)),sideFlipPct:pctOf(planRows.filter(row=>row.sideFlipped).length,Math.max(0,planRows.length-1))},
++    lagComparison:lagComparison,
++    samples:{plans:planRows.slice(0,20)},
++  };
++}
++
++function parseCli(argv:string[]):{input:string;output:string;from:number;to:number} {
++  const positional:string[]=[];const flags=new Map<string,string>();
++  for(let i=0;i<argv.length;i++){const arg=argv[i];if(arg.startsWith('--')){flags.set(arg.slice(2),argv[++i]??'');continue;}positional.push(arg);}
++  const input=positional[0],output=positional[1];
++  if(!input||!output)throw new Error('Usage: node --experimental-strip-types scripts/audit-repainting.ts INPUT.json OUTPUT.json [--from 500] [--to 719]');
++  return {input,output,from:Number(flags.get('from')??'500'),to:Number(flags.get('to')??'719')};
++}
++
++export async function runRepaintingAudit(argv:string[]) {
++  const args=parseCli(argv);
++  const raw=JSON.parse(await readFile(resolve(args.input),'utf8'));
++  const data:MarketData=(raw.primary??raw) as MarketData;
++  const result=auditRepainting(data,{from:args.from,to:args.to});
++  const payload={...result,provenance:{inputSha256:createHash('sha256').update(await readFile(resolve(args.input))).digest('hex'),script:'scripts/audit-repainting.ts'}};
++  const output=resolve(args.output);
++  await mkdir(dirname(output),{recursive:true});
++  await writeFile(output,JSON.stringify(payload,null,2));
++  console.log(JSON.stringify({output,strokeConfirmationLag:payload.strokeConfirmationLag,centerRevision:payload.centerRevision,signalSurvival:payload.signalSurvival,strokeEndpointRevision:payload.strokeEndpointRevision,planStability:payload.planStability}));
++  return payload;
++}
++
++if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)runRepaintingAudit(process.argv.slice(2)).catch(error=>{console.error(error instanceof Error?error.message:String(error));process.exitCode=1;});
+diff --git a/work/chan-market/scripts/phase0-fetch.ts b/work/chan-market/scripts/phase0-fetch.ts
+new file mode 100644
+index 0000000..198a08b
+--- /dev/null
++++ b/work/chan-market/scripts/phase0-fetch.ts
+@@ -0,0 +1,144 @@
++/** Phase 0 data acquisition: paginated Binance spot klines + real funding history.
++ * Research only: no credentials, no order endpoints, no state changes.
++ *
++ * Usage:
++ *   node --experimental-strip-types scripts/phase0-fetch.ts --symbols BTCUSDT,ETHUSDT,SOLUSDT --intervals 1h,4h --years 2 --out ../../outputs/phase0-cache
++ */
++import {writeFile,mkdir} from 'node:fs/promises';
++import {createHash} from 'node:crypto';
++import {resolve,join} from 'node:path';
++import {fileURLToPath} from 'node:url';
++import type {Candle,Instrument,Interval,MarketData} from '../lib/market-types';
++
++const SPOT='https://api.binance.com/api/v3/klines';
++const FUNDING='https://fapi.binance.com/fapi/v1/fundingRate';
++const DAY=86400;
++const INTERVAL_SECONDS:Record<string,number>={'1h':3600,'4h':14400,'1d':DAY};
++const NAMES:Record<string,string>={BTCUSDT:'比特币 Bitcoin',ETHUSDT:'以太坊 Ethereum',SOLUSDT:'Solana'};
++
++type Args={symbols:string[];intervals:string[];years:number;out:string;sleepMs:number};
++
++function parseArgs(argv:string[]):Args {
++  const values=new Map<string,string>();
++  for(let i=0;i<argv.length;i++){
++    const arg=argv[i];
++    if(!arg.startsWith('--'))continue;
++    values.set(arg.slice(2),argv[++i]??'');
++  }
++  const symbols=(values.get('symbols')??'BTCUSDT,ETHUSDT,SOLUSDT').split(',').map(s=>s.trim()).filter(Boolean);
++  const intervals=(values.get('intervals')??'1h,4h').split(',').map(s=>s.trim()).filter(Boolean);
++  const years=Number(values.get('years')??'2');
++  const out=values.get('out')??'../../outputs/phase0-cache';
++  const sleepMs=Number(values.get('sleep-ms')??'250');
++  if(!symbols.length||!intervals.length||!Number.isFinite(years)||years<=0)throw new Error('Invalid --symbols/--intervals/--years.');
++  for(const interval of intervals)if(!INTERVAL_SECONDS[interval])throw new Error(`Unsupported interval ${interval}.`);
++  return {symbols,intervals,years,out,sleepMs};
++}
++
++const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
++
++async function getJson(url:string,attempt=1):Promise<unknown> {
++  const response=await fetch(url,{headers:{'User-Agent':'trend-workbench-phase0/1.0'}});
++  if(response.status===429||response.status===418){
++    const retry=Number(response.headers.get('retry-after')??'5');
++    if(attempt>5)throw new Error(`Binance rate limit persists for ${url}`);
++    await sleep(Math.max(1000,retry*1000));
++    return getJson(url,attempt+1);
++  }
++  if(!response.ok)throw new Error(`Binance ${response.status} for ${url}`);
++  return response.json();
++}
++
++/** Forward pagination from an explicit start so the window is reproducible. */
++async function fetchKlines(symbol:string,interval:string,startMs:number,endMs:number,sleepMs:number):Promise<Candle[]> {
++  const candles:Candle[]=[];
++  let cursor=startMs;
++  const step=INTERVAL_SECONDS[interval]*1000;
++  for(let page=0;page<400;page++){
++    const url=`${SPOT}?symbol=${symbol}&interval=${interval}&limit=1000&startTime=${cursor}&endTime=${endMs}`;
++    const rows=await getJson(url) as unknown[][];
++    if(!Array.isArray(rows)||!rows.length)break;
++    for(const row of rows){
++      const openTime=Number(row[0]),closeTime=Number(row[6]);
++      // A bar is only retained once its close time has passed.
++      if(closeTime>=Date.now())continue;
++      candles.push({
++        time:Math.floor(openTime/1000),
++        open:Number(row[1]),high:Number(row[2]),low:Number(row[3]),close:Number(row[4]),
++        volume:Number(row[5]),closed:true,
++      });
++    }
++    const lastOpen=Number(rows.at(-1)![0]);
++    if(rows.length<1000||lastOpen+step>endMs)break;
++    cursor=lastOpen+step;
++    await sleep(sleepMs);
++  }
++  candles.sort((a,b)=>a.time-b.time);
++  return candles;
++}
++
++/** Real funding history (8h cadence on USDT-M perpetuals). */
++async function fetchFunding(symbol:string,startMs:number,endMs:number,sleepMs:number):Promise<{count:number;meanBps:number;medianBps:number;p10Bps:number;p90Bps:number;samples:{time:number;bps:number}[]}> {
++  const samples:{time:number;bps:number}[]=[];
++  let cursor=startMs;
++  for(let page=0;page<50;page++){
++    const url=`${FUNDING}?symbol=${symbol}&startTime=${cursor}&endTime=${endMs}&limit=1000`;
++    const rows=await getJson(url) as {fundingTime:number;fundingRate:string}[];
++    if(!Array.isArray(rows)||!rows.length)break;
++    for(const row of rows)samples.push({time:Math.floor(row.fundingTime/1000),bps:Number(row.fundingRate)*10000});
++    const last=rows.at(-1)!.fundingTime;
++    if(rows.length<1000)break;
++    cursor=last+1;
++    await sleep(sleepMs);
++  }
++  samples.sort((a,b)=>a.time-b.time);
++  const values=samples.map(s=>s.bps).filter(Number.isFinite);
++  const mean=values.length?values.reduce((a,b)=>a+b,0)/values.length:0;
++  const sorted=[...values].sort((a,b)=>a-b);
++  const pick=(q:number)=>sorted.length?sorted[Math.min(sorted.length-1,Math.max(0,Math.round((sorted.length-1)*q)))]:0;
++  const median=sorted.length?(sorted[Math.floor((sorted.length-1)/2)]+sorted[Math.floor(sorted.length/2)])/2:0;
++  return {count:samples.length,meanBps:mean,medianBps:median,p10Bps:pick(.1),p90Bps:pick(.9),samples};
++}
++
++function instrument(symbol:string):Instrument {
++  return {id:`crypto:${symbol}`,market:'crypto',symbol,name:NAMES[symbol]??symbol,exchange:'Binance',currency:'USDT'};
++}
++
++export async function fetchPhase0Data(args:Args) {
++  const endMs=Date.now(),startMs=endMs-args.years*365*DAY*1000;
++  const outDir=resolve(args.out);
++  await mkdir(outDir,{recursive:true});
++  const manifest:{generatedAt:string;years:number;window:{start:string;end:string};files:{file:string;symbol:string;interval:string;bars:number;firstTime:number;lastTime:number;sha256:string;bytes:number}[];funding:{symbol:string;count:number;meanBps:number;medianBps:number;p10Bps:number;p90Bps:number;file:string}[]}={generatedAt:new Date().toISOString(),years:args.years,window:{start:new Date(startMs).toISOString(),end:new Date(endMs).toISOString()},files:[],funding:[]};
++  for(const symbol of args.symbols){
++    for(const interval of args.intervals){
++      const candles=await fetchKlines(symbol,interval,startMs,endMs,args.sleepMs);
++      const data:MarketData={
++        instrument:instrument(symbol),interval:interval as Interval,candles,
++        source:'Binance 现货',asOf:new Date().toISOString(),
++        delayNotice:'Phase 0 research snapshot: closed Binance spot klines only.',
++        adjustment:'不复权',warnings:[],availableIntervals:['1h','4h','1d'] as Interval[],
++      };
++      const json=JSON.stringify({primary:data});
++      const file=join(outDir,`${symbol}-${interval}.json`);
++      await writeFile(file,json);
++      manifest.files.push({file,symbol,interval,bars:candles.length,firstTime:candles[0]?.time??0,lastTime:candles.at(-1)?.time??0,sha256:createHash('sha256').update(json).digest('hex'),bytes:Buffer.byteLength(json)});
++      console.log(JSON.stringify({symbol,interval,bars:candles.length,first:new Date((candles[0]?.time??0)*1000).toISOString().slice(0,10),last:new Date((candles.at(-1)?.time??0)*1000).toISOString().slice(0,10)}));
++      await sleep(args.sleepMs);
++    }
++    const funding=await fetchFunding(symbol,startMs,endMs,args.sleepMs);
++    const fundingFile=join(outDir,`${symbol}-funding.json`);
++    await writeFile(fundingFile,JSON.stringify(funding,null,2));
++    manifest.funding.push({symbol,count:funding.count,meanBps:funding.meanBps,medianBps:funding.medianBps,p10Bps:funding.p10Bps,p90Bps:funding.p90Bps,file:fundingFile});
++    console.log(JSON.stringify({symbol,fundingSamples:funding.count,meanBps:Number(funding.meanBps.toFixed(4))}));
++  }
++  const manifestFile=join(outDir,'manifest.json');
++  await writeFile(manifestFile,JSON.stringify(manifest,null,2));
++  console.log(JSON.stringify({manifest:manifestFile,files:manifest.files.length}));
++  return {manifest,manifestFile};
++}
++
++if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
++  fetchPhase0Data(parseArgs(process.argv.slice(2))).then(result=>{
++    console.log(JSON.stringify({ok:true,manifest:result.manifestFile}));
++  }).catch(error=>{console.error(error instanceof Error?error.message:String(error));process.exitCode=1;});
++}
+diff --git a/work/chan-market/scripts/phase0-matrix.ts b/work/chan-market/scripts/phase0-matrix.ts
+new file mode 100644
+index 0000000..20d348a
+--- /dev/null
++++ b/work/chan-market/scripts/phase0-matrix.ts
+@@ -0,0 +1,211 @@
++/** Phase 0 task 0.2 matrix runner: cost grid over symbols/timeframes/entry modes.
++ *
++ * Runs the Phase 0 research engine (lib/forecast-phase0.ts) over the cached
++ * two-year Binance snapshots and writes:
++ *   work/trade-engine/reports/phase0-cost-grid.json
++ *   work/trade-engine/reports/phase0-cost-grid.md
++ * plus one raw report per run under outputs/phase0-runs/.
++ *
++ * Usage:
++ *   node --experimental-strip-types scripts/phase0-matrix.ts \
++ *     [--cache ../../outputs/phase0-cache] [--runs ../../outputs/phase0-runs] \
++ *     [--reports ../trade-engine/reports] [--symbols BTCUSDT,ETHUSDT,SOLUSDT]
++ *     [--intervals 1h,4h] [--frictions 5,10,15,20] [--analysis-window 800]
++ */
++import {readFile,writeFile,mkdir} from 'node:fs/promises';
++import {createHash} from 'node:crypto';
++import {resolve,join} from 'node:path';
++import {pathToFileURL} from 'node:url';
++import {runPhase0Variants,type Phase0Options,type Phase0Result} from '../lib/forecast-phase0.ts';
++import type {MarketData} from '../lib/market-types';
++
++const SPOT_FRICTIONS=[5,10,15,20];
++const CONTRACT_FEE_BPS=8;
++
++interface Args {cache:string;runs:string;reports:string;symbols:string[];intervals:string[];frictions:number[];window:number}
++function parseArgs(argv:string[]):Args {
++  const flags=new Map<string,string>();
++  for(let i=0;i<argv.length;i++){const arg=argv[i];if(arg.startsWith('--'))flags.set(arg.slice(2),argv[++i]??'');}
++  const list=(value:string,fallback:string[])=>value?value.split(',').map(s=>s.trim()).filter(Boolean):fallback;
++  return {
++    cache:flags.get('cache')??'../../outputs/phase0-cache',
++    runs:flags.get('runs')??'../../outputs/phase0-runs',
++    reports:flags.get('reports')??'../trade-engine/reports',
++    symbols:list(flags.get('symbols')??'',['BTCUSDT','ETHUSDT','SOLUSDT']),
++    intervals:list(flags.get('intervals')??'',['1h','4h']),
++    frictions:list(flags.get('frictions')??'',SPOT_FRICTIONS.map(String)).map(Number),
++    window:Number(flags.get('analysis-window')??'800'),
++  };
++}
++
++interface RunRow {
++  runId:string;symbol:string;interval:string;scenario:'spot'|'contract';
++  entryMode:'market'|'limit_mid';frictionBps:number;fundingBps8h:number;
++  inSample:{completed:number;meanNetReturnPct:number|null;sharpeAnnualized:number|null;maxDrawdownPct:number|null;winRatePct:number|null};
++  outOfSample:{completed:number;meanNetReturnPct:number|null;sharpeAnnualized:number|null;maxDrawdownPct:number|null;winRatePct:number|null;profitFactor:number|null;netReturnPctSum:number|null};
++  counts:{skippedChaseLimit:number;limitTtlMissed:number;ambiguousExits:number;published:number;conditionsMet:number};
++  gate:Phase0Result['gate'];
++  passes:boolean;
++}
++
++function row(result:Phase0Result,runId:string,scenario:'spot'|'contract',frictionBps:number,fundingBps8h:number):RunRow {
++  const i=result.inSample.stats,o=result.outOfSample.stats;
++  return {
++    runId,symbol:result.data.symbol,interval:result.data.interval,scenario,
++    entryMode:result.method.entryMode,frictionBps,fundingBps8h,
++    inSample:{completed:i.completed,meanNetReturnPct:i.meanNetReturnPct,sharpeAnnualized:i.sharpeAnnualized,maxDrawdownPct:i.maxDrawdownPct,winRatePct:i.winRatePct},
++    outOfSample:{completed:o.completed,meanNetReturnPct:o.meanNetReturnPct,sharpeAnnualized:o.sharpeAnnualized,maxDrawdownPct:o.maxDrawdownPct,winRatePct:o.winRatePct,profitFactor:o.profitFactor,netReturnPctSum:o.netReturnPctSum},
++    counts:{skippedChaseLimit:o.skippedChaseLimit,limitTtlMissed:o.limitTtlMissed,ambiguousExits:o.ambiguousExits,published:o.published,conditionsMet:o.conditionsMet},
++    gate:result.gate,passes:result.gate.passes,
++  };
++}
++
++const pct=(value:number|null|undefined,digits=3)=>value===null||value===undefined||!Number.isFinite(value)?'—':`${value.toFixed(digits)}%`;
++const num=(value:number|null|undefined,digits=2)=>value===null||value===undefined||!Number.isFinite(value)?'—':value.toFixed(digits);
++
++function renderMarkdown(payload:{
++  generatedAt:string;windowBars:number;oosRatio:number;datasets:{symbol:string;interval:string;bars:number;first:string;last:string;rows:RunRow[]}[];
++  funding:{symbol:string;meanBps:number;medianBps:number;p10Bps:number;p90Bps:number;count:number}[];
++  verdict:{passesAnyGridRun:boolean;bestOosExpectancy:number|null;bestLabel:string|null;conclusionLines:string[]};
++}):string {
++  const lines:string[]=[];
++  lines.push('# Phase 0 · 全成本敏感性回测（成本网格）');
++  lines.push('');
++  lines.push(`生成时间：${payload.generatedAt}　|　滚动分析窗口：${payload.windowBars} 根　|　OOS 比例：${(payload.oosRatio*100).toFixed(0)}%（按时间顺序切分，前段 IS、后段 OOS）`);
++  lines.push('');
++  lines.push('## 口径说明');
++  lines.push('');
++  lines.push('- 摩擦以**单边总成本**计（手续费 + 滑点合并，记 `--fee-bps`，`--slippage-bps 0`）。现货门禁为单边 ≥ 14 bps（双边 28 bps）；合约门禁为单边 8 bps + 真实 8h 资金费率。');
++  lines.push('- 入场模型：`market` = 次根开盘市价（含入场偏离度熔断门，超门槛记 `skipped-chase-limit`）；`limit_mid` = 入场区间中轴限价，TTL = 2 根 K 线，严格击穿成交（买 `low < limit`，卖 `high > limit`）。');
++  lines.push('- 同 Bar 双触（止损与 T2 同根）一律**悲观按先止损**结算（`--pessimistic-intrabar`）；跳空止盈不给价格改善。');
++  lines.push('- 统计为「单笔 1 单位名义、不复利」的事件口径；夏普用逐笔收益按样本年化（`mean/std × sqrt(年交易笔数)`），最大回撤为累计收益曲线的峰谷差。');
++  lines.push('- `analyze()` 对输入长度呈二次复杂度，逐 Bar 回放采用 800 根滚动窗口（与工作台默认取数深度一致），`publicationIndex` 仍为绝对索引。');
++  lines.push('');
++  lines.push('## 数据集');
++  lines.push('');
++  lines.push('| 标的 | 周期 | 已收盘 K 线 | 起 | 止 |');
++  lines.push('| --- | --- | --- | --- | --- |');
++  for(const d of payload.datasets)lines.push(`| ${d.symbol} | ${d.interval} | ${d.bars} | ${d.first} | ${d.last} |`);
++  lines.push('');
++  lines.push('## 真实资金费率（Binance U 本位永续，8h 结算样本）');
++  lines.push('');
++  lines.push('| 标的 | 样本数 | 均值 bps/8h | 中位数 | P10 | P90 |');
++  lines.push('| --- | --- | --- | --- | --- | --- |');
++  for(const f of payload.funding)lines.push(`| ${f.symbol} | ${f.count} | ${num(f.meanBps,4)} | ${num(f.medianBps,4)} | ${num(f.p10Bps,4)} | ${num(f.p90Bps,4)} |`);
++  lines.push('');
++  for(const dataset of payload.datasets){
++    lines.push(`## ${dataset.symbol} · ${dataset.interval}`);
++    lines.push('');
++    lines.push('| 场景 | 摩擦/边 | 入场 | 笔数(IS) | IS 净期望 | 笔数(OOS) | OOS 净期望 | OOS 夏普 | OOS 回撤 | OOS 胜率 | PF | 追单被拦 | TTL 未成 | 门禁 |');
++    lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
++    for(const row of dataset.rows){
++      const gate=row.passes?'✅ 通过':(row.gate.oosCompleted<row.gate.oosCompletedThreshold?'样本不足':(row.gate.oosNetExpectancyPositive?'夏普/回撤未过':'OOS 净期望 ≤ 0'));
++      lines.push(`| ${row.scenario} | ${row.frictionBps} bps${row.scenario==='contract'?` + ${num(row.fundingBps8h,3)} funding`:''} | ${row.entryMode} | ${row.inSample.completed} | ${pct(row.inSample.meanNetReturnPct)} | ${row.outOfSample.completed} | ${pct(row.outOfSample.meanNetReturnPct)} | ${num(row.outOfSample.sharpeAnnualized)} | ${pct(row.outOfSample.maxDrawdownPct,2)} | ${pct(row.outOfSample.winRatePct,1)} | ${num(row.outOfSample.profitFactor)} | ${row.counts.skippedChaseLimit} | ${row.counts.limitTtlMissed} | ${gate} |`);
++    }
++    lines.push('');
++  }
++  lines.push('## Go / No-Go 结论');
++  lines.push('');
++  lines.push(`- 网格内通过门禁的组合数：**${payload.verdict.passesAnyGridRun?'存在':'0'}**`);
++  if(payload.verdict.bestLabel)lines.push(`- OOS 净期望最高的组合：${payload.verdict.bestLabel}（${pct(payload.verdict.bestOosExpectancy)}）`);
++  lines.push('');
++  for(const line of payload.verdict.conclusionLines)lines.push(`- ${line}`);
++  lines.push('');
++  lines.push('> 门禁口径：OOS 笔数 ≥ 200（4h 可放宽至 ≥ 80 并标注置信区间）、OOS 净期望 > 0、OOS 年化夏普 ≥ 1.2、最大回撤 ≤ 15%，四项同时满足才算通过。');
++  lines.push('');
++  return lines.join('\n');
++}
++
++export async function runPhase0Matrix(argv:string[]) {
++  const args=parseArgs(argv);
++  const cacheDir=resolve(args.cache),runsDir=resolve(args.runs),reportsDir=resolve(args.reports);
++  await mkdir(runsDir,{recursive:true});await mkdir(reportsDir,{recursive:true});
++  const manifest=JSON.parse(await readFile(join(cacheDir,'manifest.json'),'utf8'));
++  const fundingBySymbol=new Map<string,{meanBps:number;medianBps:number;p10Bps:number;p90Bps:number;count:number}>(
++    (manifest.funding??[]).map((f:{symbol:string;meanBps:number;medianBps:number;p10Bps:number;p90Bps:number;count:number})=>[f.symbol,{meanBps:f.meanBps,medianBps:f.medianBps,p10Bps:f.p10Bps,p90Bps:f.p90Bps,count:f.count}]),
++  );
++  const datasets:{symbol:string;interval:string;bars:number;first:string;last:string;rows:RunRow[]}[]=[];
++  const rawRuns:string[]=[];
++  for(const symbol of args.symbols){
++    for(const interval of args.intervals){
++      const file=join(cacheDir,`${symbol}-${interval}.json`);
++      const raw=JSON.parse(await readFile(file,'utf8'));
++      const primary:MarketData=raw.primary;
++      const funding=fundingBySymbol.get(symbol);
++      const base:Phase0Options={
++        feeBps:0,slippageBps:0,fundingBps8h:0,entryMode:'market',pessimisticIntrabar:true,oosRatio:.3,
++        chaseLimit:true,limitTtlBars:2,warmupFraction:.4,minimumCompleted:30,analysisWindow:args.window,
++      };
++      const variants:Phase0Options[]=[];
++      for(const friction of args.frictions)for(const mode of ['market','limit_mid'] as const)variants.push({...base,feeBps:friction,entryMode:mode});
++      if(funding)for(const mode of ['market','limit_mid'] as const)variants.push({...base,feeBps:CONTRACT_FEE_BPS,fundingBps8h:funding.meanBps,entryMode:mode});
++      const started=Date.now();
++      const results=runPhase0Variants(primary,base,variants);
++      const rows:RunRow[]=[];
++      let cursor=0;
++      for(const friction of args.frictions){
++        for(const mode of ['market','limit_mid'] as const){
++          const result=results[cursor++];
++          const runId=`${symbol}-${interval}-spot-${friction}bps-${mode}`;
++          const rowValue=row(result,runId,'spot',friction,0);
++          rows.push(rowValue);
++          const rawFile=join(runsDir,`${runId}.json`);
++          await writeFile(rawFile,JSON.stringify({...result,provenance:{inputSha256:createHash('sha256').update(await readFile(file)).digest('hex')}},null,2));
++          rawRuns.push(rawFile);
++        }
++      }
++      if(funding){
++        for(const mode of ['market','limit_mid'] as const){
++          const result=results[cursor++];
++          const runId=`${symbol}-${interval}-contract-${CONTRACT_FEE_BPS}bps-${mode}`;
++          rows.push(row(result,runId,'contract',CONTRACT_FEE_BPS,funding.meanBps));
++          const rawFile=join(runsDir,`${runId}.json`);
++          await writeFile(rawFile,JSON.stringify({...result,provenance:{inputSha256:createHash('sha256').update(await readFile(file)).digest('hex')}},null,2));
++          rawRuns.push(rawFile);
++        }
++      }
++      datasets.push({
++        symbol,interval,bars:primary.candles.length,
++        first:new Date((primary.candles[0]?.time??0)*1000).toISOString().slice(0,10),
++        last:new Date((primary.candles.at(-1)?.time??0)*1000).toISOString().slice(0,10),
++        rows,
++      });
++      console.log(JSON.stringify({symbol,interval,bars:primary.candles.length,runs:rows.length,seconds:((Date.now()-started)/1000).toFixed(1)}));
++    }
++  }
++  const allRows=datasets.flatMap(dataset=>dataset.rows);
++  const passing=allRows.filter(r=>r.passes);
++  const eligible=allRows.filter(r=>r.outOfSample.completed>=r.gate.oosCompletedThreshold&&r.outOfSample.meanNetReturnPct!==null);
++  const best=eligible.sort((a,b)=>(b.outOfSample.meanNetReturnPct??-Infinity)-(a.outOfSample.meanNetReturnPct??-Infinity))[0]??null;
++  const bestAny=[...allRows].filter(r=>r.outOfSample.meanNetReturnPct!==null).sort((a,b)=>(b.outOfSample.meanNetReturnPct??-Infinity)-(a.outOfSample.meanNetReturnPct??-Infinity))[0]??null;
++  const maxOosCompleted=allRows.reduce((acc,r)=>Math.max(acc,r.outOfSample.completed),0);
++  const verdict={
++    passesAnyGridRun:passing.length>0,
++    bestOosExpectancy:best?.outOfSample.meanNetReturnPct??null,
++    bestAnyLabel:bestAny?`${bestAny.symbol} ${bestAny.interval} ${bestAny.scenario} ${bestAny.entryMode} @ ${bestAny.frictionBps}bps`:null,
++    bestAnyOosExpectancy:bestAny?.outOfSample.meanNetReturnPct??null,
++    maxOosCompleted,
++    bestLabel:best?`${best.symbol} ${best.interval} ${best.scenario} ${best.entryMode} @ ${best.frictionBps}bps`+(best.scenario==='contract'?` + ${num(best.fundingBps8h,3)} funding`:''):null,
++    conclusionLines:[
++      `共 ${allRows.length} 组回测（${datasets.length} 个数据集 × 4 档现货摩擦 × 2 种入场模式${datasets.length?` + ${datasets.length*2} 组合约场景（8 bps + 真实 funding）`:''}）。`,
++      passing.length?`通过全部四项门禁的组合：${passing.map(r=>`${r.symbol} ${r.interval} ${r.entryMode} @ ${r.frictionBps}bps`).join('；')}`:'**没有任何组合通过四项门禁**（OOS 笔数、OOS 净期望、OOS 年化夏普、最大回撤）。',
++      best?`样本够格的组合中 OOS 净期望最高者：${best.symbol} ${best.interval} ${best.entryMode} @ ${best.frictionBps}bps → ${pct(best.outOfSample.meanNetReturnPct)}（OOS ${best.outOfSample.completed} 笔，夏普 ${num(best.outOfSample.sharpeAnnualized)}，回撤 ${pct(best.outOfSample.maxDrawdownPct,2)}）。`:`没有组合达到最小 OOS 样本量（门禁要求 1h ≥ 200 笔 / 4h ≥ 80 笔，实测 OOS 最大仅 ${maxOosCompleted} 笔），因此没有任何组合能取得有统计意义的净期望。`,
++      bestAny?`不计样本量时 OOS 净期望最高者：${bestAny.symbol} ${bestAny.interval} ${bestAny.entryMode} @ ${bestAny.frictionBps}bps → ${pct(bestAny.outOfSample.meanNetReturnPct)}（OOS ${bestAny.outOfSample.completed} 笔，夏普 ${num(bestAny.outOfSample.sharpeAnnualized)}），样本量仍远低于门禁，仅作参考。`:'',
++      '按契约，若所有品种均未跨过正期望门禁，应立即熔断止损、禁止进入 Phase 1 自动交易开发，仅在用户确认后转入策略调优或纯告警模式。',
++    ],
++  };
++  const payload={schemaVersion:1,phase:'phase0-cost-grid',generatedAt:new Date().toISOString(),
++    contract:{spotFrictionBpsPerSide:[14],contractFrictionBpsPerSide:[8],fundingModel:'real 8h funding history, period mean applied over holding time',oosRatio:.3,warmupFraction:.4,windowBars:args.window,pessimisticIntrabar:true},
++    datasets,funding:[...fundingBySymbol.entries()].map(([symbol,value])=>({symbol,...value})),verdict,
++    rawRuns,
++  };
++  const jsonFile=join(reportsDir,'phase0-cost-grid.json');
++  await writeFile(jsonFile,JSON.stringify(payload,null,2));
++  const mdFile=join(reportsDir,'phase0-cost-grid.md');
++  await writeFile(mdFile,renderMarkdown({generatedAt:payload.generatedAt,windowBars:args.window,oosRatio:.3,datasets,funding:payload.funding,verdict}));
++  console.log(JSON.stringify({ok:true,json:jsonFile,md:mdFile,runs:allRows.length,passing:passing.length}));
++  return payload;
++}
++
++if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)runPhase0Matrix(process.argv.slice(2)).catch(error=>{console.error(error instanceof Error?error.message:String(error));process.exitCode=1;});
++
+diff --git a/work/chan-market/scripts/validate-forecast.ts b/work/chan-market/scripts/validate-forecast.ts
+index 8106243..0687548 100644
+--- a/work/chan-market/scripts/validate-forecast.ts
++++ b/work/chan-market/scripts/validate-forecast.ts
+@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
+ import {dirname,resolve} from 'node:path';
+ import {fileURLToPath,pathToFileURL} from 'node:url';
+ import {validateForecast,type ForecastValidationInput} from '../lib/forecast-validation.ts';
++import {runPhase0Backtest,type Phase0EntryMode,type Phase0Options} from '../lib/forecast-phase0.ts';
+ import type {MarketData} from '../lib/market-types';
+ import {candleAvailableAt} from '../lib/timeframe-context.ts';
+ import {fetchHistoricalMinutes} from '../lib/historical-minutes.ts';
+@@ -15,7 +16,7 @@ const engineFiles=[
+   'lib/confluence.ts','lib/confluence-types.ts','lib/timeframe-context.ts','lib/forecast-journal.ts','lib/forecast-audit.ts',
+   'lib/higher-from-primary.ts','lib/equity-four-hour.ts','lib/equity-calendar.ts','lib/equity-calendar-data.ts',
+   'lib/commodity-session.ts','lib/commodity-analysis.ts','lib/forecast-validation.ts','lib/forecast-validation-minutes.ts',
+-  'lib/historical-minutes.ts','scripts/validate-forecast.ts',
++  'lib/historical-minutes.ts','lib/forecast-phase0.ts','scripts/validate-forecast.ts',
+ ];
+ async function engineHashes(){return Object.fromEntries(await Promise.all(engineFiles.map(async p=>[p,sha256(await readFile(resolve(repo,p)))])));}
+ async function loadJson(path:string){return JSON.parse(await readFile(path,'utf8'));}
+@@ -41,10 +42,94 @@ async function reviewSample(input:ForecastValidationInput,online:boolean) {
+   return {input:enriched,report:minute?validateForecast(enriched):preliminary,audit};
+ }
+ 
++/** Flags that change parse structure rather than add cost assumptions. */
++const PHASE0_VALUELESS=new Set(['--pessimistic-intrabar','--no-chase-limit']);
++/** Every Phase 0 research flag; presence of any one switches to the Phase 0 engine. */
++const PHASE0_VALUED=new Set(['--fee-bps','--slippage-bps','--funding-bps-8h','--entry-mode','--oos-ratio','--output-json','--limit-ttl-bars','--warmup-fraction','--minimum-completed','--analysis-window']);
++
++interface ParsedArgs {positional:string[];flags:Map<string,string|true>;phase0:boolean;online:boolean}
++
++/** Backward compatible parser: unknown positional arguments keep their old meaning. */
++export function parseValidationArgs(args:string[]):ParsedArgs {
++  const positional:string[]=[];const flags=new Map<string,string|true>();let phase0=false,online=false;
++  for(let i=0;i<args.length;i++){
++    const raw=args[i];
++    if(raw==='--minute-review'){online=true;continue;}
++    if(!raw.startsWith('--')){positional.push(raw);continue;}
++    const eq=raw.indexOf('='),name=eq>=0?raw.slice(0,eq):raw,inline=eq>=0?raw.slice(eq+1):undefined;
++    if(PHASE0_VALUELESS.has(name)){flags.set(name,true);phase0=true;continue;}
++    if(PHASE0_VALUED.has(name)){
++      const value=inline??args[++i];
++      if(value===undefined)throw new Error(`${name} requires a value.`);
++      flags.set(name,value);phase0=true;continue;
++    }
++    throw new Error(`Unknown option ${name}. Phase 0 flags: --fee-bps --slippage-bps --funding-bps-8h --entry-mode --pessimistic-intrabar --oos-ratio --output-json --no-chase-limit --limit-ttl-bars --warmup-fraction --minimum-completed`);
++  }
++  return {positional,flags,phase0,online};
++}
++
++function numberFlag(flags:Map<string,string|true>,name:string,fallback:number):number {
++  const value=flags.get(name);
++  if(value===undefined)return fallback;
++  if(value===true)throw new Error(`${name} requires a numeric value.`);
++  const parsed=Number(value);
++  if(!Number.isFinite(parsed))throw new Error(`${name} must be a finite number.`);
++  return parsed;
++}
++
++export function phase0OptionsFromArgs(parsed:ParsedArgs):Phase0Options {
++  const entryMode=String(parsed.flags.get('--entry-mode')??'market');
++  if(entryMode!=='market'&&entryMode!=='limit_mid')throw new Error('--entry-mode must be market or limit_mid.');
++  const options:Phase0Options={
++    feeBps:numberFlag(parsed.flags,'--fee-bps',0),
++    slippageBps:numberFlag(parsed.flags,'--slippage-bps',0),
++    fundingBps8h:numberFlag(parsed.flags,'--funding-bps-8h',0),
++    entryMode:entryMode as Phase0EntryMode,
++    pessimisticIntrabar:parsed.flags.has('--pessimistic-intrabar'),
++    oosRatio:numberFlag(parsed.flags,'--oos-ratio',.3),
++    chaseLimit:!parsed.flags.has('--no-chase-limit'),
++    limitTtlBars:numberFlag(parsed.flags,'--limit-ttl-bars',2),
++    warmupFraction:numberFlag(parsed.flags,'--warmup-fraction',.4),
++    minimumCompleted:numberFlag(parsed.flags,'--minimum-completed',30),
++    analysisWindow:numberFlag(parsed.flags,'--analysis-window',0),
++  };
++  return options;
++}
++
++/** Phase 0 path: one input snapshot in, one all-cost IS/OOS report out. */
++async function runPhase0Cli(parsed:ParsedArgs,outputJson:string|undefined):Promise<unknown> {
++  const [inputArg]=parsed.positional;
++  if(!inputArg)throw new Error('Usage: node --experimental-strip-types scripts/validate-forecast.ts INPUT.json [REPORT.json] --fee-bps N --slippage-bps N --entry-mode market|limit_mid --oos-ratio 0.3 --output-json PATH');
++  const options=phase0OptionsFromArgs(parsed);
++  const path=resolve(inputArg),raw=await loadJson(path);
++  if(!raw.primary)throw new Error('Phase 0 mode needs {"primary": MarketData}.');
++  const primary:MarketData=raw.primary;
++  const before=await engineHashes();
++  const result=runPhase0Backtest(primary,options);
++  const after=await engineHashes();
++  if(JSON.stringify(before)!==JSON.stringify(after))throw new Error('Source changed during the Phase 0 backtest. Re-run.');
++  const payload={...result,provenance:{inputSha256:sha256(await readFile(path)),engineSha256:before}};
++  const target=resolve(outputJson??parsed.positional[1]??`${path}.phase0-report.json`);
++  await mkdir(dirname(target),{recursive:true});
++  await writeFile(target,JSON.stringify(payload,null,2));
++  console.log(JSON.stringify({
++    output:target,symbol:result.data.symbol,interval:result.data.interval,
++    entryMode:result.method.entryMode,fees:result.method.fees,
++    inSample:{completed:result.inSample.stats.completed,meanNetReturnPct:result.inSample.stats.meanNetReturnPct},
++    outOfSample:{completed:result.outOfSample.stats.completed,meanNetReturnPct:result.outOfSample.stats.meanNetReturnPct,sharpe:result.outOfSample.stats.sharpeAnnualized},
++    gate:result.gate,
++  }));
++  return payload;
++}
++
+ /** Defaults to offline reproduction. --minute-review looks up original-venue minutes only for ambiguous bars. */
+ export async function runForecastValidationCli(args:string[]):Promise<unknown> {
+-  const online=args.includes('--minute-review');
+-  const [inputArg,outputArg]=args.filter(arg=>arg!=='--minute-review');
++  const parsed=parseValidationArgs(args),online=parsed.online;
++  if(parsed.phase0){
++    const outputJson=typeof parsed.flags.get('--output-json')==='string'?String(parsed.flags.get('--output-json')):undefined;
++    return runPhase0Cli(parsed,outputJson);
++  }
++  const [inputArg,outputArg]=parsed.positional;
+   if(!inputArg)throw new Error('Usage: node --experimental-strip-types scripts/validate-forecast.ts INPUT.json REPORT.json [--minute-review]');
+   const before=await engineHashes();
+   const path=resolve(inputArg),raw=await loadJson(path);

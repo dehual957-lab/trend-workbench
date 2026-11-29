@@ -1,0 +1,504 @@
+/**
+ * 独立硬风控（契约 §四 4.1 + 4.2）—— AI 无权覆盖。
+ *
+ * 两道东西在这里：
+ *   1. evaluateGate()：单一入口，按固定顺序把「AI 输出 + 引擎健康 + 风控水位 + 算仓结果」
+ *      裁决成四种 final_gate_status 之一（EXECUTED / VETOED_BY_AI / REJECTED_BY_RISK /
+ *      AI_FALLBACK_HOLD）。任何一条硬约束命中都只能落到 REJECTED_BY_RISK。
+ *   2. RiskLedger：risk_daily_state 的读写器（当日已实现盈亏、连续亏损、冷静期、
+ *      当日熔断、全局永久停机水位）。
+ *
+ * 顺序刻意如此：先看 AI 是否给出可执行指令（AI 层面否决最便宜），
+ * 再逐条过硬约束（健康 → 水位 → 并发 → 止损锚定 → 追高偏离 → 算仓）。
+ */
+import type { Db } from '../db/client.ts';
+import type { AiDecision } from '../ai/schema.ts';
+import type { SizeResult, SymbolFilters } from './position-sizer.ts';
+
+export const FINAL_GATE_STATUSES = [
+  'EXECUTED',
+  'VETOED_BY_AI',
+  'REJECTED_BY_RISK',
+  'AI_FALLBACK_HOLD',
+] as const;
+export type FinalGateStatus = (typeof FINAL_GATE_STATUSES)[number];
+
+export function isFinalGateStatus(value: unknown): value is FinalGateStatus {
+  return typeof value === 'string' && (FINAL_GATE_STATUSES as readonly string[]).includes(value);
+}
+
+export const GATE_REASON_CODES = [
+  'AI_FALLBACK',
+  'AI_VETO_HOLD',
+  'DIRECTION_CONFLICT',
+  'LOW_CONFIDENCE',
+  'FEED_STALE',
+  'RECONCILE_DIRTY',
+  'DAILY_LOSS_LIMIT',
+  'GLOBAL_DRAWDOWN_LIMIT',
+  'COOLDOWN_AFTER_LOSSES',
+  'MAX_CONCURRENT_POSITIONS',
+  'INVALID_STOP_ANCHOR',
+  'SKIPPED_CHASE_LIMIT',
+  'BELOW_MIN_NOTIONAL',
+  'INVALID_SYMBOL_FILTERS',
+  'INVALID_MARK_PRICE',
+  'INVALID_STOP_PRICE',
+] as const;
+export type GateReasonCode = (typeof GATE_REASON_CODES)[number];
+
+export interface HealthState {
+  feedStatus: 'HEALTHY' | 'HALT_NEW_ENTRIES';
+  reconcileStatus: 'CLEAN' | 'DIRTY';
+}
+
+export interface RiskSnapshot {
+  tradeDateUtc: string;
+  initialEquityUsd: number;
+  startEquityUsd: number;
+  peakEquityUsd: number;
+  equityUsd: number;
+  realizedPnlUsd: number;
+  unrealizedPnlUsd: number;
+  dayLossUsd: number;
+  drawdownUsd: number;
+  consecutiveLosses: number;
+  cooldownUntilMs: number;
+  dailyTripped: boolean;
+  globalKilled: boolean;
+  tripReason: string | null;
+  openPositions: number;
+}
+
+export interface GateLimits {
+  minConfidence: number;
+  maxConcurrentPositions: number;
+  maxDailyLossPct: number;
+  maxTotalDrawdownPct: number;
+  entryDeviationAtrMultiplier: number;
+  entryDeviationStopMultiplier: number;
+}
+
+export interface GateInput {
+  nowMs: number;
+  planDirection: 'LONG' | 'SHORT';
+  planEntryMid: number;
+  planStopLoss: number;
+  markPrice: number;
+  atr14: number;
+  ai: AiDecision;
+  aiFallback: boolean;
+  health: HealthState;
+  risk: RiskSnapshot;
+  limits: GateLimits;
+  /** 由调用方注入算仓函数：只有在方向/止损锚定都通过后才会被调用。 */
+  size: (stopPrice: number) => SizeResult;
+}
+
+export interface GateVerdict {
+  status: FinalGateStatus;
+  reason: GateReasonCode | null;
+  detail: string;
+  codes: GateReasonCode[];
+  sizing: SizeResult | null;
+  /** 供执行层直接使用的最终止损（当前严格等于工作台结构止损） */
+  stopPrice: number | null;
+}
+
+interface RejectDetail {
+  code: GateReasonCode;
+  detail: string;
+  status: FinalGateStatus;
+}
+
+function reject(status: FinalGateStatus, code: GateReasonCode, detail: string): RejectDetail {
+  return { status, code, detail };
+}
+
+/**
+ * 追踪门（契约 §四 4.1 maxEntryDeviationRule）：
+ *   |P_mark − E| > min(0.25·ATR14, 0.25·|E − SL|) → SKIPPED_CHASE_LIMIT
+ */
+export function entryDeviationBudget(atr14: number, planEntryMid: number, planStopLoss: number, input: GateLimits): number {
+  const atrBudget = input.entryDeviationAtrMultiplier * Math.abs(atr14);
+  const stopBudget = input.entryDeviationStopMultiplier * Math.abs(planEntryMid - planStopLoss);
+  const budgets = [atrBudget, stopBudget].filter((value) => Number.isFinite(value) && value > 0);
+  return budgets.length === 0 ? 0 : Math.min(...budgets);
+}
+
+export function evaluateGate(input: GateInput): GateVerdict {
+  const codes: GateReasonCode[] = [];
+  const collected = (detail: RejectDetail): GateVerdict => {
+    codes.push(detail.code);
+    return { status: detail.status, reason: detail.code, detail: detail.detail, codes, sizing: null, stopPrice: null };
+  };
+
+  // ── 1. AI 层 ────────────────────────────────────────────────────────
+  if (input.aiFallback) {
+    return collected(reject('AI_FALLBACK_HOLD', 'AI_FALLBACK', 'DeepSeek 调用失败/输出非法，强制降级 HOLD'));
+  }
+  if (input.ai.action === 'HOLD') {
+    return collected(reject('VETOED_BY_AI', 'AI_VETO_HOLD', `AI 主动否决（confidence=${input.ai.confidence}）`));
+  }
+  const aiDirection = input.ai.action === 'LONG' ? 'LONG' : 'SHORT';
+  if (aiDirection !== input.planDirection) {
+    return collected(
+      reject(
+        'REJECTED_BY_RISK',
+        'DIRECTION_CONFLICT',
+        `AI 输出 ${aiDirection} 与工作台候选计划 ${input.planDirection} 相反（禁止反向瞎猜）`,
+      ),
+    );
+  }
+  if (!(input.ai.confidence >= input.limits.minConfidence)) {
+    return collected(
+      reject(
+        'REJECTED_BY_RISK',
+        'LOW_CONFIDENCE',
+        `confidence ${input.ai.confidence} < 门槛 ${input.limits.minConfidence}`,
+      ),
+    );
+  }
+
+  // ── 2. 引擎健康 ─────────────────────────────────────────────────────
+  if (input.health.feedStatus !== 'HEALTHY') {
+    codes.push('FEED_STALE');
+    return collected(reject('REJECTED_BY_RISK', 'FEED_STALE', '行情新鲜度熔断：feed_status=HALT_NEW_ENTRIES'));
+  }
+  if (input.health.reconcileStatus !== 'CLEAN') {
+    codes.push('RECONCILE_DIRTY');
+    return collected(reject('REJECTED_BY_RISK', 'RECONCILE_DIRTY', '启动对账未清零：reconcile_status=DIRTY'));
+  }
+
+  // ── 3. 水位闸门 ─────────────────────────────────────────────────────
+  const { risk, limits } = input;
+  const dailyLimitUsd = risk.startEquityUsd * limits.maxDailyLossPct;
+  if (risk.dailyTripped || (Number.isFinite(dailyLimitUsd) && dailyLimitUsd > 0 && risk.dayLossUsd <= -dailyLimitUsd)) {
+    codes.push('DAILY_LOSS_LIMIT');
+    return collected(
+      reject(
+        'REJECTED_BY_RISK',
+        'DAILY_LOSS_LIMIT',
+        `当日亏损 ${risk.dayLossUsd.toFixed(2)} USDT 触及上限 ${dailyLimitUsd.toFixed(2)} USDT`,
+      ),
+    );
+  }
+  const drawdownLimitUsd = risk.initialEquityUsd * limits.maxTotalDrawdownPct;
+  if (risk.globalKilled || (Number.isFinite(drawdownLimitUsd) && drawdownLimitUsd > 0 && risk.drawdownUsd >= drawdownLimitUsd)) {
+    codes.push('GLOBAL_DRAWDOWN_LIMIT');
+    return collected(
+      reject(
+        'REJECTED_BY_RISK',
+        'GLOBAL_DRAWDOWN_LIMIT',
+        `总回撤 ${risk.drawdownUsd.toFixed(2)} USDT ≥ 永久停机线 ${drawdownLimitUsd.toFixed(2)} USDT，须人工复核解锁`,
+      ),
+    );
+  }
+  if (risk.cooldownUntilMs > input.nowMs) {
+    codes.push('COOLDOWN_AFTER_LOSSES');
+    return collected(
+      reject(
+        'REJECTED_BY_RISK',
+        'COOLDOWN_AFTER_LOSSES',
+        `${risk.consecutiveLosses} 连亏后冷静期至 ${new Date(risk.cooldownUntilMs).toISOString()}`,
+      ),
+    );
+  }
+  if (risk.openPositions >= limits.maxConcurrentPositions) {
+    codes.push('MAX_CONCURRENT_POSITIONS');
+    return collected(
+      reject(
+        'REJECTED_BY_RISK',
+        'MAX_CONCURRENT_POSITIONS',
+        `已有 ${risk.openPositions} 笔持仓（上限 ${limits.maxConcurrentPositions}）`,
+      ),
+    );
+  }
+
+  // ── 4. 止损锚定（AI 只能在更保守范围内收紧或沿用）─────────────────
+  const stop = input.planStopLoss;
+  if (!Number.isFinite(stop) || stop <= 0) {
+    codes.push('INVALID_STOP_ANCHOR');
+    return collected(reject('REJECTED_BY_RISK', 'INVALID_STOP_ANCHOR', `工作台止损位非法: ${String(stop)}`));
+  }
+  if (input.planDirection === 'LONG') {
+    if (!(stop < Math.min(input.planEntryMid, input.markPrice))) {
+      codes.push('INVALID_STOP_ANCHOR');
+      return collected(
+        reject(
+          'REJECTED_BY_RISK',
+          'INVALID_STOP_ANCHOR',
+          `LONG 止损 ${stop} 必须低于入场中轴 ${input.planEntryMid} 与标记价 ${input.markPrice}`,
+        ),
+      );
+    }
+  } else if (!(stop > Math.max(input.planEntryMid, input.markPrice))) {
+    codes.push('INVALID_STOP_ANCHOR');
+    return collected(
+      reject(
+        'REJECTED_BY_RISK',
+        'INVALID_STOP_ANCHOR',
+        `SHORT 止损 ${stop} 必须高于入场中轴 ${input.planEntryMid} 与标记价 ${input.markPrice}`,
+      ),
+    );
+  }
+
+  // ── 5. 追高偏离门 ───────────────────────────────────────────────────
+  const deviation = Math.abs(input.markPrice - input.planEntryMid);
+  const budget = entryDeviationBudget(input.atr14, input.planEntryMid, input.planStopLoss, limits);
+  if (budget > 0 && deviation > budget) {
+    codes.push('SKIPPED_CHASE_LIMIT');
+    return collected(
+      reject(
+        'REJECTED_BY_RISK',
+        'SKIPPED_CHASE_LIMIT',
+        `盘口偏离 ${deviation.toFixed(6)} > 预算 ${budget.toFixed(6)}（min(0.25·ATR14, 0.25·|E−SL|)）`,
+      ),
+    );
+  }
+
+  // ── 6. 算仓（minNotional 铁律在这里落地）───────────────────────────
+  const sizing = input.size(stop);
+  if (!sizing.ok) {
+    codes.push(sizing.reason === 'BELOW_MIN_NOTIONAL' ? 'BELOW_MIN_NOTIONAL' : sizing.reason);
+    return {
+      status: 'REJECTED_BY_RISK',
+      reason: sizing.reason,
+      detail: sizing.detail.message,
+      codes,
+      sizing,
+      stopPrice: stop,
+    };
+  }
+
+  return {
+    status: 'EXECUTED',
+    reason: null,
+    detail: `通过全部硬约束：qty=${sizing.qty} notional=${sizing.notionalUsd.toFixed(2)} risk=${sizing.riskUsd.toFixed(2)}`,
+    codes,
+    sizing,
+    stopPrice: stop,
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// RiskLedger —— risk_daily_state 的读写器
+// ══════════════════════════════════════════════════════════════════════
+
+export interface DailyRiskRow {
+  trade_date_utc: string;
+  start_equity_usd: number;
+  peak_equity_usd: number;
+  realized_pnl_usd: number;
+  consecutive_losses: number;
+  cooldown_until_ms: number;
+  daily_tripped: number;
+  global_killed: number;
+  trip_reason: string | null;
+  updated_at_ms: number;
+}
+
+export interface RiskLedgerOptions {
+  initialEquityUsd: number;
+  maxDailyLossPct: number;
+  maxTotalDrawdownPct: number;
+  maxConsecutiveLosses: number;
+  cooldownHours: number;
+  now?: () => number;
+}
+
+export interface LedgerSnapshotInput {
+  equityUsd: number;
+  unrealizedPnlUsd: number;
+  openPositions: number;
+}
+
+export interface ClosedTradeInput {
+  pnlUsd: number;
+  equityUsd: number;
+  reason?: string;
+}
+
+export function utcDateOf(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+export class RiskLedger {
+  private readonly db: Db;
+  private readonly options: RiskLedgerOptions;
+
+  constructor(db: Db, options: RiskLedgerOptions) {
+    this.db = db;
+    this.options = options;
+  }
+
+  private clock(): number {
+    return this.options.now ? this.options.now() : Date.now();
+  }
+
+  /** 建当日行；跨日时继承连续亏损与冷静期（契约把这两个字段放在日表里，跨日不能丢）。 */
+  ensureDay(nowMs = this.clock(), equityUsd = this.options.initialEquityUsd): DailyRiskRow {
+    const date = utcDateOf(nowMs);
+    const existing = this.getDay(date);
+    if (existing) {
+      const peak = Math.max(existing.peak_equity_usd, equityUsd);
+      if (peak !== existing.peak_equity_usd) {
+        this.db.run('UPDATE risk_daily_state SET peak_equity_usd = ?, updated_at_ms = ? WHERE trade_date_utc = ?', [
+          peak,
+          nowMs,
+          date,
+        ]);
+      }
+      return { ...existing, peak_equity_usd: peak };
+    }
+    const previous = this.db.get<DailyRiskRow>('SELECT * FROM risk_daily_state ORDER BY trade_date_utc DESC LIMIT 1');
+    const consecutive = previous?.consecutive_losses ?? 0;
+    const cooldown = previous ? Math.max(0, previous.cooldown_until_ms) : 0;
+    const globalKilled = this.db.get<{ v: number }>('SELECT COALESCE(MAX(global_killed),0) AS v FROM risk_daily_state')?.v ?? 0;
+    this.db.run(
+      `INSERT INTO risk_daily_state
+        (trade_date_utc, start_equity_usd, peak_equity_usd, realized_pnl_usd, consecutive_losses,
+         cooldown_until_ms, daily_tripped, global_killed, trip_reason, updated_at_ms)
+       VALUES (?,?,?,0,?,?,0,?,NULL,?)`,
+      [date, equityUsd, equityUsd, consecutive, cooldown, globalKilled, nowMs],
+    );
+    return this.getDay(date)!;
+  }
+
+  getDay(date: string): DailyRiskRow | undefined {
+    return this.db.get<DailyRiskRow>('SELECT * FROM risk_daily_state WHERE trade_date_utc = ?', [date]);
+  }
+
+  private firstDay(): DailyRiskRow | undefined {
+    return this.db.get<DailyRiskRow>('SELECT * FROM risk_daily_state ORDER BY trade_date_utc ASC LIMIT 1');
+  }
+
+  initialEquityUsd(): number {
+    return this.firstDay()?.start_equity_usd ?? this.options.initialEquityUsd;
+  }
+
+  snapshot(input: LedgerSnapshotInput, nowMs = this.clock()): RiskSnapshot {
+    const row = this.ensureDay(nowMs, input.equityUsd);
+    const initial = this.initialEquityUsd();
+    const globalKilled =
+      (this.db.get<{ v: number }>('SELECT COALESCE(MAX(global_killed),0) AS v FROM risk_daily_state')?.v ?? 0) === 1;
+    const dayLossUsd = row.realized_pnl_usd + (Number.isFinite(input.unrealizedPnlUsd) ? input.unrealizedPnlUsd : 0);
+    return {
+      tradeDateUtc: row.trade_date_utc,
+      initialEquityUsd: initial,
+      startEquityUsd: row.start_equity_usd,
+      peakEquityUsd: row.peak_equity_usd,
+      equityUsd: input.equityUsd,
+      realizedPnlUsd: row.realized_pnl_usd,
+      unrealizedPnlUsd: input.unrealizedPnlUsd,
+      dayLossUsd,
+      drawdownUsd: initial - input.equityUsd,
+      consecutiveLosses: row.consecutive_losses,
+      cooldownUntilMs: row.cooldown_until_ms,
+      dailyTripped: row.daily_tripped === 1,
+      globalKilled,
+      tripReason: row.trip_reason,
+      openPositions: input.openPositions,
+    };
+  }
+
+  /** 一笔交易完全平仓后记账：当日已实现盈亏、连亏计数、冷静期、当日/全局熔断。 */
+  recordClosedTrade(input: ClosedTradeInput, nowMs = this.clock()): DailyRiskRow {
+    const row = this.ensureDay(nowMs, input.equityUsd);
+    const realized = row.realized_pnl_usd + input.pnlUsd;
+    const consecutive = input.pnlUsd < 0 ? row.consecutive_losses + 1 : 0;
+    let cooldownUntil = row.cooldown_until_ms;
+    if (consecutive >= this.options.maxConsecutiveLosses) {
+      cooldownUntil = Math.max(cooldownUntil, nowMs + this.options.cooldownHours * 3_600_000);
+    }
+    const dailyLimit = row.start_equity_usd * this.options.maxDailyLossPct;
+    const tripped = realized <= -dailyLimit;
+    const initial = this.initialEquityUsd();
+    const drawdownKill = input.equityUsd <= initial * (1 - this.options.maxTotalDrawdownPct);
+    const tripReason = drawdownKill
+      ? 'MAX_TOTAL_DRAWDOWN'
+      : tripped
+        ? (input.reason ?? 'MAX_DAILY_LOSS')
+        : row.trip_reason;
+
+    this.db.run(
+      `UPDATE risk_daily_state
+         SET realized_pnl_usd = ?, consecutive_losses = ?, cooldown_until_ms = ?,
+             daily_tripped = ?, global_killed = ?, trip_reason = ?, updated_at_ms = ?
+       WHERE trade_date_utc = ?`,
+      [
+        realized,
+        consecutive,
+        cooldownUntil,
+        tripped || row.daily_tripped === 1 ? 1 : 0,
+        drawdownKill || row.global_killed === 1 ? 1 : 0,
+        tripReason,
+        nowMs,
+        row.trade_date_utc,
+      ],
+    );
+    return this.getDay(row.trade_date_utc)!;
+  }
+
+  tripDaily(reason: string, nowMs = this.clock(), equityUsd = this.options.initialEquityUsd): void {
+    const row = this.ensureDay(nowMs, equityUsd);
+    this.db.run(
+      'UPDATE risk_daily_state SET daily_tripped = 1, trip_reason = ?, updated_at_ms = ? WHERE trade_date_utc = ?',
+      [reason, nowMs, row.trade_date_utc],
+    );
+  }
+
+  killGlobal(reason: string, nowMs = this.clock(), equityUsd = this.options.initialEquityUsd): void {
+    const row = this.ensureDay(nowMs, equityUsd);
+    this.db.run(
+      'UPDATE risk_daily_state SET global_killed = 1, trip_reason = ?, updated_at_ms = ? WHERE trade_date_utc = ?',
+      [reason, nowMs, row.trade_date_utc],
+    );
+  }
+
+  /** 人工复核后显式解锁（只在运维脚本里调用，AI 与守护进程都不允许）。 */
+  unlock(nowMs = this.clock()): void {
+    this.db.run(
+      'UPDATE risk_daily_state SET global_killed = 0, daily_tripped = 0, consecutive_losses = 0, cooldown_until_ms = 0, trip_reason = NULL, updated_at_ms = ?',
+      [nowMs],
+    );
+  }
+}
+
+export interface SizingLimits {
+  equityUsd: number;
+  riskPerTradePct: number;
+  maxNotionalPct: number;
+  roundTripCostPct: number;
+}
+
+/** 把 config 与 200U 常量拼成 evaluateGate 需要的 limits。 */
+export function gateLimitsFrom(
+  live: {
+    minConfidence: number;
+    maxConcurrentPositions: number;
+    maxDailyLossPct: number;
+    maxTotalDrawdownPct: number;
+    entryDeviation: { atrMultiplier: number; stopDistanceMultiplier: number };
+  },
+): GateLimits {
+  return {
+    minConfidence: live.minConfidence,
+    maxConcurrentPositions: live.maxConcurrentPositions,
+    maxDailyLossPct: live.maxDailyLossPct,
+    maxTotalDrawdownPct: live.maxTotalDrawdownPct,
+    entryDeviationAtrMultiplier: live.entryDeviation.atrMultiplier,
+    entryDeviationStopMultiplier: live.entryDeviation.stopDistanceMultiplier,
+  };
+}
+
+/** 记录用的 200U 算式快照，便于报表复核（不含任何下单副作用）。 */
+export function describeBudget(equityUsd: number, riskPerTradePct: number, maxNotionalPct: number, sizeMultiplier: number) {
+  return {
+    equityUsd,
+    riskBudgetUsd: Number((equityUsd * riskPerTradePct * sizeMultiplier).toFixed(4)),
+    notionalCapUsd: Number((equityUsd * maxNotionalPct).toFixed(4)),
+  };
+}
+
+export type { SizeResult, SymbolFilters };

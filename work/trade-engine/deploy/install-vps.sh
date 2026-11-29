@@ -52,11 +52,14 @@ else
 fi
 
 # ── 3. 依赖与目录 ─────────────────────────────────────────────────────
+# 先把仓库交给运行用户，否则 trader 无法创建 node_modules
+chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_ROOT"
+
 log "安装 trade-engine 依赖（含 devDeps，便于在 VPS 复跑测试）"
 runuser -u "$SERVICE_USER" -- npm ci --prefix "$ENGINE_DIR"
 
 mkdir -p "$ENGINE_DIR/data" "$ENGINE_DIR/logs"
-chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_ROOT"
+chown -R "$SERVICE_USER:$SERVICE_USER" "$ENGINE_DIR/data" "$ENGINE_DIR/logs"
 chmod 750 "$ENGINE_DIR/data" "$ENGINE_DIR/logs"
 
 # ── 4. .env 与 systemd ────────────────────────────────────────────────

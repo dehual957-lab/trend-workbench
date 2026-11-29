@@ -1,0 +1,35 @@
+[Unit]
+Description=Trend Workbench AI trade engine (Binance USD-M, LIVE)
+Documentation=file:///opt/trend-workbench/md/VPS部署手册.md
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
+# 配置错误时不要无限重启：5 分钟内最多 5 次
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=trader
+Group=trader
+WorkingDirectory=/opt/trend-workbench/work/trade-engine
+EnvironmentFile=/opt/trend-workbench/work/trade-engine/.env
+ExecStart=/usr/bin/node --experimental-strip-types src/index.ts
+Restart=always
+RestartSec=5
+# 优雅退出：SIGINT 会触发末次对账 + 撤兄弟单
+KillSignal=SIGINT
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=trade-engine
+
+# 安全加固（只允许写 data/ 与 logs/）
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/trend-workbench/work/trade-engine/data /opt/trend-workbench/work/trade-engine/logs
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

@@ -202,6 +202,42 @@ ssh -L 43131:127.0.0.1:43131 -N ubuntu@165.154.241.112
 
 看板上的「实盘引擎」面板显示：健康状态（行情/对账）、今日与累计盈亏、当前持仓、最近 8 条决策（只读）。
 
+## 6.2 本机隧道自启动（Windows）
+
+在仓库根目录执行一次：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-tunnel-task.ps1
+```
+
+它会注册计划任务 `TrendWorkbenchTunnel`（用户登录时触发、隐藏窗口、无执行时长上限），由
+`autostart-tunnel.ps1` 负责长期维持连接：
+
+- SSH 退出后 5 秒重连；
+- 每 60 秒请求 `/health`，连续 3 次失败主动断开重建（处理半开连接）；
+- 端口被别的服务占用时只记录 `PORT CONFLICT` 并等待，不会误判成「隧道已就绪」；
+- 日志：`outputs\shared\logs\tunnel.log`。
+
+端口分配（避免互抢）：
+
+| 用途 | 端口 |
+| --- | --- |
+| 本机桌面看板 | 43127 |
+| 本机引擎本地 API | 43128 |
+| VPS 看板（隧道） | 43131 |
+
+运维命令：
+
+```powershell
+Get-ScheduledTask TrendWorkbenchTunnel | Select State
+Get-ScheduledTaskInfo TrendWorkbenchTunnel
+Stop-ScheduledTask  TrendWorkbenchTunnel
+Start-ScheduledTask TrendWorkbenchTunnel
+Get-Content .\outputs\shared\logs\tunnel.log -Tail 20
+```
+
+> 任务在**登录时**触发，不是开机未登录时触发（桌面应用登录后才可用）。
+
 ## 7. 上线后验证
 
 ```bash

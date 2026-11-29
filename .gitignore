@@ -10,6 +10,8 @@ __pycache__/
 *.log
 .env
 .env.*
+# 模板必须入库（不含密钥），否则 VPS 安装脚本没有起点
+!work/trade-engine/.env.example
 .DS_Store
 vendor/
 signing-tools/

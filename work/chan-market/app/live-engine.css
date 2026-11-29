@@ -1,0 +1,59 @@
+.live-engine { padding: 12px 14px; }
+.live-engine .engine-pill {
+  font-size: 11px; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid var(--border); color: var(--muted-foreground);
+}
+.engine-pill.ok { color: var(--green); border-color: var(--green-edge); background: var(--green-bg); }
+.engine-pill.warn { color: var(--gold); border-color: var(--gold); background: var(--gold-bg); }
+.engine-pill.bad { color: var(--red); border-color: var(--red-edge); background: var(--red-bg); }
+
+.engine-tiles {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px; margin-top: 12px;
+}
+.engine-tiles > div {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--muted);
+}
+.engine-tiles small { font-size: 11px; color: var(--muted-foreground); }
+.engine-tiles b { font-family: var(--mono); font-size: 16px; }
+.engine-tiles em { font-style: normal; font-size: 11px; color: var(--muted-foreground); }
+
+.engine-positions { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.engine-position {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  font-size: 12px; padding: 6px 8px; border: 1px dashed var(--border); border-radius: 6px;
+}
+.engine-position b { font-family: var(--mono); }
+
+.engine-decisions { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px; }
+.engine-decisions summary {
+  cursor: pointer; display: flex; align-items: center; gap: 8px;
+  font-size: 12px; list-style: none;
+}
+.engine-decisions summary::-webkit-details-marker { display: none; }
+.engine-decisions summary span { font-size: 11px; color: var(--muted-foreground); }
+
+.engine-table-scroll { overflow: auto; margin-top: 6px; max-height: 240px; }
+.engine-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.engine-table th, .engine-table td {
+  padding: 4px 6px; text-align: left; white-space: nowrap;
+  border-bottom: 1px solid var(--border);
+}
+.engine-table th { color: var(--muted-foreground); font-weight: 500; }
+
+.engine-meta { margin: 8px 0 0; font-size: 11px; color: var(--muted-foreground); }
+.engine-stale { color: var(--gold); }
+.engine-empty {
+  display: flex; align-items: center; gap: 6px; margin: 8px 0 0;
+  font-size: 12px; color: var(--muted-foreground);
+}
+.engine-retry {
+  margin-left: 6px; padding: 2px 4px; cursor: pointer;
+  border: 1px solid var(--border); border-radius: 4px;
+  background: transparent; color: inherit;
+}
+
+@media (max-width: 900px) {
+  .engine-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

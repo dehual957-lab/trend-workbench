@@ -63,9 +63,14 @@ chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_ROOT"
 log "安装 trade-engine 依赖（含 devDeps，便于在 VPS 复跑测试）"
 runuser -u "$SERVICE_USER" -- npm ci --prefix "$ENGINE_DIR"
 
+log "构建看板共享资源（outputs/shared）"
+runuser -u "$SERVICE_USER" -- npm ci --prefix "$APP_ROOT/work/chan-market"
+runuser -u "$SERVICE_USER" -- npm run build --prefix "$APP_ROOT/work/chan-market"
+
 mkdir -p "$ENGINE_DIR/data" "$ENGINE_DIR/logs"
 chown -R "$SERVICE_USER:$SERVICE_USER" "$ENGINE_DIR/data" "$ENGINE_DIR/logs"
 chmod 750 "$ENGINE_DIR/data" "$ENGINE_DIR/logs"
+install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 750 /var/lib/trend-workbench-cache
 
 # ── 4. .env 与 systemd ────────────────────────────────────────────────
 if [ ! -f "$ENGINE_DIR/.env" ]; then
@@ -74,8 +79,9 @@ if [ ! -f "$ENGINE_DIR/.env" ]; then
 fi
 
 install -m 644 "$ENGINE_DIR/deploy/trade-engine.service" /etc/systemd/system/trade-engine.service
+install -m 644 "$APP_ROOT/work/local-workbench/deploy/workbench.service" /etc/systemd/system/workbench.service
 systemctl daemon-reload
-systemctl enable trade-engine.service
+systemctl enable trade-engine.service workbench.service
 
 if grep -qE '^BINANCE_API_KEY=.+' "$ENGINE_DIR/.env" && grep -qE '^CONFIRM_LIVE_TRADING=I_UNDERSTAND_THE_RISK' "$ENGINE_DIR/.env"; then
   log "systemd 单元已启用，执行以下命令完成上线："
@@ -91,8 +97,11 @@ cat <<EOF
   runuser -u $SERVICE_USER -- node --experimental-strip-types scripts/preflight-check.ts
   #    必须 PASS / WARN=0 / FAIL=0
   # 3) 启动并查看
-  systemctl start trade-engine
+  systemctl start trade-engine workbench
   journalctl -u trade-engine -f
+  # 看板只监听 127.0.0.1:43128，本机用隧道访问：
+  #   ssh -L 43128:127.0.0.1:43128 -N ubuntu@<vps-ip>
+  #   然后浏览器打开 http://127.0.0.1:43128
 
   提示：先把本机 VPS 的公网 IP 加入币安 API Key 白名单，并关闭「允许提现」。
 EOF

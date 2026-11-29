@@ -1,0 +1,18 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "workbench-live",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "outputs/shared/server.mjs",
+        "--port",
+        "43130",
+        "--keep-alive",
+        "--engine-db",
+        "work/trade-engine/data/trade-engine.sqlite"
+      ],
+      "port": 43130
+    }
+  ]
+}

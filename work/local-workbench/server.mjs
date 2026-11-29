@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { MarketError, getCandles, getOlderHistory, getWorkbenchLiveQuote, getJournalMinutes, getSpotFlow, getBattleTape, searchInstruments, parseMarket, parseSearchMarket, parseInterval, normalizeSymbol, latestHistoryGap, resetMarketNetworkFailures } from './market-data.mjs';
 import { createNetworkRouteMonitor } from './network-bootstrap.mjs';
 import { createHistoryCache } from './history-cache.mjs';
+import { readEngineStatus } from './engine-status.mjs';
 
 // Market adapters perform no requests at module load. Configure the existing
 // user network route before starting the listener or making any market request.
@@ -29,6 +30,11 @@ const buildId='unpackaged';
 const portIndex=process.argv.indexOf('--port');
 const requestedPort=portIndex<0?43127:Number(process.argv[portIndex+1]);
 if(!Number.isInteger(requestedPort)||(requestedPort!==0&&requestedPort<1024)||requestedPort>65535)throw new Error('Invalid local port');
+// 常驻模式（VPS/服务部署）：不因为没有浏览器窗口而自动退出。桌面版默认保持原行为。
+const keepAlive=process.argv.includes('--keep-alive');
+// 只读引擎库路径；不传则不暴露引擎状态（桌面版默认如此）。
+const engineDbIndex=process.argv.indexOf('--engine-db');
+const engineDbPath=engineDbIndex<0?null:process.argv[engineDbIndex+1];
 let port,origin;
 const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.ico':'image/x-icon','.png':'image/png','.json':'application/json; charset=utf-8','.wav':'audio/wav','.txt':'text/plain; charset=utf-8'};
 const json=(res,status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(value));};
@@ -55,7 +61,7 @@ const server=http.createServer(async(req,res)=>{
   if(req.method!=='GET'&&req.method!=='HEAD')return json(res,405,{error:'Read-only endpoint'});
   try{
     const url=new URL(req.url||'/',origin);
-    if(url.pathname==='/health')return json(res,200,{app:'trend-workbench',version:'VERSION_FROM_PACKAGE',buildId,pid:process.pid,activeWindows:windows.size,autoExit:true});
+    if(url.pathname==='/health')return json(res,200,{app:'trend-workbench',version:'VERSION_FROM_PACKAGE',buildId,pid:process.pid,activeWindows:windows.size,autoExit:!keepAlive,engineStatus:Boolean(engineDbPath)});
     if(url.pathname==='/session'){
       if(req.method!=='GET')return json(res,405,{error:'GET required'});
       clearTimeout(exitTimer);
@@ -63,7 +69,7 @@ const server=http.createServer(async(req,res)=>{
       res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','Connection':'keep-alive','X-Accel-Buffering':'no'});
       res.write('event: connected\ndata: local-workbench\n\n');
       const heartbeat=setInterval(()=>res.write(': keepalive\n\n'),15000);
-      res.on('close',()=>{clearInterval(heartbeat);windows.delete(res);if(!windows.size)scheduleExit(5000);});
+      res.on('close',()=>{clearInterval(heartbeat);windows.delete(res);if(!windows.size&&!keepAlive)scheduleExit(5000);});
       return;
     }
     if(url.pathname==='/api/search'){
@@ -102,6 +108,10 @@ const server=http.createServer(async(req,res)=>{
         throw error;
       }
     }
+    if(url.pathname==='/api/engine/status'){
+      if(!engineDbPath)return json(res,200,{available:false,reason:'ENGINE_DB_NOT_CONFIGURED'});
+      return json(res,200,await readEngineStatus(engineDbPath));
+    }
     if(url.pathname.startsWith('/api/'))return json(res,404,{error:'Unknown endpoint'});
     let decoded;
     try{decoded=decodeURIComponent(url.pathname);}catch{return json(res,400,{error:'Invalid URL'});}
@@ -129,6 +139,6 @@ server.listen(requestedPort,'127.0.0.1',()=>{
   origin=`http://127.0.0.1:${port}`;
   if(process.argv.includes('--announce-ready'))console.log(`TREND_WORKBENCH_READY ${port}`);
   console.log(`Trend Workbench ${origin} · pid ${process.pid}`);
-  scheduleExit(90000);
+  if(!keepAlive)scheduleExit(90000);
 });
 for(const signal of ['SIGINT','SIGTERM'])process.on(signal,shutdown);

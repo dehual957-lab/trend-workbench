@@ -1,0 +1,31 @@
+[Unit]
+Description=Trend Workbench UI (read-only market dashboard + live engine status)
+Documentation=https://github.com/dehual957-lab/trend-workbench
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=trader
+Group=trader
+WorkingDirectory=/opt/trend-workbench/outputs/shared
+# 43128：避免与本机桌面看板的 43127 冲突；通过 SSH 隧道访问
+ExecStart=/usr/bin/node server.mjs --port 43128 --keep-alive --engine-db /opt/trend-workbench/work/trade-engine/data/trade-engine.sqlite
+Restart=always
+RestartSec=3
+Environment=NODE_ENV=production
+Environment=XDG_CACHE_HOME=/var/lib/trend-workbench-cache
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=workbench
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/trend-workbench/outputs/shared /var/lib/trend-workbench-cache
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

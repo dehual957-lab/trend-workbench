@@ -33,6 +33,10 @@ import {endAtTime} from '@/lib/chart-viewport';
 import type {WatchSnapshot} from '@/lib/watch-monitor';
 import FeedStatus from '@/components/feed-status';
 import WorkbenchThemePicker from '@/components/workbench-theme-picker';
+import LiveSafetyBar from '@/components/live-safety-bar';
+import LiveObservationPanel from '@/components/live-observation-panel';
+import DecisionDetailDrawer from '@/components/decision-detail-drawer';
+import { useLiveEngine } from '@/hooks/use-live-engine';
 import HistoryCoverage from '@/components/history-coverage';
 import FourHourCoverage from '@/components/four-hour-coverage';
 import CenterHistory from '@/components/center-history';
@@ -66,13 +70,15 @@ const PRESETS: Instrument[]=[
 const MARKETS: {id:Market;title:string;en:string}[]=[{id:'crypto',title:'加密货币',en:'CRYPTO'},{id:'us',title:'美股',en:'US EQUITIES'},{id:'cn',title:'A股',en:'CHINA A'},{id:'commodity',title:'大宗商品',en:'COMMODITIES'}];
 const INTERVALS:Interval[]=['1m','5m','15m','30m','1h','4h','1d','1w','1M'];
 const TIME_LABEL:Record<Interval,string>={'1m':'1分','5m':'5分','15m':'15分','30m':'30分','1h':'1小时','4h':'4小时','1d':'日线','1w':'周线','1M':'月线'};
-const initialLayers:Layers={anchoredVwap:false,strokes:true,segments:true,centers:true,signals:true,scenarios:false,fractals:false,setups:true};
+const initialLayers:Layers={anchoredVwap:false,strokes:true,segments:true,centers:true,signals:true,scenarios:false,fractals:false,setups:true,live:true};
 function displaySymbol(s:string){return s.endsWith('USDT')?s.slice(0,-4)+'/USDT':s;}
 function readableTime(t:number,locale:string){return new Date(t*1000).toLocaleString(locale,{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});}
 function download(name:string,body:string,type:string){const url=URL.createObjectURL(new Blob([body],{type}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 export default function Home(){return <LanguageProvider><HomeContent/></LanguageProvider>;}
 function HomeContent(){
   const {language,setLanguage,t,locale}=useLanguage();
+  const liveEngine=useLiveEngine();
+  const [liveOpen,setLiveOpen]=useState(false),[liveDecision,setLiveDecision]=useState<number|null>(null),[liveAutoKill,setLiveAutoKill]=useState(false),[liveAutoPause,setLiveAutoPause]=useState(false);
   const mt=(text:string)=>marketDisplayText(text,language);
   const instrumentName=(name:string)=>name==='本地导入数据'?t('本地导入数据','Imported local data'):translateInstrumentName(name,language);
   const [market,setMarket]=useState<Market>('crypto'),[selected,setSelected]=useState<Instrument>(PRESETS[0]),[interval,setInterval]=useState<Interval>('1h');
@@ -89,6 +95,13 @@ function HomeContent(){
   const cutoff=storedData?marketSnapshotCutoff(storedData.asOf,receivedAt):0;
   // Gate every quote and analysis in the render itself, before selection effects run.
   const isLocalSnapshot=snapshot?.higher.status==='imported';
+  const liveMarkers=useMemo(()=>{
+    if(interval!=='1h'||!liveEngine.snapshot)return [];
+    return liveEngine.snapshot.recentDecisions
+      .filter(decision=>decision.symbol===selected.symbol)
+      .map(decision=>({timeSec:Math.floor(decision.closedBarTimeMs/1000),action:decision.aiAction,status:decision.finalGateStatus,decisionId:decision.id}))
+      .filter(marker=>Number.isFinite(marker.timeSec));
+  },[interval,liveEngine.snapshot,selected.symbol]);
   const data=useMemo(()=>{
     if(!storedData||storedData.instrument.market!==selected.market||storedData.instrument.symbol!==selected.symbol||storedData.interval!==interval||isLocalSnapshot!==imported)return null;
     if(imported)return storedData;
@@ -299,6 +312,15 @@ function HomeContent(){
   else if(supplemental.status==='delayed'||market==='commodity'&&supplemental.status==='unconfigured')connectionLabel=t('延时行情','Delayed feed');
   else if(loading&&!data) connectionLabel=t('连接中','Connecting');
   return <div className={`observatory trading-workspace${focused?' chart-focus-layout':''}`}>
+    <LiveSafetyBar
+      snapshot={liveEngine.snapshot}
+      status={liveEngine.status}
+      error={liveEngine.error}
+      busy={liveEngine.control?.status==='IN_PROGRESS'}
+      onOpen={()=>setLiveOpen(true)}
+      onPause={()=>{setLiveAutoPause(true);setLiveOpen(true);}}
+      onKill={()=>{setLiveAutoKill(true);setLiveOpen(true);}}
+    />
     <header className="topbar">
       <div className="topbar-start">
         <a className="brand" href="/">
@@ -341,7 +363,7 @@ function HomeContent(){
             <button type="button" className="layer-menu-toggle" aria-expanded={layerMenu} aria-controls="chart-layers" onClick={()=>setLayerMenu(open=>!open)}><Layers3 size={15}/>{t('图层','Layers')}</button>
             <button type="button" className="chart-focus-toggle" ref={focusButton} aria-pressed={focused} onClick={toggleFocus}>{focused?<Minimize2 size={15}/>:<Maximize2 size={15}/>} {focused?t('退出专注','Exit focus'):t('专注看盘','Focus chart')}</button>
             <div className="chart-actions"><button className="icon-button" disabled={loading||imported} onClick={()=>void fetchData()} title={t("刷新行情","Refresh market data")} aria-label={t("刷新行情","Refresh market data")}><RefreshCw size={14} className={loading?'spin':''}/></button><button className="icon-button" disabled={!data} onClick={exportCSV} title={t("导出历史K线CSV","Export candle history as CSV")} aria-label={t("导出CSV","Export CSV")}><Download size={14}/></button><button className="icon-button" onClick={()=>fileInput.current?.click()} title={t("导入CSV","Import CSV")} aria-label={t("导入CSV","Import CSV")}><Upload size={14}/></button></div></div></div>
-          {layerMenu&&<div id="chart-layers" className="layer-toolbar"><span><Layers3 size={12}/>{t('结构图层','Layers')}</span>{([['setups','点位预判','Outlook'],['strokes','笔','Strokes'],['segments','线段','Segments'],['centers','中枢','Centers'],['signals','历史信号','Signals'],['fractals','分型','Fractals'],['anchoredVwap','突破均价线','Breakout VWAP']] as const).map(([key,zh,en])=><button type="button" key={key} aria-pressed={layers[key]} className={layers[key]?'active':''} onClick={()=>setLayers(l=>({...l,[key]:!l[key]}))}><span className="layer-state-indicator" aria-hidden="true">{layers[key]&&<Check size={13} strokeWidth={3}/>}</span>{t(zh,en)}</button>)}{layers.centers&&<CenterLayerSelector value={centerLayer} onChange={setCenterLayer}/>}</div>}
+          {layerMenu&&<div id="chart-layers" className="layer-toolbar"><span><Layers3 size={12}/>{t('结构图层','Layers')}</span>{([['setups','点位预判','Outlook'],['strokes','笔','Strokes'],['segments','线段','Segments'],['centers','中枢','Centers'],['signals','历史信号','Signals'],['fractals','分型','Fractals'],['anchoredVwap','突破均价线','Breakout VWAP'],['live','实盘决策','Live decisions']] as const).map(([key,zh,en])=><button type="button" key={key} aria-pressed={layers[key]} className={layers[key]?'active':''} onClick={()=>setLayers(l=>({...l,[key]:!l[key]}))}><span className="layer-state-indicator" aria-hidden="true">{layers[key]&&<Check size={13} strokeWidth={3}/>}</span>{t(zh,en)}</button>)}{layers.centers&&<CenterLayerSelector value={centerLayer} onChange={setCenterLayer}/>}</div>}
           {error&&<div className="data-error" role="alert"><AlertTriangle size={20}/><div>
             <b>{displaySymbol(selected.symbol)} · {t(TIME_LABEL[interval],interval)} · {data?t('行情更新失败','Refresh failed'):t('暂无行情','Data unavailable')}</b>
             <p>{marketLoadErrorText(error,language)} {data&&receivedAt&&t(`图中保留 ${readableTime(receivedAt/1000,locale)} 获取的K线，新信号已暂停。`,`Showing candles fetched at ${readableTime(receivedAt/1000,locale)}. New signals are paused.`)}</p>
@@ -356,7 +378,7 @@ function HomeContent(){
             {quote.nativeCandle&&!quote.candle&&<span>{interval} · {t('开','O')} {priceText(quote.nativeCandle.open)}　{t('高','H')} {priceText(quote.nativeCandle.high)}　{t('低','L')} {priceText(quote.nativeCandle.low)}　{t('收','C')} {priceText(quote.nativeCandle.close)}</span>}
           </div>}
           {(data||!error)&&<>
-          <TerminalChart key={history.key||`${selected.id}-${interval}-${imported}`} candles={chartSnapshot} liveBar={liveBar} analysisStart={analysisStart} historyPaging={history.paging} penMode={penMode} analysis={analysis} layers={layers} market={market} source={data?.source} symbol={selected.symbol} interval={interval} loading={loading&&!data} forecast={rawForecast??undefined} dataFresh={displayForecast} strokeCenters={strokeCenters} centerLayer={centerLayer}/>
+          <TerminalChart key={history.key||`${selected.id}-${interval}-${imported}`} candles={chartSnapshot} liveBar={liveBar} analysisStart={analysisStart} historyPaging={history.paging} penMode={penMode} analysis={analysis} layers={layers} market={market} source={data?.source} symbol={selected.symbol} interval={interval} loading={loading&&!data} forecast={rawForecast??undefined} dataFresh={displayForecast} strokeCenters={strokeCenters} centerLayer={centerLayer} liveMarkers={liveMarkers} onLiveDecision={id=>setLiveDecision(id)}/>
           <LinkedTimeframes data={linkedData} higher={cached&&!replayActive?undefined:higherFeed} replayBar={last} replaying={replayActive} asOf={cutoff} imported={imported}/>
           <div className="replay-toolbar"><span><RotateCcw size={13}/>{replay===null?t('历史回放','Replay'):t('正在回放','Replaying')}</span>
             <button aria-label={t("回退一根K线","Previous bar")} disabled={timeline.length<2} onClick={()=>{setPlaying(false);seekReplay(Math.max(1,(replay??timeline.length)-1));}}><StepBack size={14}/></button>
@@ -387,6 +409,22 @@ function HomeContent(){
       <ForecastValidationPanel/>
     </main>
     <input type="file" accept=".csv,text/csv" ref={fileInput} hidden onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void importFile(f);}}/>
+    {liveOpen&&<LiveObservationPanel
+      snapshot={liveEngine.snapshot}
+      status={liveEngine.status}
+      error={liveEngine.error}
+      client={liveEngine.client}
+      busy={liveEngine.control?.status==='IN_PROGRESS'}
+      onClose={()=>setLiveOpen(false)}
+      onRefresh={()=>void liveEngine.refresh()}
+      onControl={liveEngine.sendControl}
+      onDecision={id=>setLiveDecision(id)}
+      autoKill={liveAutoKill}
+      onAutoKillConsumed={()=>setLiveAutoKill(false)}
+      autoPause={liveAutoPause}
+      onAutoPauseConsumed={()=>setLiveAutoPause(false)}
+    />}
+    <DecisionDetailDrawer decisionId={liveDecision} client={liveEngine.client} onClose={()=>setLiveDecision(null)}/>
     {toast&&<div className="toast" role="status"><Check size={16}/>{toast}</div>}
     {searchOpen&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setSearchOpen(false);}}><div className="search-modal" role="dialog" aria-modal="true" aria-labelledby="search-title"><div className="modal-search-input"><Search size={21}/><input ref={searchInput} id="search-title" value={query} onChange={e=>setQuery(e.target.value)} placeholder={t('搜索代码或名称，如 BTC、黄金、原油…','Search by name or symbol, e.g. BTC, Gold, WTI…')}/><button onClick={()=>setSearchOpen(false)} aria-label={t("关闭搜索","Close search")}><X size={20}/></button></div><div className="search-markets"><button className={searchMarket==='all'?'active':''} onClick={()=>setSearchMarket('all')}>{t('全市场','All markets')}</button>{MARKETS.map(m=><button key={m.id} className={searchMarket===m.id?'active':''} onClick={()=>setSearchMarket(m.id)}>{t(m.title,m.en)}</button>)}<span>{query?t('搜索结果','Results'):t('常用标的','Popular')}</span></div>{searchWarning&&<p className="search-warning">{mt(searchWarning)}</p>}<div className="search-results">{searching?<div className="search-empty"><span className="spinner"/>{t('正在搜索行情目录','Searching market directories')}</div>:searchResults.length?searchResults.map(i=><button key={i.id} onClick={()=>choose(i)}><span className="search-result-symbol">{displaySymbol(i.symbol)}</span><span className="search-result-name">{instrumentName(i.name)}</span><small>{t(MARKETS.find(m=>m.id===i.market)!.title,MARKETS.find(m=>m.id===i.market)!.en)}{marketVenueSuffix(i.exchange,language)}</small><ChevronRight size={15}/></button>):<div className="search-empty">{t("未找到匹配标的。请尝试完整代码、英文名或六位股票代码。","No matching instruments. Try the company name, full ticker or six-digit A-share code.")}</div>}</div><div className="search-foot"><span>{t("按市场查找，避免同名代码混淆","Search all markets or filter by exchange group")}</span><kbd>{t("ESC 关闭","ESC Close")}</kbd></div></div></div>}
   </div>;

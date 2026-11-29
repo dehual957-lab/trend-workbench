@@ -11,6 +11,7 @@
  */
 import type { Db } from '../db/client.ts';
 import { pendingSettlements, settleDecision, type DecisionRow } from '../db/ledger.ts';
+import { systemTraceId, upsertDecisionAudit } from '../db/audit.ts';
 import type { BrokerAdapter, Kline } from '../brokers/types.ts';
 import { describeError } from '../execution/engine.ts';
 
@@ -178,6 +179,15 @@ export class CounterfactualSettler {
         maeBps: round2(simulation.maeBps),
         settledAtMs: nowMs,
       });
+      upsertDecisionAudit(
+        this.deps.db,
+        {
+          decisionId: row.id,
+          traceId: row.trace_id ?? systemTraceId('COUNTERFACTUAL', nowMs),
+          counterfactualOutcome: simulation.outcome,
+        },
+        nowMs,
+      );
       report.settled += 1;
       report.rows.push({
         id: row.id,

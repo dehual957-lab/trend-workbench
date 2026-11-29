@@ -1,0 +1,281 @@
+/**
+ * 受控操作：Pause / Reconcile / Kill。
+ *
+ * 所有执行都与 HTTP 请求生命周期解耦：
+ *   - pause 只写持久标志，立即返回；
+ *   - reconcile / kill 由 server 返回 202，这里在后台任务里跑；
+ *   - kill 先落 global_killed，再等当前扫描结束，撤入场挂单，对账，平托管仓。
+ */
+import type { Db } from '../db/client.ts';
+import type { RuntimeConfig } from '../config.ts';
+import type { BrokerAdapter, PositionSnapshot } from '../brokers/types.ts';
+import type { ExecutionEngine } from '../execution/engine.ts';
+import type { Reconciler } from '../execution/reconciler.ts';
+import type { RiskLedger } from '../risk/guard.ts';
+import * as ledger from '../db/ledger.ts';
+import { insertEngineEvent, systemTraceId } from '../db/audit.ts';
+import type { LiveState } from './state.ts';
+
+export interface ControlDeps {
+  db: Db;
+  config: RuntimeConfig;
+  state: LiveState;
+  engine: ExecutionEngine;
+  reconciler: Reconciler;
+  broker: BrokerAdapter;
+  riskLedger: RiskLedger;
+  lock: AsyncMutex;
+  logger?: (line: string) => void;
+}
+
+export class AsyncMutex {
+  private tail: Promise<unknown> = Promise.resolve();
+
+  run<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.tail.then(fn, fn);
+    this.tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+}
+
+export interface KillResult {
+  paused: boolean;
+  cancelledEntries: string[];
+  flattenRequested: boolean;
+  flattened: Array<{ symbol: string; intentId: number; qty: number; ok: boolean }>;
+  skippedUnmanaged: Array<{ symbol: string; direction: 'LONG' | 'SHORT'; positionAmt: number }>;
+  reconcileClean: boolean | null;
+  errors: string[];
+}
+
+export function pauseEngine(deps: ControlDeps, reason: string, nowMs = Date.now()): { paused: boolean } {
+  ledger.updateHealth(
+    deps.db,
+    {
+      manualPause: true,
+      pauseReason: reason,
+      pausedAtMs: nowMs,
+      lastError: `MANUAL_PAUSE: ${reason}`,
+    },
+    nowMs,
+  );
+  deps.state.setPhase('HALTED');
+  insertEngineEvent(deps.db, {
+    atMs: nowMs,
+    traceId: systemTraceId('PAUSED', nowMs),
+    kind: 'PAUSED',
+    detail: { reason },
+  });
+  deps.logger?.(`[control] paused: ${reason}`);
+  return { paused: true };
+}
+
+export function resumeEngine(deps: ControlDeps, nowMs = Date.now()): { resumed: boolean; reason?: string } {
+  const health = ledger.getHealth(deps.db);
+  const killed = deps.db.get<{ v: number }>('SELECT COALESCE(MAX(global_killed),0) AS v FROM risk_daily_state');
+  if (Number(killed?.v ?? 0) === 1) {
+    return { resumed: false, reason: 'KILL_SWITCH_ACTIVE' };
+  }
+  if (health.reconcileStatus !== 'CLEAN') {
+    return { resumed: false, reason: 'RECONCILE_DIRTY' };
+  }
+  if (Number(health.manual_pause) === 1) {
+    ledger.updateHealth(
+      deps.db,
+      { manualPause: false, pauseReason: null, pausedAtMs: null, lastError: null },
+      nowMs,
+    );
+  }
+  deps.state.setPhase('IDLE');
+  insertEngineEvent(deps.db, {
+    atMs: nowMs,
+    traceId: systemTraceId('RESUMED', nowMs),
+    kind: 'RESUMED',
+  });
+  deps.logger?.('[control] resumed');
+  return { resumed: true };
+}
+
+export async function reconcileNow(deps: ControlDeps): Promise<{ clean: boolean; blocking: number }> {
+  return deps.lock.run(async () => {
+    deps.state.setPhase('RECONCILING');
+    insertEngineEvent(deps.db, {
+      atMs: Date.now(),
+      traceId: systemTraceId('RECONCILE_STARTED', Date.now()),
+      kind: 'RECONCILE_STARTED',
+      detail: { trigger: 'manual' },
+    });
+    try {
+      const report = await deps.reconciler.runCycle('periodic');
+      deps.state.recordReconcile(report, 'manual');
+      await deps.state.refreshExchange(deps.broker);
+      deps.logger?.(`[control] reconcile clean=${report.clean} blocking=${report.blocking}`);
+      insertEngineEvent(deps.db, {
+        atMs: Date.now(),
+        traceId: systemTraceId('RECONCILE_FINISHED', Date.now()),
+        kind: 'RECONCILE_FINISHED',
+        detail: { clean: report.clean, blocking: report.blocking, trigger: 'manual' },
+      });
+      return { clean: report.clean, blocking: report.blocking };
+    } finally {
+      deps.state.markIdle();
+    }
+  });
+}
+
+/** 启动时若已有 global_killed，保持 HALTED；resume 不应自动清掉它。 */
+export function applyKillFlags(deps: ControlDeps, reason: string, nowMs: number): void {
+  deps.state.setKillRequested(true);
+  deps.state.setPhase('HALTED');
+  deps.state.setError(`KILL_SWITCH: ${reason}`);
+  ledger.updateHealth(
+    deps.db,
+    {
+      manualPause: true,
+      pauseReason: reason,
+      pausedAtMs: nowMs,
+      lastError: `KILL_SWITCH: ${reason}`,
+    },
+    nowMs,
+  );
+  deps.riskLedger.killGlobal(reason, nowMs);
+  deps.riskLedger.tripDaily(reason, nowMs);
+}
+
+async function cancelOpenEntryOrders(deps: ControlDeps): Promise<{ cancelled: string[]; errors: string[] }> {
+  const cancelled: string[] = [];
+  const errors: string[] = [];
+  const intents = ledger.openIntents(deps.db);
+  for (const intent of intents) {
+    const orders = ledger.ordersForIntent(deps.db, intent.id);
+    for (const order of orders) {
+      if (order.role !== 'ENTRY') continue;
+      if (order.status !== 'NEW' && order.status !== 'PARTIALLY_FILLED') continue;
+      try {
+        await deps.broker.cancelOrder(intent.symbol, order.client_order_id);
+        ledger.updateBrokerOrderByClientId(deps.db, order.client_order_id, { status: 'CANCELED' }, Date.now());
+        cancelled.push(order.client_order_id);
+      } catch (error) {
+        errors.push(`${order.client_order_id}: ${(error as Error).message}`);
+      }
+    }
+  }
+  // 本地状态可能过期：再按交易所挂单扫一遍入场单，避免本地已标 CANCELED 但交易所仍挂着。
+  try {
+    const exchangeOrders = await deps.broker.getOpenOrders();
+    for (const order of exchangeOrders) {
+      if (!order.clientOrderId.startsWith('tw_')) continue;
+      if (/_(SL|T1|T2|EM)$/.test(order.clientOrderId)) continue;
+      if (cancelled.includes(order.clientOrderId)) continue;
+      try {
+        await deps.broker.cancelOrder(order.symbol, order.clientOrderId);
+        ledger.updateBrokerOrderByClientId(deps.db, order.clientOrderId, { status: 'CANCELED' }, Date.now());
+        cancelled.push(order.clientOrderId);
+      } catch (error) {
+        errors.push(`${order.clientOrderId}: ${(error as Error).message}`);
+      }
+    }
+  } catch (error) {
+    errors.push(`getOpenOrders: ${(error as Error).message}`);
+  }
+  return { cancelled, errors };
+}
+
+function matchIntent(intents: ledger.IntentRow[], position: PositionSnapshot): ledger.IntentRow | null {
+  const direction = position.positionAmt > 0 ? 'LONG' : 'SHORT';
+  return (
+    intents
+      .filter(
+        (intent) =>
+          intent.symbol === position.symbol && (intent.side === 'BUY' ? 'LONG' : 'SHORT') === direction,
+      )
+      .sort((a, b) => b.id - a.id)[0] ?? null
+  );
+}
+
+export async function killEngine(
+  deps: ControlDeps,
+  options: { flatten: boolean; reason: string; auditId: number },
+): Promise<KillResult> {
+  const nowMs = Date.now();
+  const result: KillResult = {
+    paused: true,
+    cancelledEntries: [],
+    flattenRequested: options.flatten,
+    flattened: [],
+    skippedUnmanaged: [],
+    reconcileClean: null,
+    errors: [],
+  };
+  applyKillFlags(deps, options.reason, nowMs);
+  insertEngineEvent(deps.db, {
+    atMs: nowMs,
+    traceId: `ctrl:kill:${options.auditId}`,
+    kind: 'KILLED',
+    detail: { flatten: options.flatten, reason: options.reason, auditId: options.auditId },
+  });
+
+  return deps.lock.run(async () => {
+    try {
+      const cancel = await cancelOpenEntryOrders(deps);
+      result.cancelledEntries = cancel.cancelled;
+      result.errors.push(...cancel.errors);
+
+      deps.state.setPhase('RECONCILING');
+      const report = await deps.reconciler.runCycle('periodic');
+      result.reconcileClean = report.clean;
+      deps.state.recordReconcile(report, 'kill');
+
+      await deps.state.refreshExchange(deps.broker);
+      const positions = (await deps.broker.getPositions()).filter(
+        (position) => Math.abs(position.positionAmt) > 0,
+      );
+      const intents = ledger.openIntents(deps.db);
+
+      for (const position of positions) {
+        const intent = matchIntent(intents, position);
+        if (!intent) {
+          result.skippedUnmanaged.push({
+            symbol: position.symbol,
+            direction: position.positionAmt > 0 ? 'LONG' : 'SHORT',
+            positionAmt: position.positionAmt,
+          });
+          continue;
+        }
+        if (!options.flatten) continue;
+        const ok = await deps.engine.flattenPosition({
+          intentId: intent.id,
+          symbol: position.symbol,
+          direction: position.positionAmt > 0 ? 'LONG' : 'SHORT',
+          qty: Math.abs(position.positionAmt),
+          reason: 'MANUAL',
+          nowMs: Date.now(),
+        });
+        result.flattened.push({
+          symbol: position.symbol,
+          intentId: intent.id,
+          qty: Math.abs(position.positionAmt),
+          ok,
+        });
+        if (!ok) result.errors.push(`FLATTEN_FAILED ${position.symbol} intent=${intent.id}`);
+      }
+
+      await deps.state.refreshExchange(deps.broker);
+      deps.logger?.(
+        `[control] kill flatten=${options.flatten} cancelled=${result.cancelledEntries.length} ` +
+          `flattened=${result.flattened.length} unmanaged=${result.skippedUnmanaged.length}`,
+      );
+      return result;
+    } catch (error) {
+      result.errors.push((error as Error).message);
+      deps.logger?.(`[control] kill 异常: ${(error as Error).message}`);
+      return result;
+    } finally {
+      deps.state.setKillRequested(false);
+      deps.state.markIdle();
+    }
+  });
+}

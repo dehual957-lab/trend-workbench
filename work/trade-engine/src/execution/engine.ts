@@ -52,6 +52,8 @@ export interface EngineDeps {
   workingType?: 'MARK_PRICE' | 'CONTRACT_PRICE';
   nakedPositionMaxMs?: number;
   onClosed?: (event: ClosedEvent) => void | Promise<void>;
+  /** 提交入场单前的最后一道闸门（人工暂停 / Kill 请求）。 */
+  guardBeforeSubmit?: () => { ok: boolean; reason?: string };
 }
 
 export interface ClosedEvent {
@@ -100,6 +102,7 @@ export type ExecuteStatus =
   | 'DUPLICATE_SUPPRESSED'
   | 'ENTRY_NOT_FILLED'
   | 'EMERGENCY_CLOSED'
+  | 'PAUSED_BEFORE_SUBMIT'
   | 'FAILED';
 
 export interface ExecuteOutcome {
@@ -170,6 +173,7 @@ export class ExecutionEngine {
   private readonly workingType: 'MARK_PRICE' | 'CONTRACT_PRICE';
   private readonly nakedPositionMaxMs: number;
   private readonly onClosed?: (event: ClosedEvent) => void | Promise<void>;
+  private readonly guardBeforeSubmit?: () => { ok: boolean; reason?: string };
 
   constructor(deps: EngineDeps) {
     this.db = deps.db;
@@ -184,6 +188,7 @@ export class ExecutionEngine {
     this.workingType = deps.workingType ?? 'MARK_PRICE';
     this.nakedPositionMaxMs = deps.nakedPositionMaxMs ?? 5000;
     this.onClosed = deps.onClosed;
+    this.guardBeforeSubmit = deps.guardBeforeSubmit;
   }
 
   // ── 入口 ─────────────────────────────────────────────────────────────
@@ -205,6 +210,22 @@ export class ExecutionEngine {
         nakedMs: 0,
         errors,
         detail: `clientOrderId ${cid} 已存在（state=${existing.state}）`,
+      };
+    }
+
+    const gate = this.guardBeforeSubmit?.();
+    if (gate && !gate.ok) {
+      return {
+        status: 'PAUSED_BEFORE_SUBMIT',
+        intentId: null,
+        clientOrderId: cid,
+        filledQty: 0,
+        avgEntryPrice: null,
+        stopLossOrderId: null,
+        tpOrders: [],
+        nakedMs: 0,
+        errors,
+        detail: `提交前闸门拦截：${gate.reason ?? 'manual pause / kill requested'}`,
       };
     }
 

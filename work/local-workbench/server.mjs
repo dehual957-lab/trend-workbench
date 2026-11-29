@@ -6,6 +6,7 @@ import { MarketError, getCandles, getOlderHistory, getWorkbenchLiveQuote, getJou
 import { createNetworkRouteMonitor } from './network-bootstrap.mjs';
 import { createHistoryCache } from './history-cache.mjs';
 import { readEngineStatus } from './engine-status.mjs';
+import { createEngineProxy } from './engine-proxy.mjs';
 
 // Market adapters perform no requests at module load. Configure the existing
 // user network route before starting the listener or making any market request.
@@ -35,6 +36,12 @@ const keepAlive=process.argv.includes('--keep-alive');
 // 只读引擎库路径；不传则不暴露引擎状态（桌面版默认如此）。
 const engineDbIndex=process.argv.indexOf('--engine-db');
 const engineDbPath=engineDbIndex<0?null:process.argv[engineDbIndex+1];
+const engineProxy=createEngineProxy({
+  repoRoot:resolve(appRoot,'..','..'),
+  env:engineDbPath
+    ?{...process.env,TRADE_ENGINE_DB_PATH:engineDbPath,TRADE_ENGINE_TOKEN_FILE:resolve(dirname(engineDbPath),'api-token')}
+    :process.env,
+});
 let port,origin;
 const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.ico':'image/x-icon','.png':'image/png','.json':'application/json; charset=utf-8','.wav':'audio/wav','.txt':'text/plain; charset=utf-8'};
 const json=(res,status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(value));};
@@ -58,9 +65,15 @@ const server=http.createServer(async(req,res)=>{
   // using the desktop service and its locally configured data feeds.
   if(![`127.0.0.1:${port}`,`localhost:${port}`].includes(req.headers.host||''))return json(res,403,{error:'Local host only'});
   if(req.headers.origin&&![origin,`http://localhost:${port}`].includes(req.headers.origin))return json(res,403,{error:'Local origin only'});
-  if(req.method!=='GET'&&req.method!=='HEAD')return json(res,405,{error:'Read-only endpoint'});
   try{
     const url=new URL(req.url||'/',origin);
+    if(url.pathname==='/api/engine/status'){
+      if(req.method!=='GET')return json(res,405,{error:'GET required'});
+      if(!engineDbPath)return json(res,200,{available:false,reason:'ENGINE_DB_NOT_CONFIGURED'});
+      return json(res,200,await readEngineStatus(engineDbPath));
+    }
+    if(await engineProxy.handle(req,res,url))return;
+    if(req.method!=='GET'&&req.method!=='HEAD')return json(res,405,{error:'Read-only endpoint'});
     if(url.pathname==='/health')return json(res,200,{app:'trend-workbench',version:'VERSION_FROM_PACKAGE',buildId,pid:process.pid,activeWindows:windows.size,autoExit:!keepAlive,engineStatus:Boolean(engineDbPath)});
     if(url.pathname==='/session'){
       if(req.method!=='GET')return json(res,405,{error:'GET required'});
@@ -107,10 +120,6 @@ const server=http.createServer(async(req,res)=>{
         if(error instanceof RangeError)throw new MarketError(error.message,400);
         throw error;
       }
-    }
-    if(url.pathname==='/api/engine/status'){
-      if(!engineDbPath)return json(res,200,{available:false,reason:'ENGINE_DB_NOT_CONFIGURED'});
-      return json(res,200,await readEngineStatus(engineDbPath));
     }
     if(url.pathname.startsWith('/api/'))return json(res,404,{error:'Unknown endpoint'});
     let decoded;

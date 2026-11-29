@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import { DatabaseSync } from 'node:sqlite';
+
+import { createEngineProxy, readOfflineSnapshot } from './engine-proxy.mjs';
+
+function startServer(handler) {
+  return new Promise((resolve) => {
+    const server = http.createServer(handler);
+    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
+  });
+}
+
+function close(server) {
+  server.closeAllConnections?.();
+  return new Promise((resolve) => server.close(() => resolve()));
+}
+
+async function readJson(response) {
+  const text = await response.text();
+  return text ? JSON.parse(text) : null;
+}
+
+test('engine proxy: forwards reads, enforces NONCE/JSON/idempotency, and degrades offline', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-proxy-'));
+  const seen = [];
+  const engine = await startServer((req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      seen.push({ url: req.url, method: req.method, auth: req.headers.authorization, body: Buffer.concat(chunks).toString('utf8') });
+      res.setHeader('content-type', 'application/json');
+      if (req.url === '/api/v1/snapshot') return res.end(JSON.stringify({ source: 'live', stale: false, positions: [] }));
+      if (req.url === '/api/v1/control/pause') return res.end(JSON.stringify({ controlAuditId: 7, status: 'SUCCEEDED' }));
+      res.statusCode = 404;
+      res.end('{}');
+    });
+  });
+
+  const proxy = createEngineProxy({
+    env: {
+      TRADE_ENGINE_API_URL: `http://127.0.0.1:${engine.port}`,
+      TRADE_ENGINE_API_TOKEN: 'test-token',
+      TRADE_ENGINE_DB_PATH: path.join(tmp, 'missing.sqlite'),
+      TRADE_ENGINE_CONFIG: path.join(tmp, 'missing.json'),
+    },
+    repoRoot: tmp,
+  });
+  let origin = '';
+  const bff = await startServer(async (req, res) => {
+    const url = new URL(req.url, origin);
+    if (await proxy.handle(req, res, url)) return;
+    res.statusCode = 404;
+    res.end('{}');
+  });
+  origin = `http://127.0.0.1:${bff.port}`;
+
+  try {
+    const snapshot = await fetch(`${origin}/api/engine/snapshot`);
+    assert.equal(snapshot.status, 200);
+    assert.equal((await readJson(snapshot)).source, 'live');
+    assert.equal(seen.at(-1).auth, 'Bearer test-token');
+
+    const nonceResponse = await fetch(`${origin}/api/engine/control-nonce`);
+    assert.equal(nonceResponse.status, 200);
+    assert.equal(nonceResponse.headers.get('cache-control'), 'no-store');
+    assert.equal(nonceResponse.headers.get('access-control-allow-origin'), null);
+    const { nonce } = await readJson(nonceResponse);
+    assert.ok(nonce.length >= 16);
+
+    const crossSite = await fetch(`${origin}/api/engine/control-nonce`, { headers: { 'Sec-Fetch-Site': 'cross-site' } });
+    assert.equal(crossSite.status, 403);
+
+    const missingToken = await fetch(`${origin}/api/engine/control/pause`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Idempotency-Key': 'pause-key-1' },
+      body: '{}',
+    });
+    assert.equal(missingToken.status, 403);
+
+    const accepted = await fetch(`${origin}/api/engine/control/pause`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Control-Token': nonce,
+        'X-Idempotency-Key': 'pause-key-2',
+      },
+      body: JSON.stringify({ reason: 'TEST' }),
+    });
+    assert.equal(accepted.status, 200);
+    assert.equal((await readJson(accepted)).controlAuditId, 7);
+    assert.equal(seen.at(-1).url, '/api/v1/control/pause');
+
+    await close(engine.server);
+    const offline = await fetch(`${origin}/api/engine/snapshot`);
+    assert.equal(offline.status, 503);
+    const body = await readJson(offline);
+    assert.ok(['ENGINE_UNREACHABLE', 'ENGINE_NO_RESPONSE'].includes(body.error.code));
+  } finally {
+    await close(bff.server).catch(() => {});
+    await close(engine.server).catch(() => {});
+  }
+});
+
+test('offline snapshot: read-only SQLite fallback marks source/stale and keeps orphan positions', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-offline-'));
+  const dbPath = path.join(tmp, 'ledger.sqlite');
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE runtime_status (id INTEGER PRIMARY KEY, mode TEXT, base_url TEXT, phase TEXT,
+        last_event_loop_tick_at_ms INTEGER, last_loop_tick_at_ms INTEGER, last_market_data_at_ms INTEGER,
+        last_scan_started_ms INTEGER, last_scan_finished_ms INTEGER, last_scan_outcome TEXT, last_error TEXT);
+      CREATE TABLE engine_health (id INTEGER PRIMARY KEY, feed_status TEXT, reconcile_status TEXT, last_scan_ms INTEGER,
+        last_reconcile_ms INTEGER, last_error TEXT, manual_pause INTEGER, pause_reason TEXT);
+      CREATE TABLE risk_daily_state (trade_date_utc TEXT PRIMARY KEY, start_equity_usd REAL, realized_pnl_usd REAL,
+        consecutive_losses INTEGER, cooldown_until_ms INTEGER, daily_tripped INTEGER, global_killed INTEGER,
+        trip_reason TEXT, updated_at_ms INTEGER);
+      CREATE TABLE last_exchange_snapshot (id INTEGER PRIMARY KEY, snapshot_json TEXT, captured_at_ms INTEGER);
+      CREATE TABLE trade_intents (id INTEGER PRIMARY KEY, decision_id INTEGER, symbol TEXT, side TEXT, state TEXT);
+      CREATE TABLE broker_orders (id INTEGER PRIMARY KEY, intent_id INTEGER);
+      CREATE TABLE reconcile_reports (id INTEGER PRIMARY KEY, trigger TEXT, started_at_ms INTEGER, finished_at_ms INTEGER,
+        clean INTEGER, blocking INTEGER, issues_json TEXT, summary_json TEXT, created_at_ms INTEGER);
+      CREATE TABLE ai_decisions (id INTEGER PRIMARY KEY, trace_id TEXT, symbol TEXT, timeframe TEXT,
+        closed_bar_time_ms INTEGER, model_id TEXT, prompt_version TEXT, latency_ms INTEGER, prompt_tokens INTEGER,
+        completion_tokens INTEGER, plan_direction TEXT, plan_entry_mid REAL, plan_stop_loss REAL, plan_tp1 REAL,
+        plan_tp2 REAL, ai_action TEXT, ai_confidence REAL, ai_size_multiplier REAL, ai_tp_mode TEXT,
+        ai_risk_flags_json TEXT, ai_reasoning TEXT, final_gate_status TEXT, reject_reason TEXT, label_source TEXT,
+        net_pnl_bps REAL, max_favorable_excursion_bps REAL, max_adverse_excursion_bps REAL, settled_at_ms INTEGER,
+        created_at_ms INTEGER);
+      INSERT INTO runtime_status VALUES (1, 'PAPER', 'https://testnet.binancefuture.com', 'IDLE', 1, 1, 1, NULL, NULL, NULL, NULL);
+      INSERT INTO engine_health VALUES (1, 'HEALTHY', 'CLEAN', 1, 1, NULL, 0, NULL);
+      INSERT INTO risk_daily_state VALUES ('2026-11-30', 200, 0, 0, 0, 0, 0, NULL, 1);
+      INSERT INTO ai_decisions VALUES (1, 'trace-1', 'ETHUSDT', '1h', 1, 'model', 'p', 10, 1, 1, 'LONG', 3000, 2900, 3100, NULL, 'LONG', 0.8, 1, 'TP1_FULL', '[]', 'reason', 'EXECUTED', NULL, NULL, NULL, NULL, NULL, NULL, 1);
+    `);
+    db.prepare('INSERT INTO last_exchange_snapshot VALUES (1, ?, 1)').run(JSON.stringify({
+      account: { totalEquityUsd: 200, availableUsd: 180, unrealizedPnlUsd: 0 },
+      positions: [{ symbol: 'ETHUSDT', positionAmt: 0.5, entryPrice: 3000, markPrice: 3010, unrealizedPnl: 5, leverage: 1, marginType: 'isolated', positionSide: 'BOTH', updateTimeMs: 1 }],
+      orders: [],
+    }));
+  } finally {
+    db.close();
+  }
+  const snapshot = readOfflineSnapshot(dbPath, {
+    maxDailyLossPct: 0.05,
+    maxTotalDrawdownPct: 0.2,
+    maxConcurrentPositions: 1,
+    riskPerTradePct: 0.015,
+    maxNotionalPct: 0.85,
+  });
+  assert.equal(snapshot.source, 'db-snapshot');
+  assert.equal(snapshot.stale, true);
+  assert.equal(snapshot.positions.length, 1);
+  assert.equal(snapshot.positions[0].managed, false);
+  assert.equal(snapshot.orphanCount, 1);
+  assert.equal(snapshot.engine.feedStatus, 'HEALTHY');
+});

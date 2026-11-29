@@ -17,12 +17,18 @@ import { analyze } from '@/lib/chan';
 import { translateAnalysis } from '@/lib/analysis-i18n';
 import type {CenterLayerMode} from './center-layer-selector';
 
-export interface Layers { strokes: boolean; segments: boolean; centers: boolean; signals: boolean; scenarios: boolean; fractals: boolean; setups: boolean; anchoredVwap?:boolean }
+export interface Layers { strokes: boolean; segments: boolean; centers: boolean; signals: boolean; scenarios: boolean; fractals: boolean; setups: boolean; anchoredVwap?:boolean; live?:boolean }
 export interface ChartHistoryPaging {
   status:'ready'|'loading'|'end'|'unsupported'|'error';
   onLoad:()=>void;
 }
-interface Props { candles: Candle[]; liveBar?:Candle; snapshotCandles?:Candle[]; analysis: Analysis | null; layers: Layers; symbol: string; interval: Interval; market?:Market; source?:string; loading?: boolean; forecast?:MarketForecast; dataFresh?:boolean; strokeCenters?:StrokeCenter[]; centerLayer?:CenterLayerMode; historyPaging?:ChartHistoryPaging; analysisStart?:number; penMode?:'new'|'old' }
+export interface LiveChartMarker {
+  timeSec:number;
+  action:string;
+  status:string;
+  decisionId:number;
+}
+interface Props { candles: Candle[]; liveBar?:Candle; snapshotCandles?:Candle[]; analysis: Analysis | null; layers: Layers; symbol: string; interval: Interval; market?:Market; source?:string; loading?: boolean; forecast?:MarketForecast; dataFresh?:boolean; strokeCenters?:StrokeCenter[]; centerLayer?:CenterLayerMode; historyPaging?:ChartHistoryPaging; analysisStart?:number; penMode?:'new'|'old'; liveMarkers?:LiveChartMarker[]; onLiveDecision?:(id:number)=>void }
 export function priceText(n: number) { const decimals=n===0?2:Math.min(12,Math.max(2,4-Math.floor(Math.log10(Math.abs(n)))));return Number.isFinite(n) ? n.toLocaleString('en-US', {minimumFractionDigits: Math.min(decimals,n<1?4:2),maximumFractionDigits:decimals}) : '—'; }
 function priceTicks(low:number,high:number,height:number) {
   const rough=(high-low)/Math.max(3,Math.round(height/58));
@@ -61,7 +67,7 @@ function useBreakoutVwap(enabled:boolean,candles:Candle[],end:number,market:Mark
   return completed&&completed.request===request?completed.result:null;
 }
 
-export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=loaded, analysis:currentAnalysis, layers, symbol, interval, market='crypto',source='',loading,forecast,dataFresh=true,strokeCenters:currentCenters=[],centerLayer='all',analysisStart=0,historyPaging,penMode='new'}: Props) {
+export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=loaded, analysis:currentAnalysis, layers, symbol, interval, market='crypto',source='',loading,forecast,dataFresh=true,strokeCenters:currentCenters=[],centerLayer='all',analysisStart=0,historyPaging,penMode='new',liveMarkers=[],onLiveDecision}: Props) {
   const {t,locale,language}=useLanguage();
   const centerClipId=useId(),priceClipId=useId();
   const [planSelection,setPlanSelection]=useState<{context:string;side:'long'|'short'}|null>(null);
@@ -350,6 +356,25 @@ export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=
       </g>}
       {layers.fractals&&analysis?.fractals.filter(f=>f.index>=start&&f.index<end).map((f,i)=><circle key={i} cx={x(f.index)} cy={y(f.price)} r="2.4" fill={f.type==='bottom'?'var(--chart-long)':'var(--chart-short)'}/>)}
       {layers.signals&&analysis?.signals.filter(s=>s.index>=start&&s.index<end).map((s,i)=>{const yy=y(s.price)+(s.side==='long'?22:-22), labelWidth=Math.max(52,s.label.length*(locale==='zh-CN'?12:6.7)+12);return <g key={i}><line x1={x(s.index)} x2={x(s.index)} y1={y(s.price)} y2={yy} stroke={colors[s.side]} strokeWidth=".7"/><rect x={x(s.index)-labelWidth/2} y={yy-10} width={labelWidth} height="22" rx="3" fill={s.side==='long'?'var(--chart-up-tint)':'var(--chart-down-tint)'} stroke={colors[s.side]} strokeWidth=".5"/><text x={x(s.index)} y={yy+5} textAnchor="middle" fill={colors[s.side]} fontSize="12">{s.label}</text></g>;})}
+      {layers.live!==false&&liveMarkers.map(marker=>{
+        const index=candleIndices.get(marker.timeSec);
+        if(index===undefined||index<start||index>=end)return null;
+        const candle=candles[index];
+        if(!candle)return null;
+        const long=marker.action==='LONG',short=marker.action==='SHORT',hold=marker.action==='HOLD';
+        const rejected=marker.status==='REJECTED_BY_RISK';
+        const color=rejected?'var(--chart-target)':long?'var(--chart-long)':short?'var(--chart-short)':'var(--chart-muted)';
+        const yy=short?y(candle.low)+18:y(candle.high)-18;
+        const label=`${marker.action} · ${marker.status} · #${marker.decisionId}`;
+        const activate=()=>onLiveDecision?.(marker.decisionId);
+        return <g key={`${marker.decisionId}-${marker.timeSec}`} className="live-decision-marker" role="button" tabIndex={0} aria-label={label} onClick={activate} onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();activate();}}}>
+          <title>{label}</title>
+          {hold
+            ? <circle cx={x(index)} cy={yy} r={4} fill="var(--chart-paper)" stroke={color} strokeWidth={1.5}/>
+            : <path d={`M ${x(index)} ${yy-5} l 5 6 h -10 z`} fill={color} transform={short?`rotate(180 ${x(index)} ${yy})`:undefined}/>}
+          {rejected&&<text x={x(index)+7} y={yy+4} fill={color} fontSize="11" fontWeight="700">!</text>}
+        </g>;
+      })}
       {showScenarios&&conditionIndex>=0&&analysis?.scenarios.map((s,i)=><polyline key={i} points={s.points.map(p=>`${x(conditionIndex+p.offset)},${y(p.price)}`).join(' ')} fill="none" stroke={colors[s.side]} strokeWidth="1.5" strokeDasharray="5 5" opacity=".78"/>)}
       {last&&back===0&&<line x1={LEFT} x2={W-RIGHT} y1={y(last.close)} y2={y(last.close)} stroke={last.close>=last.open?'var(--chart-long)':'var(--chart-short)'} strokeDasharray="2 5" opacity=".5"/>}
       </g>

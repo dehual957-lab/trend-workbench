@@ -12,7 +12,7 @@
  */
 import type { Db } from './client.ts';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const CORE_TABLES = [
   'ai_decisions',
@@ -22,7 +22,18 @@ export const CORE_TABLES = [
   'engine_health',
 ] as const;
 
+export const AUDIT_TABLES = [
+  'runtime_status',
+  'engine_events',
+  'decision_audit',
+  'reconcile_reports',
+  'control_audit',
+  'last_exchange_snapshot',
+  'preflight_reports',
+] as const;
+
 export type CoreTable = (typeof CORE_TABLES)[number];
+export type AuditTable = (typeof AUDIT_TABLES)[number];
 
 export const SCHEMA_SQL = `
 -- 1. AI 决策与反事实训练样本表（核心资产：无论下单还是 HOLD 均全量留痕）
@@ -146,6 +157,110 @@ CREATE INDEX IF NOT EXISTS idx_broker_orders_intent
   ON broker_orders (intent_id, role);
 `;
 
+/**
+ * v2 只追加审计/运行态表，不改核心 5 表的列定义；
+ * 需要新增的列走 addColumnIfMissing()，因为 SQLite 不支持 ADD COLUMN IF NOT EXISTS。
+ */
+export const SCHEMA_V2_SQL = `
+CREATE TABLE IF NOT EXISTS runtime_status (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  pid INTEGER NOT NULL,
+  mode TEXT NOT NULL,
+  base_url TEXT NOT NULL,
+  started_at_ms INTEGER NOT NULL,
+  last_persisted_at_ms INTEGER NOT NULL,
+  last_event_loop_tick_at_ms INTEGER,
+  last_loop_tick_at_ms INTEGER,
+  last_market_data_at_ms INTEGER,
+  phase TEXT NOT NULL,
+  phase_since_ms INTEGER NOT NULL,
+  current_symbol TEXT,
+  last_scan_started_ms INTEGER,
+  last_scan_finished_ms INTEGER,
+  last_scan_outcome TEXT,
+  last_error TEXT,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS engine_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at_ms INTEGER NOT NULL,
+  trace_id TEXT,
+  kind TEXT NOT NULL,
+  symbol TEXT,
+  decision_id INTEGER,
+  intent_id INTEGER,
+  detail_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_engine_events_trace ON engine_events (trace_id, at_ms);
+CREATE INDEX IF NOT EXISTS idx_engine_events_kind ON engine_events (kind, at_ms);
+
+CREATE TABLE IF NOT EXISTS decision_audit (
+  decision_id INTEGER PRIMARY KEY REFERENCES ai_decisions(id),
+  trace_id TEXT NOT NULL,
+  sizing_json TEXT,
+  gate_json TEXT,
+  execution_json TEXT,
+  ai_failure_code TEXT,
+  counterfactual_outcome TEXT,
+  updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_decision_audit_trace ON decision_audit (trace_id);
+
+CREATE TABLE IF NOT EXISTS reconcile_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  trigger TEXT NOT NULL,
+  started_at_ms INTEGER NOT NULL,
+  finished_at_ms INTEGER NOT NULL,
+  clean INTEGER NOT NULL,
+  blocking INTEGER NOT NULL,
+  issues_json TEXT NOT NULL,
+  summary_json TEXT,
+  created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS control_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  action TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('IN_PROGRESS','SUCCEEDED','FAILED')),
+  payload_json TEXT,
+  result_json TEXT,
+  ok INTEGER,
+  requested_at_ms INTEGER NOT NULL,
+  started_at_ms INTEGER,
+  completed_at_ms INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS last_exchange_snapshot (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  snapshot_json TEXT NOT NULL,
+  captured_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS preflight_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  mode TEXT NOT NULL,
+  pass_count INTEGER NOT NULL,
+  warn_count INTEGER NOT NULL,
+  fail_count INTEGER NOT NULL,
+  results_json TEXT NOT NULL,
+  source TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_preflight_created ON preflight_reports (created_at_ms);
+`;
+
+function hasColumn(db: Db, table: string, column: string): boolean {
+  return db.all<{ name: string }>(`PRAGMA table_info(${table})`).some((row) => row.name === column);
+}
+
+function addColumnIfMissing(db: Db, table: string, column: string, definition: string): void {
+  if (!hasColumn(db, table, column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${definition};`);
+  }
+}
+
 export interface MigrationReport {
   version: number;
   applied: boolean;
@@ -156,10 +271,17 @@ export interface MigrationReport {
 export function migrate(db: Db, options: { nowMs?: number } = {}): MigrationReport {
   const nowMs = options.nowMs ?? Date.now();
   const before = currentVersion(db);
-  if (before < SCHEMA_VERSION) {
+  if (before < 1) {
     db.exec(SCHEMA_SQL);
-    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+    db.exec('PRAGMA user_version = 1;');
   }
+  // v2 全部对象都是 IF NOT EXISTS / 列检查，重复执行安全；这样也能修复半截迁移。
+  db.exec(SCHEMA_V2_SQL);
+  addColumnIfMissing(db, 'ai_decisions', 'trace_id', 'trace_id TEXT');
+  addColumnIfMissing(db, 'engine_health', 'manual_pause', 'manual_pause INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'engine_health', 'pause_reason', 'pause_reason TEXT');
+  addColumnIfMissing(db, 'engine_health', 'paused_at_ms', 'paused_at_ms INTEGER');
+  if (before < SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
 
   // 心跳单行必须存在，否则任何地方读 engine_health 都要处理 undefined。
   const seeded = db.get<{ id: number }>('SELECT id FROM engine_health WHERE id = 1');

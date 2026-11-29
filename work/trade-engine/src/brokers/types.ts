@@ -72,6 +72,8 @@ export interface PositionSnapshot {
   entryPrice: number;
   markPrice: number;
   unrealizedPnl: number;
+  /** 强平价；部分仿真环境不返回，保持 null 而不是 0。 */
+  liquidationPrice?: number | null;
   leverage: number;
   marginType: string | null;
   positionSide: string;

@@ -1,0 +1,303 @@
+/** 控制面 DTO 的前端强类型镜像；字段与 trade-engine/src/api/types.ts 保持一致。 */
+
+export type EngineMode = 'PAPER' | 'LIVE';
+export type FeedStatus = 'HEALTHY' | 'HALT_NEW_ENTRIES';
+export type ReconcileStatus = 'CLEAN' | 'DIRTY';
+export type StaleReason = 'BLOCKED_EVENT_LOOP' | 'STALE_TRADING_LOOP' | 'STALE_MARKET' | null;
+export type SnapshotSource = 'live' | 'db-snapshot' | 'last-known';
+
+export interface ProtectionOrderView {
+  role: 'STOP_LOSS' | 'TP1' | 'TP2';
+  orderId: string | null;
+  clientOrderId: string;
+  status: string;
+  qty: number;
+  stopPrice: number;
+  workingType: string | null;
+}
+
+export interface ProtectionView {
+  complete: boolean;
+  stopLoss: ProtectionOrderView | null;
+  takeProfits: ProtectionOrderView[];
+  nakedSinceMs: number | null;
+  positionQty: number;
+  qtyMismatch: boolean;
+  protectionStale: boolean;
+  exchangeConfirmed: boolean;
+}
+
+export interface PositionView {
+  symbol: string;
+  direction: 'LONG' | 'SHORT';
+  positionAmt: number;
+  entryPrice: number;
+  markPrice: number;
+  liquidationPrice: number | null;
+  unrealizedPnl: number;
+  leverage: number;
+  marginType: string | null;
+  managed: boolean;
+  intentId: number | null;
+  decisionId: number | null;
+  traceId: string | null;
+  protection: ProtectionView | null;
+  qtyMismatch: boolean;
+}
+
+export interface RiskView {
+  tradeDateUtc: string;
+  equityUsd: number;
+  realizedPnlUsd: number;
+  unrealizedPnlUsd: number;
+  dayLossUsd: number;
+  dailyLimitUsd: number;
+  drawdownUsd: number;
+  drawdownLimitUsd: number;
+  consecutiveLosses: number;
+  cooldownUntilMs: number;
+  dailyTripped: boolean;
+  globalKilled: boolean;
+  openPositions: number;
+  maxConcurrentPositions: number;
+  riskPerTradePct: number;
+  maxNotionalPct: number;
+}
+
+export interface EngineHealthView {
+  mode: EngineMode;
+  baseUrlHost: string;
+  phase: string;
+  lastEventLoopTickAt: number | null;
+  lastLoopTickAt: number | null;
+  lastMarketDataAt: number | null;
+  ages: { eventLoopMs: number | null; tradingLoopMs: number | null; marketDataMs: number | null };
+  feedStatus: FeedStatus;
+  reconcileStatus: ReconcileStatus;
+  manualPaused: boolean;
+  pauseReason: string | null;
+  globalKilled: boolean;
+  killReason: string | null;
+  killedAtMs: number | null;
+  lastScanAt: number | null;
+  lastReconcileAt: number | null;
+  lastError: string | null;
+}
+
+export interface DecisionSummary {
+  id: number;
+  traceId: string | null;
+  symbol: string;
+  timeframe: string;
+  closedBarTimeMs: number;
+  modelId: string;
+  promptVersion: string;
+  latencyMs: number;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  planDirection: string;
+  planEntryMid: number;
+  planStopLoss: number;
+  planTp1: number;
+  planTp2: number | null;
+  aiAction: string;
+  aiConfidence: number | null;
+  aiSizeMultiplier: number | null;
+  aiTpMode: string | null;
+  aiRiskFlags: string[];
+  aiReasoning: string | null;
+  finalGateStatus: string;
+  rejectReason: string | null;
+  labelSource: string | null;
+  netPnlBps: number | null;
+  mfeBps: number | null;
+  maeBps: number | null;
+  settledAtMs: number | null;
+  createdAtMs: number;
+}
+
+export interface DecisionAuditView {
+  traceId: string;
+  sizing: unknown;
+  gate: unknown;
+  execution: unknown;
+  aiFailureCode: string | null;
+  counterfactualOutcome: string | null;
+  updatedAtMs: number;
+}
+
+export interface IntentView {
+  id: number;
+  decisionId: number;
+  mode: string;
+  clientOrderId: string;
+  symbol: string;
+  side: string;
+  plannedEntry: number;
+  plannedQty: number;
+  netFilledQty: number;
+  avgEntryPrice: number | null;
+  plannedStop: number;
+  plannedTp1: number;
+  plannedTp2: number | null;
+  riskUsd: number;
+  state: string;
+  realizedPnlUsd: number | null;
+  realizedFeeUsd: number | null;
+  realizedFundingUsd: number | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface OrderView {
+  id: number;
+  intentId: number;
+  role: string;
+  clientOrderId: string;
+  exchangeOrderId: string | null;
+  orderType: string;
+  side: string;
+  reduceOnly: boolean;
+  workingType: string | null;
+  price: number;
+  stopPrice: number;
+  qty: number;
+  filledQty: number;
+  avgFillPrice: number | null;
+  feeUsd: number;
+  status: string;
+  updatedAtMs: number;
+}
+
+export interface EngineEventView {
+  id: number;
+  atMs: number;
+  traceId: string | null;
+  kind: string;
+  symbol: string | null;
+  decisionId: number | null;
+  intentId: number | null;
+  detail: unknown;
+}
+
+export interface DecisionDetail extends DecisionSummary {
+  inputSnapshot: unknown;
+  rawResponseText: string | null;
+  audit: DecisionAuditView | null;
+  intents: Array<IntentView & { orders: OrderView[] }>;
+  events: EngineEventView[];
+}
+
+export interface ReconcileIssueView {
+  kind: string;
+  symbol: string;
+  intentId: number | null;
+  detail: string;
+  resolution: string;
+  blocking: boolean;
+}
+
+export interface ReconcileReportView {
+  id: number;
+  trigger: string;
+  startedAtMs: number;
+  finishedAtMs: number;
+  durationMs: number;
+  clean: boolean;
+  blocking: number;
+  issues: ReconcileIssueView[];
+  summary: Record<string, unknown>;
+  createdAtMs: number;
+}
+
+export interface EngineSnapshot {
+  source: SnapshotSource;
+  stale: boolean;
+  staleReason: StaleReason;
+  generatedAt: number;
+  engine: EngineHealthView;
+  account: {
+    equityUsd: number;
+    availableUsd: number;
+    unrealizedPnlUsd: number;
+    realizedPnlTodayUsd: number;
+  } | null;
+  positions: PositionView[];
+  orphanCount: number;
+  risk: RiskView | null;
+  lastReconcile: ReconcileReportView | null;
+  recentDecisions: DecisionSummary[];
+  capturedAt: number | null;
+}
+
+export interface LedgerPoint {
+  atMs: number;
+  netUsd: number;
+  cumulativeUsd: number;
+}
+
+export interface LedgerSummary {
+  fromMs: number | null;
+  toMs: number | null;
+  closedTrades: number;
+  wins: number;
+  losses: number;
+  winRate: number | null;
+  netPnlUsd: number;
+  grossPnlUsd: number;
+  feesUsd: number;
+  fundingUsd: number;
+  profitFactor: number | null;
+  averageNetBps: number | null;
+  equityCurve: LedgerPoint[];
+  decisionsByStatus: Array<{ status: string; count: number }>;
+  counterfactual: Array<{
+    status: string;
+    outcome: string | null;
+    count: number;
+    averageNetBps: number | null;
+    averageMfeBps: number | null;
+    averageMaeBps: number | null;
+  }>;
+}
+
+export interface ControlAuditView {
+  id: number;
+  action: string;
+  status: 'IN_PROGRESS' | 'SUCCEEDED' | 'FAILED';
+  ok: boolean | null;
+  result: unknown;
+  requestedAtMs: number;
+  startedAtMs: number | null;
+  completedAtMs: number | null;
+}
+
+export interface PreflightReportView {
+  id: number;
+  mode: string;
+  passCount: number;
+  warnCount: number;
+  failCount: number;
+  results: unknown;
+  source: string;
+  createdAtMs: number;
+}
+
+export interface RuntimeConfigView {
+  mode: EngineMode;
+  baseUrlHost: string;
+  configPath: string;
+  live: unknown;
+  ai: {
+    model: string;
+    baseUrlHost: string;
+    promptVersion: string;
+    schemaVersion: string;
+    temperature: number;
+    maxTokens: number;
+    timeoutMs: number;
+  };
+  symbols: Array<{ symbol: string; enabled: boolean; timeframe: string; higherTimeframe: string }>;
+}
+
+export type LiveConnectionState = 'connecting' | 'online' | 'offline' | 'stale';

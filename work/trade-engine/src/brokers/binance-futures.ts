@@ -85,6 +85,11 @@ function num(value: unknown, fallback = 0): number {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+function finiteOrNull(value: unknown): number | null {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
 export function normalizeOrder(raw: Record<string, unknown>): OrderSnapshot {
   return {
     symbol: String(raw.symbol ?? ''),
@@ -351,6 +356,7 @@ export class BinanceFuturesBroker implements BrokerAdapter {
       entryPrice: num(row.entryPrice),
       markPrice: num(row.markPrice),
       unrealizedPnl: num(row.unRealizedProfit ?? row.unrealizedProfit),
+      liquidationPrice: finiteOrNull(row.liquidationPrice),
       leverage: num(row.leverage, 0),
       marginType: row.marginType === undefined ? null : String(row.marginType),
       positionSide: String(row.positionSide ?? 'BOTH'),

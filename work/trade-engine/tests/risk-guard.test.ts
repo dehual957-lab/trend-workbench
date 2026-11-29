@@ -133,6 +133,19 @@ test('feed_status=HALT → FEED_STALE；reconcile_status=DIRTY → RECONCILE_DIR
   assert.equal(evaluateGate(gate({ health: { feedStatus: 'HEALTHY', reconcileStatus: 'DIRTY' } })).reason, 'RECONCILE_DIRTY');
 });
 
+test('人工暂停 → MANUAL_PAUSED，优先于行情健康', () => {
+  const verdict = evaluateGate(gate({ manualPause: true, health: { feedStatus: 'HEALTHY', reconcileStatus: 'CLEAN' } }));
+  assert.equal(verdict.status, 'REJECTED_BY_RISK');
+  assert.equal(verdict.reason, 'MANUAL_PAUSED');
+});
+
+test('Kill Switch 锁定 → KILL_SWITCH_ACTIVE；真实回撤仍用 GLOBAL_DRAWDOWN_LIMIT', () => {
+  const killed = evaluateGate(gate({ risk: { ...RISK, globalKilled: true, tripReason: 'KILL_SWITCH' } }));
+  assert.equal(killed.reason, 'KILL_SWITCH_ACTIVE');
+  const drawdown = evaluateGate(gate({ risk: { ...RISK, globalKilled: true, tripReason: 'MAX_TOTAL_DRAWDOWN' } }));
+  assert.equal(drawdown.reason, 'GLOBAL_DRAWDOWN_LIMIT');
+});
+
 test('当日亏损 10 USDT（5%）→ DAILY_LOSS_LIMIT', () => {
   const verdict = evaluateGate(gate({ risk: { ...RISK, dayLossUsd: -10, realizedPnlUsd: -10 } }));
   assert.equal(verdict.reason, 'DAILY_LOSS_LIMIT');

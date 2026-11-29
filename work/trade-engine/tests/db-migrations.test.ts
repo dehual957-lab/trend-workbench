@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { openDatabase, pragmaValue } from '../src/db/client.ts';
-import { CORE_TABLES, SCHEMA_VERSION, currentVersion, migrate, tableExists } from '../src/db/migrations.ts';
+import { AUDIT_TABLES, CORE_TABLES, SCHEMA_SQL, SCHEMA_VERSION, currentVersion, migrate, tableExists } from '../src/db/migrations.ts';
 
 const NOW = 1_764_400_000_000;
 
@@ -219,5 +219,46 @@ test('事务回滚：失败的写入不留下半条意图', () => {
   }, /FOREIGN KEY constraint failed/i);
   const after = db.get<{ c: number }>('SELECT COUNT(*) AS c FROM trade_intents')?.c;
   assert.equal(after, before);
+  db.close();
+});
+
+function hasColumn(db: ReturnType<typeof freshDb>, table: string, column: string): boolean {
+  return db.all<{ name: string }>(`PRAGMA table_info(${table})`).some((row) => row.name === column);
+}
+
+test('migration v2 建出全部审计表', () => {
+  const db = freshDb();
+  for (const table of AUDIT_TABLES) {
+    assert.ok(tableExists(db, table), `缺少审计表 ${table}`);
+  }
+  assert.equal(currentVersion(db), SCHEMA_VERSION);
+  db.close();
+});
+
+test('migration v2 给核心表补上 trace_id / manual_pause 列', () => {
+  const db = freshDb();
+  assert.ok(hasColumn(db, 'ai_decisions', 'trace_id'));
+  assert.ok(hasColumn(db, 'engine_health', 'manual_pause'));
+  assert.ok(hasColumn(db, 'engine_health', 'pause_reason'));
+  assert.ok(hasColumn(db, 'engine_health', 'paused_at_ms'));
+  db.close();
+});
+
+test('v1 旧库可原地升级到 v2，且重复执行不报错', () => {
+  const db = openDatabase({ filePath: ':memory:' });
+  db.exec(SCHEMA_SQL);
+  db.exec('PRAGMA user_version = 1;');
+  db.exec(
+    `INSERT INTO engine_health (id, feed_status, reconcile_status, last_scan_ms, last_reconcile_ms, last_error, updated_at_ms)
+     VALUES (1, 'HEALTHY', 'CLEAN', NULL, NULL, NULL, ${NOW})`,
+  );
+  const first = migrate(db, { nowMs: NOW });
+  assert.equal(first.version, 2);
+  assert.ok(hasColumn(db, 'ai_decisions', 'trace_id'));
+  assert.ok(hasColumn(db, 'engine_health', 'manual_pause'));
+  assert.equal(db.get<{ feed_status: string }>('SELECT feed_status FROM engine_health WHERE id = 1')?.feed_status, 'HEALTHY');
+  const second = migrate(db, { nowMs: NOW + 1 });
+  assert.equal(second.version, 2);
+  assert.equal(second.applied, false);
   db.close();
 });

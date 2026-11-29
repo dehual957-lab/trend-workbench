@@ -32,6 +32,8 @@ export const GATE_REASON_CODES = [
   'AI_VETO_HOLD',
   'DIRECTION_CONFLICT',
   'LOW_CONFIDENCE',
+  'MANUAL_PAUSED',
+  'KILL_SWITCH_ACTIVE',
   'FEED_STALE',
   'RECONCILE_DIRTY',
   'DAILY_LOSS_LIMIT',
@@ -93,6 +95,8 @@ export interface GateInput {
   atr14: number;
   ai: AiDecision;
   aiFallback: boolean;
+  /** 人工暂停：独立于行情健康，避免暂停被误记为 FEED_STALE。 */
+  manualPause?: boolean;
   health: HealthState;
   risk: RiskSnapshot;
   limits: GateLimits;
@@ -188,7 +192,23 @@ export function evaluateGate(input: GateInput): GateVerdict {
     );
   }
 
-  // ── 2. 引擎健康 ─────────────────────────────────────────────────────
+  // ── 2. 人工暂停 / 熔断锁定 / 引擎健康 ─────────────────────────────
+  if (input.manualPause) {
+    return collected(reject('REJECTED_BY_RISK', 'MANUAL_PAUSED', '人工暂停：只监控持仓与保护单，禁止开新仓'));
+  }
+  if (input.risk.globalKilled) {
+    // tripReason 为 MAX_TOTAL_DRAWDOWN 或空时沿用旧语义；人工 Kill 写 KILL_SWITCH。
+    const drawdownKill = input.risk.tripReason === 'MAX_TOTAL_DRAWDOWN' || input.risk.tripReason === null;
+    return collected(
+      reject(
+        'REJECTED_BY_RISK',
+        drawdownKill ? 'GLOBAL_DRAWDOWN_LIMIT' : 'KILL_SWITCH_ACTIVE',
+        drawdownKill
+          ? `总回撤 ${input.risk.drawdownUsd.toFixed(2)} USDT 触及永久停机线，须人工复核解锁`
+          : `Kill Switch 已锁定：${input.risk.tripReason ?? '人工熔断'}，须人工复核解锁`,
+      ),
+    );
+  }
   if (input.health.feedStatus !== 'HEALTHY') {
     codes.push('FEED_STALE');
     return collected(reject('REJECTED_BY_RISK', 'FEED_STALE', '行情新鲜度熔断：feed_status=HALT_NEW_ENTRIES'));
@@ -212,7 +232,7 @@ export function evaluateGate(input: GateInput): GateVerdict {
     );
   }
   const drawdownLimitUsd = risk.initialEquityUsd * limits.maxTotalDrawdownPct;
-  if (risk.globalKilled || (Number.isFinite(drawdownLimitUsd) && drawdownLimitUsd > 0 && risk.drawdownUsd >= drawdownLimitUsd)) {
+  if (Number.isFinite(drawdownLimitUsd) && drawdownLimitUsd > 0 && risk.drawdownUsd >= drawdownLimitUsd) {
     codes.push('GLOBAL_DRAWDOWN_LIMIT');
     return collected(
       reject(

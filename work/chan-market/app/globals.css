@@ -7,6 +7,7 @@
 @import "./battle.css";
 @import "./battle-arena.css";
 @import "./battle-scenarios.css";
+@import "./live-agent.css";
 @import "./live-engine.css";
 
 .trading-workspace.chart-focus-layout .sidebar,

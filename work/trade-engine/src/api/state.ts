@@ -1,0 +1,538 @@
+/**
+ * 内存运行态 + 快照聚合。
+ *
+ * 读接口永远不现场打交易所：引擎每轮对账/执行后刷新这里，
+ * API 只读内存与一次轻量 SQLite 查询。
+ */
+import type { Db } from '../db/client.ts';
+import type { RuntimeConfig } from '../config.ts';
+import type { AccountSnapshot, OrderSnapshot, PositionSnapshot } from '../brokers/types.ts';
+import type { ReconcileReport } from '../execution/reconciler.ts';
+import * as ledger from '../db/ledger.ts';
+import {
+  getLastExchangeSnapshot,
+  getRuntimeStatus,
+  markStaleControlAudits,
+  saveLastExchangeSnapshot,
+  insertReconcileReport,
+  upsertRuntimeStatus,
+  type EnginePhase,
+} from '../db/audit.ts';
+import { listDecisions, reconcileReportViews } from './queries.ts';
+import type {
+  EngineHealthView,
+  EngineSnapshot,
+  PositionView,
+  ProtectionOrderView,
+  ProtectionView,
+  ReconcileReportView,
+  RiskView,
+  StaleReason,
+} from './types.ts';
+
+export interface ExchangeState {
+  account: AccountSnapshot | null;
+  positions: PositionSnapshot[];
+  orders: OrderSnapshot[];
+  capturedAtMs: number | null;
+}
+
+interface StateOptions {
+  db: Db;
+  config: RuntimeConfig;
+  logger?: (line: string) => void;
+  clock?: () => number;
+}
+
+const OPEN_INTENT_STATES = new Set(['PENDING_SUBMIT', 'ENTRY_FILLED', 'EXIT_PROTECTED', 'ERROR_RECONCILE']);
+const ACTIVE_ORDER_STATES = new Set(['NEW', 'PARTIALLY_FILLED']);
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return url;
+  }
+}
+
+function toleranceFor(qty: number): number {
+  return Math.max(1e-9, Math.abs(qty) * 1e-6);
+}
+
+export class LiveState {
+  private readonly db: Db;
+  private readonly config: RuntimeConfig;
+  private readonly log: (line: string) => void;
+  private readonly clock: () => number;
+
+  private startedAtMs: number;
+  private phase: EnginePhase = 'IDLE';
+  private phaseSinceMs: number;
+  private currentSymbol: string | null = null;
+  private lastEventLoopTickAt: number | null = null;
+  private lastLoopTickAt: number | null = null;
+  private lastMarketDataAt: number | null = null;
+  private lastScanStartedMs: number | null = null;
+  private lastScanFinishedMs: number | null = null;
+  private lastScanOutcome: string | null = null;
+  private lastError: string | null = null;
+  private killRequested = false;
+  private exchange: ExchangeState = { account: null, positions: [], orders: [], capturedAtMs: null };
+  private lastReconcile: ReconcileReport | null = null;
+  private nakedSince = new Map<number, number>();
+  private eventLoopTimer: ReturnType<typeof setInterval> | null = null;
+  private persistTimer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(options: StateOptions) {
+    this.db = options.db;
+    this.config = options.config;
+    this.log = options.logger ?? (() => {});
+    this.clock = options.clock ?? (() => Date.now());
+    this.startedAtMs = this.clock();
+    this.phaseSinceMs = this.startedAtMs;
+    this.hydrateFromDb();
+  }
+
+  private hydrateFromDb(): void {
+    try {
+      const runtime = getRuntimeStatus(this.db);
+      if (!runtime) return;
+      // 运行态是「本进程」的心跳；启动时间与阶段起点不能沿用上一个进程。
+      this.phaseSinceMs = this.clock();
+      this.phase = (runtime.phase as EnginePhase) ?? 'IDLE';
+      this.currentSymbol = runtime.current_symbol;
+      this.lastEventLoopTickAt = runtime.last_event_loop_tick_at_ms;
+      this.lastLoopTickAt = runtime.last_loop_tick_at_ms;
+      this.lastMarketDataAt = runtime.last_market_data_at_ms;
+      this.lastScanStartedMs = runtime.last_scan_started_ms;
+      this.lastScanFinishedMs = runtime.last_scan_finished_ms;
+      this.lastScanOutcome = runtime.last_scan_outcome;
+      this.lastError = runtime.last_error;
+    } catch (error) {
+      this.log(`[state] 读取 runtime_status 失败: ${(error as Error).message}`);
+    }
+    try {
+      const saved = getLastExchangeSnapshot(this.db);
+      if (saved) {
+        const parsed = JSON.parse(saved.snapshot_json) as Partial<ExchangeState>;
+        this.exchange = {
+          account: parsed.account ?? null,
+          positions: Array.isArray(parsed.positions) ? parsed.positions : [],
+          orders: Array.isArray(parsed.orders) ? parsed.orders : [],
+          capturedAtMs: saved.captured_at_ms,
+        };
+      }
+    } catch (error) {
+      this.log(`[state] 读取最后交易所快照失败: ${(error as Error).message}`);
+    }
+  }
+
+  start(): void {
+    if (this.eventLoopTimer) return;
+    const now = this.clock();
+    this.lastEventLoopTickAt = now;
+    this.lastLoopTickAt = now;
+    this.persist(now);
+    markStaleControlAudits(this.db, now);
+    this.eventLoopTimer = setInterval(() => {
+      this.lastEventLoopTickAt = this.clock();
+    }, 1_000);
+    this.persistTimer = setInterval(() => this.persist(this.clock()), 30_000);
+    this.eventLoopTimer.unref?.();
+    this.persistTimer.unref?.();
+  }
+
+  stop(): void {
+    if (this.eventLoopTimer) clearInterval(this.eventLoopTimer);
+    if (this.persistTimer) clearInterval(this.persistTimer);
+    this.eventLoopTimer = null;
+    this.persistTimer = null;
+    this.persist(this.clock());
+  }
+
+  touchLoop(): void {
+    this.lastLoopTickAt = this.clock();
+    this.persist(this.clock());
+  }
+
+  touchMarket(): void {
+    this.lastMarketDataAt = this.clock();
+  }
+
+  setPhase(phase: EnginePhase, symbol: string | null = this.currentSymbol): void {
+    if (this.phase !== phase) {
+      this.phase = phase;
+      this.phaseSinceMs = this.clock();
+    }
+    this.currentSymbol = symbol;
+    this.persist(this.clock());
+  }
+
+  setScanStarted(symbol: string): void {
+    this.lastScanStartedMs = this.clock();
+    this.setPhase('SCANNING', symbol);
+  }
+
+  setScanFinished(outcome: string): void {
+    this.lastScanFinishedMs = this.clock();
+    this.lastScanOutcome = outcome;
+    this.setPhase(this.blockedByFlags() ? 'HALTED' : 'IDLE', null);
+  }
+
+  markIdle(): void {
+    this.setPhase(this.blockedByFlags() ? 'HALTED' : 'IDLE', null);
+  }
+
+  private blockedByFlags(): boolean {
+    if (this.killRequested) return true;
+    const health = ledger.getHealth(this.db);
+    if (Number(health.manual_pause) === 1) return true;
+    const killed = this.db.get<{ v: number }>('SELECT COALESCE(MAX(global_killed),0) AS v FROM risk_daily_state');
+    return Number(killed?.v ?? 0) === 1;
+  }
+
+  setError(message: string | null): void {
+    this.lastError = message;
+  }
+
+  setKillRequested(value: boolean): void {
+    this.killRequested = value;
+  }
+
+  isKillRequested(): boolean {
+    return this.killRequested;
+  }
+
+  setExchangeSnapshot(account: AccountSnapshot | null, positions: PositionSnapshot[], orders: OrderSnapshot[]): void {
+    const capturedAtMs = this.clock();
+    this.exchange = { account, positions, orders, capturedAtMs };
+    saveLastExchangeSnapshot(
+      this.db,
+      JSON.stringify({ account, positions, orders, capturedAtMs }),
+      capturedAtMs,
+    );
+  }
+
+  async refreshExchange(broker: {
+    getAccount(): Promise<AccountSnapshot>;
+    getPositions(): Promise<PositionSnapshot[]>;
+    getOpenOrders(): Promise<OrderSnapshot[]>;
+  }): Promise<void> {
+    try {
+      const [account, positions, orders] = await Promise.all([
+        broker.getAccount(),
+        broker.getPositions(),
+        broker.getOpenOrders(),
+      ]);
+      this.setExchangeSnapshot(account, positions, orders);
+    } catch (error) {
+      this.log(`[state] 刷新交易所快照失败: ${(error as Error).message}`);
+    }
+  }
+
+  recordReconcile(report: ReconcileReport, trigger: string): void {
+    this.lastReconcile = report;
+    try {
+      insertReconcileReport(this.db, report, trigger);
+    } catch (error) {
+      this.log(`[state] 写对账报告失败: ${(error as Error).message}`);
+    }
+    this.lastLoopTickAt = this.clock();
+    this.persist(this.clock());
+  }
+
+  private persist(nowMs: number): void {
+    try {
+      upsertRuntimeStatus(
+        this.db,
+        {
+          pid: process.pid,
+          mode: this.config.mode,
+          baseUrl: this.config.binance.baseUrl,
+          startedAtMs: this.startedAtMs,
+          lastPersistedAtMs: nowMs,
+          lastEventLoopTickAtMs: this.lastEventLoopTickAt,
+          lastLoopTickAtMs: this.lastLoopTickAt,
+          lastMarketDataAtMs: this.lastMarketDataAt,
+          phase: this.phase,
+          phaseSinceMs: this.phaseSinceMs,
+          currentSymbol: this.currentSymbol,
+          lastScanStartedMs: this.lastScanStartedMs,
+          lastScanFinishedMs: this.lastScanFinishedMs,
+          lastScanOutcome: this.lastScanOutcome,
+          lastError: this.lastError,
+        },
+        nowMs,
+      );
+    } catch (error) {
+      this.log(`[state] 写 runtime_status 失败: ${(error as Error).message}`);
+    }
+  }
+
+  snapshot(source: EngineSnapshot['source'] = 'live'): EngineSnapshot {
+    const nowMs = this.clock();
+    const health = ledger.getHealth(this.db);
+    const account = this.exchange.account;
+    const positions = this.exchange.positions;
+    const orders = this.exchange.orders;
+    const risk = this.riskView();
+    const managedPositions = this.positionsView(positions, orders, nowMs);
+    const orphanCount = managedPositions.filter((item) => !item.managed).length;
+    const lastReconcile = this.lastReconcile
+      ? this.reconcileView(this.lastReconcile)
+      : reconcileReportViews(this.db, 1)[0] ?? null;
+    const ages = this.ages(nowMs);
+    const staleReason = this.staleReason(ages);
+    const openPositions = managedPositions.filter((item) => item.managed).length;
+
+    const blocked = this.blockedByFlags();
+    const engine: EngineHealthView = {
+      mode: this.config.mode,
+      baseUrlHost: hostOf(this.config.binance.baseUrl),
+      phase:
+        blocked && this.phase === 'IDLE'
+          ? 'HALTED'
+          : !blocked && this.phase === 'HALTED'
+            ? 'IDLE'
+            : this.phase,
+      lastEventLoopTickAt: this.lastEventLoopTickAt,
+      lastLoopTickAt: this.lastLoopTickAt,
+      lastMarketDataAt: this.lastMarketDataAt,
+      ages,
+      feedStatus: health.feedStatus,
+      reconcileStatus: health.reconcileStatus,
+      manualPaused: Number(health.manual_pause) === 1,
+      pauseReason: health.pause_reason,
+      globalKilled: risk?.globalKilled ?? false,
+      killReason: risk?.globalKilled ? risk.tripReason : null,
+      killedAtMs: risk?.globalKilled ? risk.updatedAtMs : null,
+      lastScanAt: health.last_scan_ms,
+      lastReconcileAt: health.last_reconcile_ms,
+      lastError: health.last_error ?? this.lastError,
+    };
+
+    return {
+      source,
+      stale: source !== 'live' || staleReason !== null,
+      staleReason,
+      generatedAt: nowMs,
+      engine,
+      account: account
+        ? {
+            equityUsd: account.totalEquityUsd,
+            availableUsd: account.availableUsd,
+            unrealizedPnlUsd: account.unrealizedPnlUsd,
+            realizedPnlTodayUsd: risk?.realizedPnlUsd ?? 0,
+          }
+        : null,
+      positions: managedPositions,
+      orphanCount,
+      risk: risk
+        ? {
+            ...risk,
+            openPositions,
+            maxConcurrentPositions: this.config.live.maxConcurrentPositions,
+          }
+        : null,
+      lastReconcile,
+      recentDecisions: listDecisions(this.db, { limit: 20 }),
+      capturedAt: this.exchange.capturedAtMs,
+    };
+  }
+
+  private ages(nowMs: number): EngineHealthView['ages'] {
+    return {
+      eventLoopMs: this.lastEventLoopTickAt === null ? null : Math.max(0, nowMs - this.lastEventLoopTickAt),
+      tradingLoopMs: this.lastLoopTickAt === null ? null : Math.max(0, nowMs - this.lastLoopTickAt),
+      marketDataMs: this.lastMarketDataAt === null ? null : Math.max(0, nowMs - this.lastMarketDataAt),
+    };
+  }
+
+  private staleReason(ages: EngineHealthView['ages']): StaleReason {
+    if (ages.eventLoopMs !== null && ages.eventLoopMs > 3_000) return 'BLOCKED_EVENT_LOOP';
+    const tradingLimit = Math.max(3 * this.config.live.reconcileIntervalMs, 180_000);
+    if (ages.tradingLoopMs !== null && ages.tradingLoopMs > tradingLimit) return 'STALE_TRADING_LOOP';
+    if (
+      ages.marketDataMs !== null &&
+      ages.marketDataMs > 2 * this.config.live.scheduler.barIntervalMs
+    ) {
+      return 'STALE_MARKET';
+    }
+    return null;
+  }
+
+  private riskView(): (RiskView & { updatedAtMs: number; tripReason: string | null }) | null {
+    const today = new Date(this.clock()).toISOString().slice(0, 10);
+    const row = this.db.get<{
+      trade_date_utc: string;
+      start_equity_usd: number;
+      realized_pnl_usd: number;
+      consecutive_losses: number;
+      cooldown_until_ms: number;
+      daily_tripped: number;
+      global_killed: number;
+      trip_reason: string | null;
+      updated_at_ms: number;
+    }>('SELECT * FROM risk_daily_state WHERE trade_date_utc = ?', [today]);
+    const first = this.db.get<{ start_equity_usd: number }>(
+      'SELECT start_equity_usd FROM risk_daily_state ORDER BY trade_date_utc ASC LIMIT 1',
+    );
+    const global = this.db.get<{ global_killed: number; trip_reason: string | null; updated_at_ms: number }>(
+      `SELECT global_killed, trip_reason, updated_at_ms
+         FROM risk_daily_state WHERE global_killed = 1
+        ORDER BY updated_at_ms DESC LIMIT 1`,
+    );
+    const account = this.exchange.account;
+    const equityUsd = account?.totalEquityUsd ?? this.config.live.accountEquityUsd;
+    const unrealized = account?.unrealizedPnlUsd ?? 0;
+    const startEquity = row?.start_equity_usd ?? this.config.live.accountEquityUsd;
+    const initialEquity = first?.start_equity_usd ?? this.config.live.accountEquityUsd;
+    const realized = row?.realized_pnl_usd ?? 0;
+    return {
+      tradeDateUtc: row?.trade_date_utc ?? today,
+      equityUsd,
+      realizedPnlUsd: realized,
+      unrealizedPnlUsd: unrealized,
+      dayLossUsd: realized + unrealized,
+      dailyLimitUsd: startEquity * this.config.live.maxDailyLossPct,
+      drawdownUsd: initialEquity - equityUsd,
+      drawdownLimitUsd: initialEquity * this.config.live.maxTotalDrawdownPct,
+      consecutiveLosses: row?.consecutive_losses ?? 0,
+      cooldownUntilMs: row?.cooldown_until_ms ?? 0,
+      dailyTripped: (row?.daily_tripped ?? 0) === 1,
+      globalKilled: global !== undefined && Number(global.global_killed) === 1,
+      openPositions: 0,
+      maxConcurrentPositions: this.config.live.maxConcurrentPositions,
+      riskPerTradePct: this.config.live.riskPerTradePct,
+      maxNotionalPct: this.config.live.maxNotionalPct,
+      updatedAtMs: row?.updated_at_ms ?? this.clock(),
+      tripReason: global?.trip_reason ?? null,
+    };
+  }
+
+  private positionsView(positions: PositionSnapshot[], orders: OrderSnapshot[], nowMs: number): PositionView[] {
+    const intents = ledger
+      .allIntents(this.db)
+      .filter((intent) => OPEN_INTENT_STATES.has(intent.state));
+    return positions
+      .filter((position) => Math.abs(position.positionAmt) > 0)
+      .map((position) => {
+        const direction: 'LONG' | 'SHORT' = position.positionAmt > 0 ? 'LONG' : 'SHORT';
+        const intent =
+          intents
+            .filter(
+              (candidate) =>
+                candidate.symbol === position.symbol &&
+                (candidate.side === 'BUY' ? 'LONG' : 'SHORT') === direction,
+            )
+            .sort((a, b) => b.id - a.id)[0] ?? null;
+        const protection = intent ? this.protectionView(intent, position, orders, nowMs) : null;
+        const decision = intent
+          ? this.db.get<{ trace_id: string | null }>('SELECT trace_id FROM ai_decisions WHERE id = ?', [
+              intent.decision_id,
+            ])
+          : undefined;
+        return {
+          symbol: position.symbol,
+          direction,
+          positionAmt: position.positionAmt,
+          entryPrice: position.entryPrice,
+          markPrice: position.markPrice,
+          liquidationPrice: position.liquidationPrice ?? null,
+          unrealizedPnl: position.unrealizedPnl,
+          leverage: position.leverage,
+          marginType: position.marginType,
+          managed: intent !== null,
+          intentId: intent?.id ?? null,
+          decisionId: intent?.decision_id ?? null,
+          traceId: decision?.trace_id ?? null,
+          protection,
+          qtyMismatch: protection?.qtyMismatch ?? false,
+        };
+      });
+  }
+
+  private protectionView(
+    intent: ledger.IntentRow,
+    position: PositionSnapshot,
+    exchangeOrders: OrderSnapshot[],
+    nowMs: number,
+  ): ProtectionView {
+    const locals = ledger.ordersForIntent(this.db, intent.id);
+    const positionQty = Math.abs(position.positionAmt);
+    const exchangeByClientId = new Map(exchangeOrders.map((order) => [order.clientOrderId, order]));
+    const views: ProtectionOrderView[] = [];
+    for (const role of ['STOP_LOSS', 'TP1', 'TP2'] as const) {
+      const local = locals.find((row) => row.role === role);
+      if (!local) continue;
+      const exchange = exchangeByClientId.get(local.client_order_id);
+      views.push({
+        role,
+        orderId: exchange?.exchangeOrderId ?? local.exchange_order_id,
+        clientOrderId: local.client_order_id,
+        status: exchange?.status ?? local.status,
+        qty: Number(exchange?.origQty ?? local.qty),
+        stopPrice: Number(exchange?.stopPrice ?? local.stop_price),
+        workingType: exchange?.workingType ?? local.working_type,
+      });
+    }
+    const stopLoss = views.find((view) => view.role === 'STOP_LOSS') ?? null;
+    const takeProfits = views.filter((view) => view.role !== 'STOP_LOSS');
+    const filledTps = takeProfits.filter((view) => view.status === 'FILLED').length;
+    const exchangeConfirmed =
+      views.length > 0 &&
+      views.every(
+        (view) =>
+          exchangeByClientId.has(view.clientOrderId) || view.status === 'FILLED' || view.status === 'CANCELED',
+      );
+    const slActive = stopLoss !== null && ACTIVE_ORDER_STATES.has(stopLoss.status);
+    const tpsActive = takeProfits.filter((view) => ACTIVE_ORDER_STATES.has(view.status));
+    const tolerance = toleranceFor(positionQty);
+    const slMismatch = stopLoss !== null && Math.abs(stopLoss.qty - positionQty) > tolerance;
+    const tpTotal = tpsActive.reduce((sum, view) => sum + view.qty, 0);
+    const tpMismatch = tpTotal > positionQty + tolerance;
+    const protectionStale = (stopLoss !== null && stopLoss.qty > positionQty + tolerance) || tpMismatch;
+    const complete =
+      exchangeConfirmed && slActive && (tpsActive.length > 0 || filledTps > 0) && !slMismatch && !tpMismatch;
+    if (complete) {
+      this.nakedSince.delete(intent.id);
+    } else if (!this.nakedSince.has(intent.id)) {
+      this.nakedSince.set(intent.id, nowMs);
+    }
+    const since = this.nakedSince.get(intent.id) ?? null;
+    return {
+      complete,
+      stopLoss,
+      takeProfits,
+      nakedSinceMs: since === null ? null : Math.max(0, nowMs - since),
+      positionQty,
+      qtyMismatch: slMismatch || tpMismatch,
+      protectionStale,
+      exchangeConfirmed,
+    };
+  }
+
+  private reconcileView(report: ReconcileReport): ReconcileReportView {
+    return {
+      id: 0,
+      trigger: 'memory',
+      startedAtMs: report.startedAtMs,
+      finishedAtMs: report.finishedAtMs,
+      durationMs: report.durationMs,
+      clean: report.clean,
+      blocking: report.blocking,
+      issues: report.issues,
+      summary: {
+        openIntents: report.openIntents,
+        exchangePositions: report.exchangePositions,
+        exchangeOrders: report.exchangeOrders,
+        adoptedEntries: report.adoptedEntries,
+        reattachedStops: report.reattachedStops,
+        cancelledOrphans: report.cancelledOrphans,
+        flattened: report.flattened,
+        nakedRecoveries: report.nakedRecoveries,
+      },
+      createdAtMs: report.finishedAtMs,
+    };
+  }
+}

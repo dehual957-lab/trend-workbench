@@ -17,7 +17,7 @@ import * as ledger from './db/ledger.ts';
 import { BinanceFuturesBroker } from './brokers/binance-futures.ts';
 import type { BrokerAdapter, ExchangeSymbolFilters, Kline } from './brokers/types.ts';
 import { DeepSeekClient } from './ai/deepseek-client.ts';
-import { buildAiFeatureSnapshot, type AiFeatureSnapshot } from './scanner/feature-builder.ts';
+import { buildAiFeatureSnapshot } from './scanner/feature-builder.ts';
 import { StaleGuard, expectedLatestClosedBarOpenMs } from './scanner/stale-guard.ts';
 import { BarScheduler } from './scanner/scheduler.ts';
 import { KlineFeed } from './scanner/market-feed.ts';
@@ -27,6 +27,16 @@ import { ExecutionEngine, type ClosedEvent } from './execution/engine.ts';
 import { Reconciler } from './execution/reconciler.ts';
 import { CounterfactualSettler } from './training/counterfactual.ts';
 import { createNotifierFromConfig, type Notifier } from './notify/webhook.ts';
+import { LiveState } from './api/state.ts';
+import { AsyncMutex, type ControlDeps } from './api/control.ts';
+import { startControlApi, type ControlApiHandle } from './api/server.ts';
+import {
+  insertEngineEvent,
+  pruneAuditRows,
+  systemTraceId,
+  traceIdFor,
+  upsertDecisionAudit,
+} from './db/audit.ts';
 
 export interface EngineLogger {
   (line: string): void;
@@ -64,6 +74,9 @@ export interface RuntimeHandle {
   scanOnce: (barOpenMs: number) => Promise<ScanResult[]>;
   riskLedger: RiskLedger;
   notifier: Notifier;
+  state: LiveState;
+  operationLock: AsyncMutex;
+  api: ControlApiHandle | null;
 }
 
 export interface ScanResult {
@@ -101,6 +114,11 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   const db = openDatabase({ filePath: config.dbPath });
   const migration = migrate(db);
   log(`[boot] schema v${migration.version} tables=${migration.tables.join(',')}`);
+  try {
+    pruneAuditRows(db, Date.now());
+  } catch (error) {
+    log(`[boot] 审计保留清理失败: ${(error as Error).message}`);
+  }
 
   assertBinanceCredentials(config);
   assertAiCredentials(config);
@@ -137,6 +155,9 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     cooldownHours: config.live.cooldownHours,
   });
 
+  const state = new LiveState({ db, config, logger: log });
+  const operationLock = new AsyncMutex();
+
   const alert = async (level: 'INFO' | 'WARN' | 'CRITICAL', title: string, detail: string) => {
     log(`[alert][${level}] ${title} :: ${detail}`);
     await notifier.send({ level, title, detail, atMs: Date.now() });
@@ -152,6 +173,14 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     retryDelayMs: config.live.protection.retryDelayMs,
     workingType: config.live.protection.workingType,
     nakedPositionMaxMs: config.live.protection.nakedPositionMaxMs,
+    guardBeforeSubmit: () => {
+      const health = ledger.getHealth(db);
+      if (Number(health.manual_pause) === 1) return { ok: false, reason: 'MANUAL_PAUSED' };
+      if (state.isKillRequested()) return { ok: false, reason: 'KILL_REQUESTED' };
+      const killed = db.get<{ v: number }>('SELECT COALESCE(MAX(global_killed),0) AS v FROM risk_daily_state');
+      if (Number(killed?.v ?? 0) === 1) return { ok: false, reason: 'KILL_SWITCH_ACTIVE' };
+      return { ok: true };
+    },
     onClosed: (event: ClosedEvent) => {
       const label = config.mode === 'LIVE' ? 'LIVE_FILL' : 'PAPER_FILL';
       ledger.settleDecision(db, event.decisionId, {
@@ -205,6 +234,10 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   // ── 启动自愈对账 ────────────────────────────────────────────────────
   const startupReport = await reconciler.runStartup();
   log(`[boot] 启动对账 clean=${startupReport.clean} blocking=${startupReport.blocking} adopted=${startupReport.adoptedEntries} reattached=${startupReport.reattachedStops}`);
+  state.recordReconcile(startupReport, 'startup');
+  await state.refreshExchange(broker);
+  state.start();
+  state.markIdle();
 
   // ── 行情新鲜度 ──────────────────────────────────────────────────────
   const guard = new StaleGuard(
@@ -223,6 +256,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     try {
       const probeKlines = await broker.getKlines(symbols[0]!.symbol, '1h', 3);
       guard.recordSuccess(latestClosedBarMs(probeKlines), Date.now(), { skipDelayCheck: true });
+      state.touchMarket();
     } catch (error) {
       guard.recordError(`启动探针失败: ${(error as Error).message}`);
     }
@@ -240,7 +274,10 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     logger: log,
   });
   feed.subscribe((event) => {
-    if (event.type === 'frame') guard.recordFrame(event.atMs);
+    if (event.type === 'frame') {
+      guard.recordFrame(event.atMs);
+      state.touchMarket();
+    }
     if (event.type === 'stalled') guard.recordWsStall(event.reason);
     if (event.type === 'recovered') log('[feed] WS 有帧了，等待连续健康证据');
   });
@@ -271,6 +308,10 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   }
 
   async function scanOnce(barOpenMs: number): Promise<ScanResult[]> {
+    return operationLock.run(() => scanOnceInner(barOpenMs));
+  }
+
+  async function scanOnceInner(barOpenMs: number): Promise<ScanResult[]> {
     const results: ScanResult[] = [];
     for (const item of symbols) {
       try {
@@ -278,14 +319,33 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       } catch (error) {
         const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
         log(`[scan] ${item.symbol} 异常: ${message}`);
+        state.setError(message);
+        insertEngineEvent(db, {
+          atMs: Date.now(),
+          traceId: traceIdFor(item.symbol, '1h', barOpenMs),
+          kind: 'ERROR',
+          symbol: item.symbol,
+          detail: { message },
+        });
         results.push({ symbol: item.symbol, outcome: 'ERROR', decisionId: null, gateStatus: null, detail: message });
       }
     }
     ledger.updateHealth(db, { lastScanMs: Date.now(), feedStatus: guard.state().status }, Date.now());
+    state.setScanFinished(results.map((item) => `${item.symbol}:${item.outcome}`).join(','));
+    state.touchLoop();
     return results;
   }
 
   async function scanSymbol(symbol: string, barOpenMs: number): Promise<ScanResult> {
+    const traceId = traceIdFor(symbol, '1h', barOpenMs);
+    state.setScanStarted(symbol);
+    insertEngineEvent(db, {
+      atMs: Date.now(),
+      traceId,
+      kind: 'SCAN_STARTED',
+      symbol,
+      detail: { barOpenMs },
+    });
     const windowBars = config.live.analysisWindowBars;
     let klines1h: Kline[];
     try {
@@ -295,6 +355,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       return { symbol, outcome: 'SKIPPED_STALE', decisionId: null, gateStatus: null, detail: `行情拉取失败: ${(error as Error).message}` };
     }
     guard.recordSuccess(latestClosedBarMs(klines1h), Date.now());
+    state.touchMarket();
     ledger.updateHealth(db, { feedStatus: guard.state().status }, Date.now());
     if (!guard.isHealthy) {
       return { symbol, outcome: 'SKIPPED_STALE', decisionId: null, gateStatus: null, detail: guard.state().detail };
@@ -344,12 +405,33 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     log(
       `[scan] ${symbol} bars=${feature.diagnostics.barsUsed} plan=${feature.diagnostics.planSource ?? 'none'}/${feature.diagnostics.planStatus ?? '-'} higher=${feature.diagnostics.higherSource} analysisMs=${feature.diagnostics.analysisMs}`,
     );
+    insertEngineEvent(db, {
+      atMs: Date.now(),
+      traceId,
+      kind: 'FEATURE_READY',
+      symbol,
+      detail: feature.diagnostics,
+    });
     if (!feature.ok) {
       return { symbol, outcome: 'SKIPPED_NO_PLAN', decisionId: null, gateStatus: null, detail: `${feature.code}: ${feature.detail}` };
     }
 
     // 契约 §3.2 前置预过滤已通过，才允许花 DeepSeek 的钱
+    state.setPhase('DECIDING', symbol);
+    insertEngineEvent(db, { atMs: Date.now(), traceId, kind: 'AI_CALL_STARTED', symbol });
     const aiOutcome = await deepseek.decide(feature.snapshot);
+    insertEngineEvent(db, {
+      atMs: Date.now(),
+      traceId,
+      kind: 'AI_CALL_FINISHED',
+      symbol,
+      detail: {
+        ok: aiOutcome.ok,
+        usedFallback: aiOutcome.usedFallback,
+        failureCode: aiOutcome.failureCode,
+        latencyMs: Math.round(aiOutcome.latencyMs),
+      },
+    });
     const plan = feature.plan.plan;
     const entryMid = (plan.entryLow + plan.entryHigh) / 2;
 
@@ -382,6 +464,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       atr14: feature.snapshot.marketMicrostructure.atr14,
       ai: aiOutcome.decision,
       aiFallback: aiOutcome.usedFallback,
+      manualPause: Number(health.manual_pause) === 1,
       health: { feedStatus: health.feedStatus, reconcileStatus: health.reconcileStatus },
       risk,
       limits: gateLimitsFrom(config.live),
@@ -399,6 +482,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     });
 
     const inserted = ledger.insertDecision(db, {
+      traceId,
       symbol,
       timeframe: '1h',
       closedBarTimeMs: barOpenMs,
@@ -428,6 +512,36 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     log(
       `[scan] ${symbol} ai=${aiOutcome.decision.action}/${aiOutcome.decision.confidence} latencyMs=${Math.round(aiOutcome.latencyMs)} fallback=${aiOutcome.usedFallback} gate=${verdict.status}${verdict.reason ? `(${verdict.reason})` : ''} decisionId=${inserted.id}`,
     );
+    insertEngineEvent(db, {
+      atMs: Date.now(),
+      traceId,
+      kind: 'GATE_VERDICT',
+      symbol,
+      decisionId: inserted.id,
+      detail: {
+        status: verdict.status,
+        reason: verdict.reason,
+        codes: verdict.codes,
+        stopPrice: verdict.stopPrice,
+      },
+    });
+    upsertDecisionAudit(
+      db,
+      {
+        decisionId: inserted.id,
+        traceId,
+        sizingJson: verdict.sizing ? JSON.stringify(verdict.sizing) : null,
+        gateJson: JSON.stringify({
+          status: verdict.status,
+          reason: verdict.reason,
+          detail: verdict.detail,
+          codes: verdict.codes,
+          stopPrice: verdict.stopPrice,
+        }),
+        aiFailureCode: aiOutcome.failureCode,
+      },
+      Date.now(),
+    );
     if (inserted.duplicate) {
       return { symbol, outcome: 'SKIPPED_DUPLICATE', decisionId: inserted.id, gateStatus: verdict.status, detail: '同一根 K 线的决策已存在（幂等）' };
     }
@@ -452,6 +566,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       return { symbol, outcome: 'ERROR', decisionId: inserted.id, gateStatus: verdict.status, detail: 'EXECUTED 但缺少算仓结果' };
     }
 
+    state.setPhase('EXECUTING', symbol);
     const outcome = await engine.execute({
       decisionId: inserted.id,
       symbol,
@@ -468,6 +583,44 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     });
 
     log(`[scan] ${symbol} execute=${outcome.status} ${outcome.detail}`);
+    insertEngineEvent(db, {
+      atMs: Date.now(),
+      traceId,
+      kind: outcome.status === 'PROTECTED' ? 'ORDER_SUBMITTED' : 'EXECUTION_FINISHED',
+      symbol,
+      decisionId: inserted.id,
+      intentId: outcome.intentId,
+      detail: {
+        status: outcome.status,
+        filledQty: outcome.filledQty,
+        avgEntryPrice: outcome.avgEntryPrice,
+        stopLossOrderId: outcome.stopLossOrderId,
+        tpOrders: outcome.tpOrders,
+        nakedMs: outcome.nakedMs,
+        errors: outcome.errors,
+      },
+    });
+    upsertDecisionAudit(
+      db,
+      {
+        decisionId: inserted.id,
+        traceId,
+        executionJson: JSON.stringify({
+          status: outcome.status,
+          intentId: outcome.intentId,
+          clientOrderId: outcome.clientOrderId,
+          filledQty: outcome.filledQty,
+          avgEntryPrice: outcome.avgEntryPrice,
+          stopLossOrderId: outcome.stopLossOrderId,
+          tpOrders: outcome.tpOrders,
+          nakedMs: outcome.nakedMs,
+          errors: outcome.errors,
+          detail: outcome.detail,
+        }),
+      },
+      Date.now(),
+    );
+    await state.refreshExchange(broker);
     await alert(
       outcome.status === 'PROTECTED' ? 'INFO' : 'CRITICAL',
       `${symbol} ${outcome.status}`,
@@ -503,7 +656,8 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   });
 
   const reconcileTimer = setInterval(() => {
-    void (async () => {
+    void operationLock.run(async () => {
+      state.setPhase('RECONCILING');
       try {
         const feedState = feed.status();
         // 判据是「最近真的收到过帧」，而不是「socket 连上了」：
@@ -520,17 +674,23 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
             await broker.ping();
             const probe = await broker.getKlines(symbols[0]!.symbol, '1h', 3);
             guard.recordSuccess(latestClosedBarMs(probe), Date.now());
+            state.touchMarket();
           } catch (error) {
             guard.recordError(`周期探针失败: ${(error as Error).message}`);
           }
         }
         ledger.updateHealth(db, { feedStatus: guard.state().status }, Date.now());
         const report = await reconciler.runCycle('periodic');
+        state.recordReconcile(report, 'periodic');
+        await state.refreshExchange(broker);
         log(`[reconcile] periodic clean=${report.clean} blocking=${report.blocking}`);
       } catch (error) {
         log(`[reconcile] periodic 异常: ${(error as Error).message}`);
+      } finally {
+        state.markIdle();
+        state.touchLoop();
       }
-    })();
+    });
   }, config.live.reconcileIntervalMs);
 
   const counterfactualTimer = setInterval(() => {
@@ -542,6 +702,15 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     void broker.syncTime().catch((error) => log(`[clock] 同步失败: ${(error as Error).message}`));
   }, 6 * 3_600_000);
 
+  const auditPruneTimer = setInterval(() => {
+    try {
+      pruneAuditRows(db, Date.now());
+    } catch (error) {
+      log(`[audit] 保留清理失败: ${(error as Error).message}`);
+    }
+  }, 24 * 3_600_000);
+  auditPruneTimer.unref?.();
+
   const shutdown = async (reason: string): Promise<void> => {
     log(`[shutdown] 收到 ${reason}，开始优雅退出`);
     scheduler.stop();
@@ -549,15 +718,47 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     clearInterval(reconcileTimer);
     clearInterval(counterfactualTimer);
     clearInterval(clockSyncTimer);
+    clearInterval(auditPruneTimer);
     try {
-      await reconciler.runCycle('periodic');
+      await api?.close();
+    } catch (error) {
+      log(`[shutdown] 关闭控制面失败: ${(error as Error).message}`);
+    }
+    state.stop();
+    try {
+      await operationLock.run(() => reconciler.runCycle('periodic'));
     } catch (error) {
       log(`[shutdown] 末次对账失败: ${(error as Error).message}`);
     }
+    insertEngineEvent(db, {
+      atMs: Date.now(),
+      traceId: systemTraceId('SHUTDOWN', Date.now()),
+      kind: 'SHUTDOWN',
+      detail: { reason },
+    });
     db.close();
     log('[shutdown] 已关闭数据库，进程退出');
     log.close?.();
   };
+
+  const controlDeps: ControlDeps = {
+    db,
+    config,
+    state,
+    engine,
+    reconciler,
+    broker,
+    riskLedger,
+    lock: operationLock,
+    logger: log,
+  };
+  let api: ControlApiHandle | null = null;
+  try {
+    api = await startControlApi({ db, config, state, control: controlDeps, logger: log });
+  } catch (error) {
+    // 控制面失败不阻止交易主进程；UI 会显示离线。
+    log(`[api] 控制面启动失败: ${(error as Error).message}`);
+  }
 
   scheduler.start();
 
@@ -588,6 +789,9 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     scanOnce,
     riskLedger,
     notifier,
+    state,
+    operationLock,
+    api,
   };
 }
 

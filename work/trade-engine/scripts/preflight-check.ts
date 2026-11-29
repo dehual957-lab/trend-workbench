@@ -17,6 +17,7 @@
 import { loadConfig, enabledSymbols } from '../src/config.ts';
 import { openDatabase } from '../src/db/client.ts';
 import { currentVersion, migrate } from '../src/db/migrations.ts';
+import { recordPreflightReport } from '../src/db/audit.ts';
 import { BinanceFuturesBroker } from '../src/brokers/binance-futures.ts';
 import { DeepSeekClient } from '../src/ai/deepseek-client.ts';
 import { sizePosition } from '../src/risk/position-sizer.ts';
@@ -32,7 +33,15 @@ export const CLOCK_FAIL_MS = 1000;
  * 以及会改变超时/预算的覆盖项。PAPER 下它们是混沌测试与本地联调的正常手段。
  */
 export function detectTestHookEnv(env: Record<string, string | undefined>): string[] {
-  const operational = new Set(['TRADE_ENGINE_MODE', 'TRADE_ENGINE_CONFIG', 'TRADE_ENGINE_DB_PATH', 'TRADE_ENGINE_LOG_DIR']);
+  const operational = new Set([
+    'TRADE_ENGINE_MODE',
+    'TRADE_ENGINE_CONFIG',
+    'TRADE_ENGINE_DB_PATH',
+    'TRADE_ENGINE_LOG_DIR',
+    'TRADE_ENGINE_API_PORT',
+    'TRADE_ENGINE_API_TOKEN',
+    'TRADE_ENGINE_TOKEN_FILE',
+  ]);
   const names = new Set<string>();
   for (const key of Object.keys(env)) {
     if (key.startsWith('TRADE_ENGINE_') && !operational.has(key)) names.add(key);
@@ -58,6 +67,7 @@ async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const skipAi = argv.includes('--skip-ai');
   const json = argv.includes('--json');
+  const record = argv.includes('--record');
 
   let config;
   try {
@@ -284,6 +294,24 @@ async function main(): Promise<void> {
   const warnings = results.filter((item) => item.level === 'WARN');
   console.log(`\n[preflight] 汇总: PASS=${results.length - failures.length - warnings.length} WARN=${warnings.length} FAIL=${failures.length}`);
   if (json) console.log(JSON.stringify({ mode: config.mode, results }, null, 2));
+  if (record) {
+    try {
+      const db = openDatabase({ filePath: config.dbPath });
+      migrate(db);
+      recordPreflightReport(db, {
+        mode: config.mode,
+        passCount: results.filter((item) => item.level === 'PASS').length,
+        warnCount: warnings.length,
+        failCount: failures.length,
+        results,
+        source: 'cli',
+      });
+      db.close();
+      console.log('[preflight] 已写入 preflight_reports');
+    } catch (error) {
+      console.error(`[preflight] 写入 preflight_reports 失败: ${(error as Error).message}`);
+    }
+  }
   if (failures.length > 0) process.exitCode = 1;
   else if (warnings.length > 0) process.exitCode = 2;
 }

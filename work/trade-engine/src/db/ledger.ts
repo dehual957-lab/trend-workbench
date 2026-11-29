@@ -35,6 +35,7 @@ export function decisionHash(symbol: string, timeframe: string, closedBarTimeMs:
 
 export interface DecisionInsert {
   decisionHash?: string;
+  traceId?: string | null;
   symbol: string;
   timeframe: string;
   closedBarTimeMs: number;
@@ -64,6 +65,7 @@ export interface DecisionInsert {
 export interface DecisionRow {
   id: number;
   decision_hash: string;
+  trace_id: string | null;
   symbol: string;
   timeframe: string;
   closed_bar_time_ms: number;
@@ -107,13 +109,14 @@ export function insertDecision(db: Db, input: DecisionInsert): { id: number; dup
 
   const result = db.run(
     `INSERT INTO ai_decisions
-      (decision_hash, symbol, timeframe, closed_bar_time_ms, model_id, prompt_version, latency_ms,
+      (decision_hash, trace_id, symbol, timeframe, closed_bar_time_ms, model_id, prompt_version, latency_ms,
        prompt_tokens, completion_tokens, plan_direction, plan_entry_mid, plan_stop_loss, plan_tp1, plan_tp2,
        input_snapshot_json, raw_response_text, ai_action, ai_confidence, ai_size_multiplier, ai_tp_mode,
        ai_risk_flags_json, ai_reasoning, final_gate_status, reject_reason, created_at_ms)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [
       hash,
+      nz(input.traceId),
       input.symbol,
       input.timeframe,
       input.closedBarTimeMs,
@@ -411,12 +414,18 @@ export interface HealthPatch {
   lastScanMs?: number | null;
   lastReconcileMs?: number | null;
   lastError?: string | null;
+  manualPause?: boolean;
+  pauseReason?: string | null;
+  pausedAtMs?: number | null;
 }
 
 export function getHealth(db: Db): HealthState & {
   last_scan_ms: number | null;
   last_reconcile_ms: number | null;
   last_error: string | null;
+  manual_pause: number;
+  pause_reason: string | null;
+  paused_at_ms: number | null;
 } {
   const row = db.get<{
     feed_status: string;
@@ -424,13 +433,23 @@ export function getHealth(db: Db): HealthState & {
     last_scan_ms: number | null;
     last_reconcile_ms: number | null;
     last_error: string | null;
-  }>('SELECT feed_status, reconcile_status, last_scan_ms, last_reconcile_ms, last_error FROM engine_health WHERE id = 1');
+    manual_pause: number;
+    pause_reason: string | null;
+    paused_at_ms: number | null;
+  }>(
+    `SELECT feed_status, reconcile_status, last_scan_ms, last_reconcile_ms, last_error,
+            manual_pause, pause_reason, paused_at_ms
+       FROM engine_health WHERE id = 1`,
+  );
   return {
     feedStatus: (row?.feed_status as HealthState['feedStatus']) ?? 'HALT_NEW_ENTRIES',
     reconcileStatus: (row?.reconcile_status as HealthState['reconcileStatus']) ?? 'DIRTY',
     last_scan_ms: row?.last_scan_ms ?? null,
     last_reconcile_ms: row?.last_reconcile_ms ?? null,
     last_error: row?.last_error ?? null,
+    manual_pause: Number(row?.manual_pause ?? 0),
+    pause_reason: row?.pause_reason ?? null,
+    paused_at_ms: row?.paused_at_ms ?? null,
   };
 }
 
@@ -456,6 +475,18 @@ export function updateHealth(db: Db, patch: HealthPatch, nowMs: number): void {
   if (patch.lastError !== undefined) {
     sets.push('last_error = ?');
     params.push(nz(patch.lastError));
+  }
+  if (patch.manualPause !== undefined) {
+    sets.push('manual_pause = ?');
+    params.push(patch.manualPause ? 1 : 0);
+  }
+  if (patch.pauseReason !== undefined) {
+    sets.push('pause_reason = ?');
+    params.push(nz(patch.pauseReason));
+  }
+  if (patch.pausedAtMs !== undefined) {
+    sets.push('paused_at_ms = ?');
+    params.push(nz(patch.pausedAtMs));
   }
   sets.push('updated_at_ms = ?');
   params.push(nowMs);

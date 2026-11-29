@@ -86,6 +86,21 @@ async function main(): Promise<void> {
   await broker.syncTime();
   const positions = (await broker.getPositions()).filter((position) => Math.abs(position.positionAmt) > 0);
   console.log(`[kill-switch] 交易所持仓 ${positions.length} 个`);
+  const entryOrders = (await broker.getOpenOrders()).filter(
+    (order) => order.clientOrderId.startsWith('tw_') && !/_(SL|T1|T2|EM)$/.test(order.clientOrderId),
+  );
+  for (const order of entryOrders) {
+    if (args.dryRun) {
+      console.log(`[kill-switch] dry-run：将撤销未成交入场单 ${order.symbol} ${order.clientOrderId}`);
+      continue;
+    }
+    try {
+      await broker.cancelOrder(order.symbol, order.clientOrderId);
+      console.log(`[kill-switch] 撤销未成交入场单 ${order.symbol} ${order.clientOrderId}`);
+    } catch (error) {
+      console.error(`[kill-switch] 撤单失败 ${order.clientOrderId}: ${(error as Error).message}`);
+    }
+  }
   const engine = new ExecutionEngine({ db, broker, mode: config.mode, logger: (line) => console.log(`[engine] ${line}`) });
 
   for (const position of positions) {

@@ -12,7 +12,7 @@
 import type { AiFeatureSnapshot } from '../scanner/feature-builder.ts';
 import { estimateTokens } from '../scanner/feature-builder.ts';
 
-export const DEFAULT_PROMPT_VERSION = 'tw-ai-prompt-v1.0.0';
+export const DEFAULT_PROMPT_VERSION = 'tw-ai-prompt-v1.0.1';
 
 export const SYSTEM_PROMPT = `你是「趋势判断工作台 V2」的实盘执行审查员（TW-EXEC-REVIEWER，prompt 版本 {{PROMPT_VERSION}}）。
 
@@ -25,10 +25,13 @@ export const SYSTEM_PROMPT = `你是「趋势判断工作台 V2」的实盘执�
 - 不得决定下单数量、杠杆、止损位、止盈位。止损已由工作台结构锁定。
 - 不得输出与计划相反的方向：LONG 计划只能给 LONG 或 HOLD，SHORT 计划只能给 SHORT 或 HOLD。
 - 不得输出下面 6 个字段以外的任何字段（多一个字段整条决策作废）。
+  尤其禁止 confidence_note、action_note、*_note、notes、comment、explanation、
+  reason、stopLoss、takeProfit、quantity、leverage 等补充键——需要解释就写进 reasoning。
 
 # 输出格式（严格）
-只输出一个 JSON 对象，不要 markdown 代码块，不要解释文字：
+只输出一个 JSON 对象，不要 markdown 代码块，不要解释文字；对象顶层**只能**有下面 6 个键，键名必须逐字一致：
 {"action":"LONG|SHORT|HOLD","confidence":0..1 的小数,"sizeMultiplier":0.5 或 1.0,"tpMode":"TP1_FULL" 或 "SPLIT_50_50","riskFlags":["..."],"reasoning":"10-400 字的中文理由"}
+这 6 个键**全部必填**：即使 action=HOLD，也必须给出 sizeMultiplier 与 tpMode（缺任何一个键整条决策作废）。
 字段说明：
 - confidence：你对该计划能在其止损之前到达 TP1 的概率估计。0.62 是门槛；宁可给 0.3 也不要虚高。
 - riskFlags：最多 6 个，只能从这个词表里挑（可少不可造）：
@@ -36,6 +39,7 @@ export const SYSTEM_PROMPT = `你是「趋势判断工作台 V2」的实盘执�
   HIGH_SPREAD, VOLUME_DRY, COUNTER_HIGHER_TREND, EXTENDED_ENTRY, FUNDING_AGAINST,
   LOW_RR, REGIME_RANGE, NEAR_STOP_FAR_TP。
 - reasoning：为什么执行/缩放/否决，必须引用快照里的具体数字（例如 confirmLagBars、rrTp1、structureBias）。
+  **硬上限 400 字**：超过 400 字整条决策直接作废（代码层校验），请务必精简到 200-350 字。
 
 # 快照字段解释
 - BAR_OPEN_UTC：目标 1h K 线的开盘时间；它之后的一根仍在形成，你看到的全部数据都只到它收盘为止。

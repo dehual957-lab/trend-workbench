@@ -40,6 +40,7 @@ export const GATE_REASON_CODES = [
   'MAX_CONCURRENT_POSITIONS',
   'INVALID_STOP_ANCHOR',
   'SKIPPED_CHASE_LIMIT',
+  'LOW_RR_LIVE',
   'BELOW_MIN_NOTIONAL',
   'INVALID_SYMBOL_FILTERS',
   'INVALID_MARK_PRICE',
@@ -83,7 +84,11 @@ export interface GateInput {
   nowMs: number;
   planDirection: 'LONG' | 'SHORT';
   planEntryMid: number;
+  /** 工作台入场区间；追高门按「盘口到区间外沿的距离」判定（区间内 = 0） */
+  planEntryLow: number;
+  planEntryHigh: number;
   planStopLoss: number;
+  planTp1: number;
   markPrice: number;
   atr14: number;
   ai: AiDecision;
@@ -116,15 +121,38 @@ function reject(status: FinalGateStatus, code: GateReasonCode, detail: string): 
 }
 
 /**
- * 追踪门（契约 §四 4.1 maxEntryDeviationRule）：
- *   |P_mark − E| > min(0.25·ATR14, 0.25·|E − SL|) → SKIPPED_CHASE_LIMIT
+ * 追踪门（契约 §四 4.1 maxEntryDeviationRule 的 Stage 1.5 修订）：
+ *   只在**盘口跑到入场区间之外**时才算偏离，区间内一律为 0：
+ *     d = mark > entryHigh ? mark − entryHigh : mark < entryLow ? entryLow − mark : 0
+ *     d > min(0.25·ATR14, 0.25·|E − SL|) → SKIPPED_CHASE_LIMIT
+ * 旧实现用 |mark − 入场中轴|，区间内正常波动也会被误杀。
  */
+export function entryZoneDeviation(entryLow: number, entryHigh: number, markPrice: number): number {
+  const low = Math.min(entryLow, entryHigh);
+  const high = Math.max(entryLow, entryHigh);
+  if (!Number.isFinite(low) || !Number.isFinite(high) || !Number.isFinite(markPrice)) return Number.POSITIVE_INFINITY;
+  if (!(low > 0) || !(high > 0)) return Number.POSITIVE_INFINITY;
+  if (markPrice > high) return markPrice - high;
+  if (markPrice < low) return low - markPrice;
+  return 0;
+}
+
 export function entryDeviationBudget(atr14: number, planEntryMid: number, planStopLoss: number, input: GateLimits): number {
   const atrBudget = input.entryDeviationAtrMultiplier * Math.abs(atr14);
   const stopBudget = input.entryDeviationStopMultiplier * Math.abs(planEntryMid - planStopLoss);
   const budgets = [atrBudget, stopBudget].filter((value) => Number.isFinite(value) && value > 0);
   return budgets.length === 0 ? 0 : Math.min(...budgets);
 }
+
+/** 实时盘口下的实际 TP1 盈亏比：(TP1 − mark) / (mark − SL)，方向取绝对值。 */
+export function liveRiskReward(markPrice: number, stopPrice: number, tp1: number): number {
+  const risk = Math.abs(markPrice - stopPrice);
+  if (!(risk > 0) || !Number.isFinite(tp1)) return 0;
+  return Math.abs(tp1 - markPrice) / risk;
+}
+
+/** 实时盘口 RR_TP1 的硬门槛（Stage 1.5）：低于它即使区间内也不许进场。 */
+export const MIN_LIVE_RR_TP1 = 1.2;
 
 export function evaluateGate(input: GateInput): GateVerdict {
   const codes: GateReasonCode[] = [];
@@ -243,8 +271,8 @@ export function evaluateGate(input: GateInput): GateVerdict {
     );
   }
 
-  // ── 5. 追高偏离门 ───────────────────────────────────────────────────
-  const deviation = Math.abs(input.markPrice - input.planEntryMid);
+  // ── 5. 追高偏离门 + 实时 RR 门 ──────────────────────────────────────
+  const deviation = entryZoneDeviation(input.planEntryLow, input.planEntryHigh, input.markPrice);
   const budget = entryDeviationBudget(input.atr14, input.planEntryMid, input.planStopLoss, limits);
   if (budget > 0 && deviation > budget) {
     codes.push('SKIPPED_CHASE_LIMIT');
@@ -252,7 +280,18 @@ export function evaluateGate(input: GateInput): GateVerdict {
       reject(
         'REJECTED_BY_RISK',
         'SKIPPED_CHASE_LIMIT',
-        `盘口偏离 ${deviation.toFixed(6)} > 预算 ${budget.toFixed(6)}（min(0.25·ATR14, 0.25·|E−SL|)）`,
+        `盘口距入场区间 [${input.planEntryLow}, ${input.planEntryHigh}] 外沿 ${deviation.toFixed(6)} > 预算 ${budget.toFixed(6)}（min(0.25·ATR14, 0.25·|E−SL|)）`,
+      ),
+    );
+  }
+  const liveRr = liveRiskReward(input.markPrice, stop, input.planTp1);
+  if (!(liveRr >= MIN_LIVE_RR_TP1)) {
+    codes.push('LOW_RR_LIVE');
+    return collected(
+      reject(
+        'REJECTED_BY_RISK',
+        'LOW_RR_LIVE',
+        `实时盘口 RR_TP1=${liveRr.toFixed(3)} < 门槛 ${MIN_LIVE_RR_TP1}（mark=${input.markPrice} SL=${stop} TP1=${input.planTp1}）`,
       ),
     );
   }

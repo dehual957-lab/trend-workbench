@@ -3,12 +3,14 @@
  *
  * 检查项：
  *   1. 配置合法性（mode / leverage / 逐仓 / 单向持仓）
- *   2. 时钟偏差（|serverTime − localTime|，LIVE 门槛 2000ms）
- *   3. 余额与 200U 算仓可行性（用 exchangeInfo 的 minNotional 反算还能不能下单）
- *   4. 杠杆与保证金模式（读交易所真实状态，不改）
- *   5. API Key 提现权限（能读到就必须是禁提现；读不到要明确报「未知」）
- *   6. DeepSeek 连通性与 JSON 模式（--skip-ai 可跳）
- *   7. SQLite 可写 + schema 版本
+ *   2. 时钟偏差（RTT 补偿后 |serverTime − localTime|，PASS ≤500ms / WARN >500ms / FAIL >1000ms）
+ *   3. LIVE 模式禁止任何测试钩子 env（TRADE_ENGINE_* 等），出现即 FAIL
+ *   4. 余额与 200U 算仓可行性（用 exchangeInfo 的 minNotional 反算还能不能下单）
+ *   5. 杠杆与保证金模式（读交易所真实状态，不改；LIVE 下无法确认 1× 逐仓直接 FAIL）
+ *   6. 持仓模式（只读；LIVE 下无法确认单向持仓直接 FAIL）
+ *   7. API Key 提现权限（能读到就必须是禁提现；读不到要明确报「未知」）
+ *   8. DeepSeek 连通性与 JSON 模式（--skip-ai 可跳）
+ *   9. SQLite 可写 + schema 版本
  *
  * 退出码：0 = 全通过；1 = 有 FAIL；2 = 有 WARN 但无 FAIL。
  */
@@ -20,6 +22,24 @@ import { DeepSeekClient } from '../src/ai/deepseek-client.ts';
 import { sizePosition } from '../src/risk/position-sizer.ts';
 
 type Level = 'PASS' | 'WARN' | 'FAIL';
+
+/** Stage 1.5 收紧后的时钟门槛（RTT 补偿之后判定）。 */
+export const CLOCK_WARN_MS = 500;
+export const CLOCK_FAIL_MS = 1000;
+
+/**
+ * LIVE 模式下不允许出现的测试钩子：任何 TRADE_ENGINE_*（4 个运维白名单除外）
+ * 以及会改变超时/预算的覆盖项。PAPER 下它们是混沌测试与本地联调的正常手段。
+ */
+export function detectTestHookEnv(env: Record<string, string | undefined>): string[] {
+  const operational = new Set(['TRADE_ENGINE_MODE', 'TRADE_ENGINE_CONFIG', 'TRADE_ENGINE_DB_PATH', 'TRADE_ENGINE_LOG_DIR']);
+  const names = new Set<string>();
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('TRADE_ENGINE_') && !operational.has(key)) names.add(key);
+    if (key === 'BINANCE_HTTP_TIMEOUT_MS' || key === 'DEEPSEEK_MAX_TOKENS' || key === 'DEEPSEEK_TIMEOUT_MS') names.add(key);
+  }
+  return [...names].filter((key) => (env[key] ?? '').length > 0).sort();
+}
 
 interface CheckResult {
   name: string;
@@ -54,6 +74,20 @@ async function main(): Promise<void> {
     add('模式闸门', process.env.CONFIRM_LIVE_TRADING === 'I_UNDERSTAND_THE_RISK' ? 'PASS' : 'FAIL', 'LIVE 需要 CONFIRM_LIVE_TRADING=I_UNDERSTAND_THE_RISK');
   }
 
+  // ── 测试钩子（仅 LIVE 禁止）─────────────────────────────────────────
+  const testHooks = detectTestHookEnv(process.env);
+  if (config.mode === 'LIVE') {
+    add(
+      '测试钩子',
+      testHooks.length === 0 ? 'PASS' : 'FAIL',
+      testHooks.length === 0
+        ? 'LIVE 模式未检测到任何测试钩子 env'
+        : `LIVE 模式禁止测试钩子，检测到: ${testHooks.join(', ')}`,
+    );
+  } else {
+    add('测试钩子', 'PASS', testHooks.length === 0 ? '未设置（PAPER）' : `PAPER 允许: ${testHooks.join(', ')}`);
+  }
+
   // ── SQLite ─────────────────────────────────────────────────────────
   try {
     const db = openDatabase({ filePath: config.dbPath });
@@ -81,11 +115,15 @@ async function main(): Promise<void> {
     add('交易所连通', 'FAIL', (error as Error).message);
   }
 
-  let offsetMs: number | null = null;
   try {
-    offsetMs = await broker.syncTime();
-    const threshold = config.mode === 'LIVE' ? 2000 : 5000;
-    add('时钟偏差', Math.abs(offsetMs) <= threshold ? 'PASS' : 'FAIL', `${offsetMs}ms（阈值 ${threshold}ms）`);
+    const clock = await broker.measureClockOffset();
+    const absMs = Math.abs(clock.offsetMs);
+    const level: Level = absMs > CLOCK_FAIL_MS ? 'FAIL' : absMs > CLOCK_WARN_MS ? 'WARN' : 'PASS';
+    add(
+      '时钟偏差',
+      level,
+      `${clock.offsetMs}ms（RTT 补偿后，rtt=${clock.rttMs}ms；PASS ≤${CLOCK_WARN_MS}ms / WARN >${CLOCK_WARN_MS}ms / FAIL >${CLOCK_FAIL_MS}ms）`,
+    );
   } catch (error) {
     add('时钟偏差', 'FAIL', (error as Error).message);
   }
@@ -118,17 +156,25 @@ async function main(): Promise<void> {
     add('账户余额', 'FAIL', (error as Error).message);
   }
 
+  const liveMode = config.mode === 'LIVE';
   try {
     const positions = await broker.getPositions();
     for (const item of symbols) {
       const position = positions.find((candidate) => candidate.symbol === item.symbol);
-      if (!position) continue;
+      if (!position) {
+        add(
+          `杠杆/保证金 ${item.symbol}`,
+          liveMode ? 'FAIL' : 'WARN',
+          `交易所未返回该标的仓位信息，无法确认 ${config.live.leverage}× ${config.live.marginType}`,
+        );
+        continue;
+      }
       const leverageOk = position.leverage === config.live.leverage;
       const isolated = (position.marginType ?? '').toUpperCase() === 'ISOLATED';
       add(
         `杠杆/保证金 ${item.symbol}`,
-        leverageOk && isolated ? 'PASS' : 'WARN',
-        `leverage=${position.leverage}× marginType=${position.marginType}（期望 ${config.live.leverage}× ISOLATED；守护进程启动时会强制纠正）`,
+        leverageOk && isolated ? 'PASS' : liveMode ? 'FAIL' : 'WARN',
+        `leverage=${position.leverage}× marginType=${position.marginType}（期望 ${config.live.leverage}× ISOLATED${liveMode ? '' : '；守护进程启动时会强制纠正'}）`,
       );
     }
   } catch (error) {
@@ -136,10 +182,20 @@ async function main(): Promise<void> {
   }
 
   try {
-    const dual = await broker.ensurePositionModeOneWay();
-    add('持仓模式', 'PASS', `ONE_WAY（本次 changed=${dual.changed}）`);
+    if (!broker.getPositionMode) throw new Error('当前 broker 不支持只读查询持仓模式');
+    const positionMode = await broker.getPositionMode();
+    const oneWay = positionMode === 'ONE_WAY';
+    add(
+      '持仓模式',
+      oneWay ? 'PASS' : liveMode ? 'FAIL' : 'WARN',
+      `当前=${positionMode}（期望 ONE_WAY${liveMode ? '' : '；守护进程启动时会强制纠正'}）`,
+    );
   } catch (error) {
-    add('持仓模式', 'FAIL', (error as Error).message);
+    add(
+      '持仓模式',
+      liveMode ? 'FAIL' : 'WARN',
+      `无法读取持仓模式（LIVE 下无法确认单向持仓即禁止启动）: ${(error as Error).message}`,
+    );
   }
 
   // ── 提现权限 ───────────────────────────────────────────────────────

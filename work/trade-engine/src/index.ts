@@ -95,7 +95,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   log(`[boot] pid=${process.pid} mode=${config.mode} base=${config.binance.baseUrl} db=${config.dbPath} cfg=${config.configPath}`);
   log(`[boot] ai model=${config.ai.model} base=${config.ai.baseUrl} prompt=${config.ai.promptVersion}`);
   if (config.mode === 'LIVE') {
-    log('[boot] !!! LIVE 模式已确认（CONFIRM_LIVE_TRADING 有效）——Stage 1 不应跑到这里 !!!');
+    log('[boot] LIVE 模式已确认（CONFIRM_LIVE_TRADING 有效，Stage 2）');
   }
 
   const db = openDatabase({ filePath: config.dbPath });
@@ -372,7 +372,10 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       nowMs: Date.now(),
       planDirection: plan.direction,
       planEntryMid: entryMid,
+      planEntryLow: plan.entryLow,
+      planEntryHigh: plan.entryHigh,
       planStopLoss: plan.stopLoss,
+      planTp1: plan.tp1,
       markPrice: referencePrice,
       atr14: feature.snapshot.marketMicrostructure.atr14,
       ai: aiOutcome.decision,
@@ -532,12 +535,18 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     void counterfactual.runOnce().catch((error) => log(`[counterfactual] 异常: ${(error as Error).message}`));
   }, config.live.counterfactual.intervalMs);
 
+  // 长期运行会累积时钟漂移，签名时间戳每 6 小时重新校准一次
+  const clockSyncTimer = setInterval(() => {
+    void broker.syncTime().catch((error) => log(`[clock] 同步失败: ${(error as Error).message}`));
+  }, 6 * 3_600_000);
+
   const shutdown = async (reason: string): Promise<void> => {
     log(`[shutdown] 收到 ${reason}，开始优雅退出`);
     scheduler.stop();
     feed.stop();
     clearInterval(reconcileTimer);
     clearInterval(counterfactualTimer);
+    clearInterval(clockSyncTimer);
     try {
       await reconciler.runCycle('periodic');
     } catch (error) {

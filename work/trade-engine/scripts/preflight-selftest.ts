@@ -28,6 +28,7 @@ interface Scenario {
   expectation: string;
   verify: (output: string) => boolean;
   setup: (mock: MockBinanceServer) => void;
+  env?: Record<string, string>;
 }
 
 const scenarios: Scenario[] = [
@@ -62,6 +63,37 @@ const scenarios: Scenario[] = [
     expectation: '出现 [FAIL] API 提现权限',
     verify: (output) => output.includes('[FAIL] API 提现权限'),
     setup: (mock) => mock.configure({ apiRestrictions: { enableWithdrawals: true, enableFutures: true } }),
+  },
+  {
+    name: 'E-live-test-hook',
+    expectation: 'LIVE + TRADE_ENGINE_RECONCILE_MS → 出现 [FAIL] 测试钩子',
+    verify: (output) => output.includes('[FAIL] 测试钩子'),
+    setup: () => {},
+    env: {
+      TRADE_ENGINE_MODE: 'LIVE',
+      CONFIRM_LIVE_TRADING: 'I_UNDERSTAND_THE_RISK',
+      TRADE_ENGINE_RECONCILE_MS: '500',
+      BINANCE_HTTP_TIMEOUT_MS: '',
+    },
+  },
+  {
+    name: 'F-live-leverage-5x',
+    expectation: 'LIVE + 5× 全仓 → 出现 [FAIL] 杠杆/保证金',
+    verify: (output) => output.includes('[FAIL] 杠杆/保证金'),
+    setup: (mock) => {
+      const internals = mock as unknown as {
+        state: { leverage: Record<string, number>; marginType: Record<string, string> };
+      };
+      internals.state.leverage.ETHUSDT = 5;
+      internals.state.leverage.SOLUSDT = 5;
+      internals.state.marginType.ETHUSDT = 'CROSSED';
+      internals.state.marginType.SOLUSDT = 'CROSSED';
+    },
+    env: {
+      TRADE_ENGINE_MODE: 'LIVE',
+      CONFIRM_LIVE_TRADING: 'I_UNDERSTAND_THE_RISK',
+      BINANCE_HTTP_TIMEOUT_MS: '',
+    },
   },
 ];
 
@@ -119,6 +151,11 @@ for (const scenario of scenarios) {
     TRADE_ENGINE_DB_PATH: path.join(workDir, 'preflight.sqlite'),
     TRADE_ENGINE_LOG_DIR: path.join(workDir, 'logs'),
   };
+  // 传空串表示「把这个钩子从环境里删掉」，避免它干扰其它场景的断言
+  for (const [key, value] of Object.entries(scenario.env ?? {})) {
+    if (value === '') delete env[key];
+    else env[key] = value;
+  }
   const result = await runPreflight(env);
   const passed = !result.timedOut && scenario.verify(result.output);
   fs.mkdirSync(OUT_DIR, { recursive: true });

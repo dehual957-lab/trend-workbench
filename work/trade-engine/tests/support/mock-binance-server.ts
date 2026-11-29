@@ -467,9 +467,31 @@ export class MockBinanceServer {
           res,
           200,
           this.state.orders
-            .filter((order) => order.status === 'NEW' || order.status === 'PARTIALLY_FILLED')
+            .filter(
+              (order) =>
+                (order.status === 'NEW' || order.status === 'PARTIALLY_FILLED') &&
+                order.type !== 'STOP_MARKET' &&
+                order.type !== 'TAKE_PROFIT_MARKET',
+            )
             .map((order) => this.orderPayload(order)),
         );
+      case '/fapi/v1/openAlgoOrders':
+        return this.json(
+          res,
+          200,
+          this.state.orders
+            .filter(
+              (order) =>
+                (order.status === 'NEW' || order.status === 'PARTIALLY_FILLED') &&
+                (order.type === 'STOP_MARKET' || order.type === 'TAKE_PROFIT_MARKET'),
+            )
+            .map((order) => this.algoPayload(order)),
+        );
+      case '/fapi/v1/algoOrder':
+        if (method === 'POST') return this.handleCreateAlgoOrder(url, res);
+        if (method === 'GET') return this.handleQueryAlgoOrder(url, res);
+        if (method === 'DELETE') return this.handleCancelAlgoOrder(url, res);
+        return this.json(res, 405, { code: -1000, msg: 'method not allowed' });
       case '/fapi/v1/order':
         if (method === 'POST') return this.handleCreateOrder(req, url, res);
         if (method === 'GET') return this.handleQueryOrder(url, res);
@@ -710,6 +732,111 @@ export class MockBinanceServer {
       order.updateTime = Date.now();
     }
     return this.json(res, 200, this.orderPayload(order));
+  }
+
+  /** 条件单 payload：与真实 /fapi/v1/algoOrder 的字段名保持一致。 */
+  private algoPayload(order: MockOrder): Record<string, unknown> {
+    return {
+      algoId: order.orderId,
+      clientAlgoId: order.clientOrderId,
+      algoType: 'CONDITIONAL',
+      orderType: order.type,
+      symbol: order.symbol,
+      side: order.side,
+      positionSide: 'BOTH',
+      quantity: String(order.origQty),
+      algoStatus: order.status,
+      triggerPrice: String(order.stopPrice),
+      price: '0',
+      workingType: order.workingType,
+      priceProtect: true,
+      reduceOnly: order.reduceOnly,
+      createTime: order.createdAtMs,
+      updateTime: order.updateTime,
+      actualOrderId: order.executedQty > 0 ? String(order.orderId) : '',
+      actualQty: String(order.executedQty),
+    };
+  }
+
+  private handleCreateAlgoOrder(url: URL, res: http.ServerResponse): void {
+    this.state.counters.orderRequests += 1;
+    const params = url.searchParams;
+    const symbol = params.get('symbol') ?? '';
+    const side = (params.get('side') ?? 'BUY') as 'BUY' | 'SELL';
+    const type = params.get('type') ?? '';
+    const algoType = params.get('algoType') ?? '';
+    const quantity = Number(params.get('quantity') ?? '0');
+    const clientOrderId = params.get('clientAlgoId') ?? `algo-${this.orderSeq}`;
+    const reduceOnly = params.get('reduceOnly') === 'true';
+    const stopPrice = Number(params.get('triggerPrice') ?? '0');
+    const workingType = params.get('workingType');
+
+    if (algoType !== 'CONDITIONAL') return this.json(res, 400, { code: -1102, msg: 'Invalid algoType.' });
+    if (type !== 'STOP_MARKET' && type !== 'TAKE_PROFIT_MARKET') {
+      return this.json(res, 400, { code: -1102, msg: 'Invalid type for algo order.' });
+    }
+    if (this.state.orders.some((order) => order.clientOrderId === clientOrderId)) {
+      this.state.counters.duplicateClientOrderId += 1;
+      return this.json(res, 400, { code: -4015, msg: 'Client order id is duplicated.' });
+    }
+    const config = this.symbols.find((item) => item.symbol === symbol);
+    if (!config) return this.json(res, 400, { code: -1121, msg: 'Invalid symbol.' });
+    if (!(quantity > 0)) return this.json(res, 400, { code: -1102, msg: 'Mandatory parameter quantity was not sent' });
+    if (quantity < config.minQty) return this.json(res, 400, { code: -1013, msg: 'Filter failure: LOT_SIZE' });
+    if (!(stopPrice > 0)) return this.json(res, 400, { code: -1102, msg: 'Mandatory parameter triggerPrice was not sent' });
+    const position = this.positionOf(symbol);
+    if (reduceOnly) {
+      const closable = side === 'SELL' ? position.positionAmt : -position.positionAmt;
+      if (closable <= 0 || quantity > closable + 1e-12) {
+        this.state.counters.rejected += 1;
+        return this.json(res, 400, { code: -2022, msg: 'ReduceOnly Order is rejected.' });
+      }
+    }
+
+    const now = Date.now();
+    const order: MockOrder = {
+      orderId: this.orderSeq++,
+      clientOrderId,
+      symbol,
+      side,
+      type,
+      status: 'NEW',
+      origQty: quantity,
+      executedQty: 0,
+      avgPrice: 0,
+      price: 0,
+      stopPrice,
+      reduceOnly,
+      workingType: workingType ?? null,
+      updateTime: now,
+      createdAtMs: now,
+      filledAtMs: null,
+    };
+    this.state.orders.push(order);
+    this.notifyWaiters();
+    return this.json(res, 200, this.algoPayload(order));
+  }
+
+  private handleQueryAlgoOrder(url: URL, res: http.ServerResponse): void {
+    const clientAlgoId = url.searchParams.get('clientAlgoId');
+    const algoId = url.searchParams.get('algoId');
+    const order = this.state.orders.find(
+      (candidate) =>
+        (clientAlgoId && candidate.clientOrderId === clientAlgoId) || (algoId && String(candidate.orderId) === algoId),
+    );
+    if (!order) return this.json(res, 400, { code: -2013, msg: 'Order does not exist.' });
+    return this.json(res, 200, this.algoPayload(order));
+  }
+
+  private handleCancelAlgoOrder(url: URL, res: http.ServerResponse): void {
+    const clientAlgoId = url.searchParams.get('clientAlgoId');
+    const order = this.state.orders.find((candidate) => candidate.clientOrderId === clientAlgoId);
+    if (!order) return this.json(res, 400, { code: -2011, msg: 'Unknown order sent.' });
+    if (order.status === 'NEW' || order.status === 'PARTIALLY_FILLED') {
+      order.status = 'CANCELED';
+      order.updateTime = Date.now();
+    }
+    return this.json(res, 200, this.algoPayload(order));
   }
 
   /** 把请求 prompt 里的 PLAN dir 回显成动作：让 mock 对任何确定性行情序列都自洽。 */

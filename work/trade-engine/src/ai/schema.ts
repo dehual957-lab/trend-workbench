@@ -123,10 +123,13 @@ export function parseAiDecision(rawText: string): AiParseResult {
   const allowed = new Set(Object.keys(AiDecisionSchema.shape));
   const unexpected = Object.keys(parsed as Record<string, unknown>).filter((key) => !allowed.has(key));
   if (unexpected.length > 0) {
+    const noteLike = unexpected.filter((key) => /(^|_)note$|^notes?$|^comment$|^explanation$/i.test(key));
     return {
       ok: false,
       code: 'UNEXPECTED_FIELD',
-      message: `幻觉字段: ${unexpected.join(',')}（AI 无权输出这些字段）`,
+      message:
+        `幻觉字段: ${unexpected.join(',')}（AI 无权输出这些字段）` +
+        (noteLike.length > 0 ? `；备注类键 ${noteLike.join(',')} 一律非法，解释只能写进 reasoning` : ''),
       raw: candidate.slice(0, 800),
     };
   }

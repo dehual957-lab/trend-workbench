@@ -30,6 +30,7 @@ import {
   type BrokerAdapter,
   type ExchangeSymbolFilters,
   type OrderSnapshot,
+  type UserTrade,
 } from '../brokers/types.ts';
 import { floorToIncrement, halfSlicePassesMinNotional, roundStopForSide, roundTargetForSide } from '../risk/position-sizer.ts';
 import type { TpMode } from '../ai/schema.ts';
@@ -61,8 +62,16 @@ export interface ClosedEvent {
   entryPrice: number;
   exitPrice: number;
   qty: number;
+  /** 毛利（未扣手续费与资金费）；有交易所成交回报时直接取平仓腿 realizedPnl 之和 */
+  grossPnlUsd: number;
+  /** 净盈亏 = 毛利 − 手续费 − 资金费 */
   pnlUsd: number;
   feeUsd: number;
+  fundingUsd: number;
+  /** EXCHANGE = 逐笔成交回填；ESTIMATED = TAKER_FEE_BPS 估算；EXPLICIT = 调用方直接给定 */
+  feeSource: 'EXCHANGE' | 'ESTIMATED' | 'EXPLICIT';
+  /** EXCHANGE = /fapi/v1/income 回填；UNKNOWN = 查询不可用，按 0 计 */
+  fundingSource: 'EXCHANGE' | 'UNKNOWN';
   netPnlBps: number;
   reason: ExitReason;
   nowMs: number;
@@ -112,9 +121,11 @@ export interface SettleIntentInput {
   qty: number;
   reason: ExitReason;
   nowMs: number;
-  /** 可选：交易所回报的手续费；缺省用 TAKER_FEE_BPS 估算 */
+  /** 可选：交易所回报的手续费；缺省先尝试 userTrades 回填，再退回 TAKER_FEE_BPS 估算 */
   feeUsd?: number | null;
   fundingUsd?: number | null;
+  /** 可选：成交的那条退出单 clientOrderId（精确回填该腿手续费） */
+  exitClientOrderId?: string | null;
 }
 
 /** 契约 §4.2-2：tw_{SYM}_{barSec}_{L|S}，长度 ≤ 36 */
@@ -231,9 +242,21 @@ export class ExecutionEngine {
     }
 
     const filledQty = entry.executedQty;
-    const avgPrice = entry.avgPrice > 0 ? entry.avgPrice : request.markPrice;
+    let resolvedEntry = entry;
+    if (!(resolvedEntry.avgPrice > 0) && resolvedEntry.executedQty > 0) {
+      // 市价 RESULT 偶尔 avgPrice=0：再查一次订单拿真实加权均价（账本滑点分析依赖它）
+      const fresh = await this.queryOrderSafe(request.symbol, cid, errors);
+      if (fresh && fresh.executedQty > 0 && fresh.avgPrice > 0) resolvedEntry = fresh;
+    }
+    const avgPrice = resolvedEntry.avgPrice > 0 ? resolvedEntry.avgPrice : request.markPrice;
     const filledAtMs = this.clock();
     updateIntent(this.db, intentId, { state: 'ENTRY_FILLED', netFilledQty: filledQty, avgEntryPrice: avgPrice }, filledAtMs);
+    updateBrokerOrderByClientId(
+      this.db,
+      cid,
+      { filledQty, avgFillPrice: resolvedEntry.avgPrice > 0 ? resolvedEntry.avgPrice : null },
+      filledAtMs,
+    );
 
     // 保护单一律基于实际成交数量
     const protection = await this.protectPosition(intentId, request, cid, filledQty, errors);
@@ -555,6 +578,7 @@ export class ExecutionEngine {
         rawResponseJson: safeJson(order.raw ?? order),
         nowMs,
       });
+      this.recordChildFill(input.clientOrderId, order, nowMs);
       return order;
     } catch (error) {
       if (isUnknownOutcomeError(error)) {
@@ -575,11 +599,23 @@ export class ExecutionEngine {
             rawResponseJson: safeJson(found.raw ?? found),
             nowMs,
           });
+          this.recordChildFill(input.clientOrderId, found, nowMs);
           return found;
         }
       }
       throw error;
     }
+  }
+
+  /** 子单落盘时就带上真实成交量/均价（尚未触发的条件单这两个字段为 0，跳过）。 */
+  private recordChildFill(clientOrderId: string, order: OrderSnapshot, nowMs: number): void {
+    if (!(order.executedQty > 0)) return;
+    updateBrokerOrderByClientId(
+      this.db,
+      clientOrderId,
+      { filledQty: order.executedQty, avgFillPrice: order.avgPrice > 0 ? order.avgPrice : null },
+      nowMs,
+    );
   }
 
   // ── I4：紧急平仓 ─────────────────────────────────────────────────────
@@ -628,6 +664,7 @@ export class ExecutionEngine {
         qty: input.qty,
         reason: input.reason,
         nowMs: input.nowMs,
+        exitClientOrderId: childClientOrderId(intent.client_order_id, 'EMERGENCY_CLOSE'),
       });
       return true;
     } catch (error) {
@@ -706,15 +743,30 @@ export class ExecutionEngine {
     if (!intent) return null;
     if (intent.state === 'CLOSED') return null;
     const direction: 'LONG' | 'SHORT' = intent.side === 'BUY' ? 'LONG' : 'SHORT';
-    const entryPrice = intent.avg_entry_price ?? intent.planned_entry;
+    const storedEntryPrice = intent.avg_entry_price ?? intent.planned_entry;
     const qty = input.qty > 0 ? input.qty : intent.net_filled_qty;
-    if (!(qty > 0) || !(entryPrice > 0) || !(input.exitPrice > 0)) return null;
+    if (!(qty > 0) || !(storedEntryPrice > 0) || !(input.exitPrice > 0)) return null;
+    // 账本里的成交量只能由交易所成交回填决定，不能被单腿回报缩小（SPLIT_50_50 场景）
+    const bookQty = Math.max(qty, intent.net_filled_qty);
 
-    const gross = (input.exitPrice - entryPrice) * qty * (direction === 'LONG' ? 1 : -1);
+    // 真实回填（契约偏差 5 的修正）：先问交易所，再退回估算
+    const accounting = await this.resolveExchangeAccounting(intent, input);
+    // 交易所逐笔成交的加权均价优先于计划价（滑点分析使用）
+    const entryPrice = accounting?.entryVwap ?? storedEntryPrice;
+    const priceGross = (input.exitPrice - entryPrice) * qty * (direction === 'LONG' ? 1 : -1);
+    const gross = accounting?.grossPnlUsd ?? priceGross;
     const notional = (entryPrice + input.exitPrice) * qty;
-    const feeUsd = input.feeUsd ?? (notional * TAKER_FEE_BPS) / 10_000;
-    const net = gross - feeUsd - (input.fundingUsd ?? 0);
-    const notionalBase = entryPrice * qty;
+    const estimatedFee = (notional * TAKER_FEE_BPS) / 10_000;
+    const exchangeFee = accounting?.feeUsd ?? null;
+    const feeUsd = input.feeUsd ?? exchangeFee ?? estimatedFee;
+    const feeSource: 'EXCHANGE' | 'ESTIMATED' | 'EXPLICIT' =
+      input.feeUsd !== undefined && input.feeUsd !== null ? (exchangeFee !== null ? 'EXCHANGE' : 'EXPLICIT') : exchangeFee !== null ? 'EXCHANGE' : 'ESTIMATED';
+    const exchangeFunding = accounting?.fundingUsd ?? null;
+    const fundingUsd = input.fundingUsd ?? exchangeFunding ?? 0;
+    const fundingSource: 'EXCHANGE' | 'UNKNOWN' | 'EXPLICIT' =
+      input.fundingUsd !== undefined && input.fundingUsd !== null ? (exchangeFunding !== null ? 'EXCHANGE' : 'EXPLICIT') : exchangeFunding !== null ? 'EXCHANGE' : 'UNKNOWN';
+    const net = gross - feeUsd - fundingUsd;
+    const notionalBase = entryPrice * bookQty;
     const netPnlBps = notionalBase > 0 ? (net / notionalBase) * 10_000 : 0;
 
     updateIntent(
@@ -722,15 +774,16 @@ export class ExecutionEngine {
       intent.id,
       {
         state: 'CLOSED',
-        netFilledQty: qty,
+        netFilledQty: bookQty,
+        avgEntryPrice: entryPrice,
         realizedPnlUsd: net,
         realizedFeeUsd: feeUsd,
-        realizedFundingUsd: input.fundingUsd ?? 0,
+        realizedFundingUsd: fundingUsd,
       },
       input.nowMs,
     );
 
-    await this.cancelSiblings(intent, intent.client_order_id, input.nowMs);
+    await this.cancelSiblings(intent);
 
     const event: ClosedEvent = {
       intentId: intent.id,
@@ -740,33 +793,177 @@ export class ExecutionEngine {
       entryPrice,
       exitPrice: input.exitPrice,
       qty,
+      grossPnlUsd: gross,
       pnlUsd: net,
       feeUsd,
+      fundingUsd,
+      feeSource,
+      fundingSource: fundingSource === 'EXPLICIT' ? 'EXCHANGE' : fundingSource,
       netPnlBps,
       reason: input.reason,
       nowMs: input.nowMs,
     };
     this.log(
-      `[engine] CLOSED ${intent.symbol} ${direction} qty=${qty} entry=${entryPrice} exit=${input.exitPrice} net=${net.toFixed(4)} (${netPnlBps.toFixed(1)}bps) reason=${input.reason}`,
+      `[engine] CLOSED ${intent.symbol} ${direction} qty=${qty} entry=${entryPrice} exit=${input.exitPrice} gross=${gross.toFixed(4)} fee=${feeUsd.toFixed(6)}(${feeSource}) funding=${fundingUsd.toFixed(6)}(${event.fundingSource}) net=${net.toFixed(4)} (${netPnlBps.toFixed(1)}bps) reason=${input.reason}`,
     );
     if (this.onClosed) await this.onClosed(event);
     return event;
   }
 
+  /**
+   * 从交易所回填真实结算数据：
+   *   - /fapi/v1/userTrades：入场腿 + 出场腿逐笔手续费、平仓腿 realizedPnl 之和
+   *   - /fapi/v1/income(FUNDING_FEE)：持仓期间的资金费（income 为负=付出，取反记成本）
+   * 任何一步不可用都只降级不抛错：结算账必须落库，不能因为查询失败而卡住。
+   */
+  private async resolveExchangeAccounting(
+    intent: IntentRow,
+    input: SettleIntentInput,
+  ): Promise<{
+    feeUsd: number | null;
+    fundingUsd: number | null;
+    grossPnlUsd: number | null;
+    entryVwap: number | null;
+  } | null> {
+    let feeUsd: number | null = null;
+    let grossPnlUsd: number | null = null;
+    let entryVwap: number | null = null;
+
+    if (this.broker.getUserTrades) {
+      try {
+        const trades = await this.broker.getUserTrades(intent.symbol, {
+          startTimeMs: Math.max(0, intent.created_at_ms - 60_000),
+          endTimeMs: input.nowMs + 60_000,
+          limit: 1000,
+        });
+        // futures userTrades 不返回 clientOrderId，只能用本地订单映射里的 exchange_order_id 关联
+        const localOrders = ordersForIntent(this.db, intent.id);
+        const orderIdSet = new Set(
+          localOrders
+            .map((row) => row.exchange_order_id)
+            .filter((orderId): orderId is string => typeof orderId === 'string' && orderId.length > 0),
+        );
+        // 只统计属于本意图的订单，禁止把 60s 窗口内其它订单的盈亏/手续费混算进来
+        const scoped = orderIdSet.size > 0 ? trades.filter((trade) => orderIdSet.has(trade.orderId)) : trades;
+        const entryOrderId = localOrders.find((row) => row.role === 'ENTRY')?.exchange_order_id ?? null;
+        const exitTrades = entryOrderId ? scoped.filter((trade) => trade.orderId !== entryOrderId) : scoped.slice(1);
+        const completeRoundTrip = entryOrderId ? exitTrades.length > 0 : scoped.length >= 2;
+
+        // 按 orderId 汇总真实成交量与加权成交均价（滑点分析与训练标签的唯一可信来源）
+        const perOrder = new Map<string, { qty: number; notional: number }>();
+        for (const trade of scoped) {
+          if (!(trade.qty > 0)) continue;
+          const current = perOrder.get(trade.orderId) ?? { qty: 0, notional: 0 };
+          current.qty += trade.qty;
+          current.notional += trade.price * trade.qty;
+          perOrder.set(trade.orderId, current);
+        }
+        const vwapOf = (orderId: string): number | null => {
+          const stat = perOrder.get(orderId);
+          return stat && stat.qty > 0 ? round6(stat.notional / stat.qty) : null;
+        };
+
+        if (entryOrderId) entryVwap = vwapOf(entryOrderId);
+
+        // 每张单的真实成交量 / 均价 / 手续费写回 broker_orders
+        for (const row of localOrders) {
+          if (!row.exchange_order_id) continue;
+          const stat = perOrder.get(row.exchange_order_id);
+          if (!stat || !(stat.qty > 0)) continue;
+          const rowTrades = scoped.filter((trade) => trade.orderId === row.exchange_order_id);
+          const rowFee = await this.sumFeesInUsd(rowTrades);
+          updateBrokerOrderByClientId(
+            this.db,
+            row.client_order_id,
+            {
+              filledQty: round6(stat.qty),
+              avgFillPrice: round6(stat.notional / stat.qty),
+              ...(rowFee !== null ? { feeUsd: rowFee } : {}),
+            },
+            input.nowMs,
+          );
+        }
+
+        if (completeRoundTrip) {
+          const feeUsdTotal = await this.sumFeesInUsd(scoped);
+          if (feeUsdTotal === null) {
+            this.log(`[engine] 手续费资产无法折算为 USDT，按 ${TAKER_FEE_BPS}bps 估算口径记账`);
+          } else {
+            feeUsd = feeUsdTotal;
+          }
+          grossPnlUsd = round6(scoped.reduce((sum, trade) => sum + trade.realizedPnl, 0));
+        }
+        this.log(
+          `[engine] 成交回填 ${intent.symbol} trades=${scoped.length}/${trades.length} exitTrades=${exitTrades.length} fee=${feeUsd === null ? 'n/a' : feeUsd} gross=${grossPnlUsd === null ? 'n/a' : grossPnlUsd} entryVwap=${entryVwap === null ? 'n/a' : entryVwap}`,
+        );
+      } catch (error) {
+        this.log(`[engine] userTrades 回填失败（${describeError(error)}），手续费按 ${TAKER_FEE_BPS}bps 估算`);
+      }
+    }
+
+    let fundingUsd: number | null = null;
+    if (this.broker.getIncome) {
+      try {
+        const rows = await this.broker.getIncome({
+          symbol: intent.symbol,
+          incomeType: 'FUNDING_FEE',
+          startTimeMs: intent.created_at_ms,
+          endTimeMs: input.nowMs,
+          limit: 1000,
+        });
+        fundingUsd = round6(-rows.reduce((sum, row) => sum + row.income, 0));
+        this.log(`[engine] 资金费回填 ${intent.symbol} records=${rows.length} funding=${fundingUsd}`);
+      } catch (error) {
+        this.log(`[engine] income(FUNDING_FEE) 回填失败（${describeError(error)}），资金费按 0 计`);
+      }
+    }
+
+    if (feeUsd === null && fundingUsd === null && grossPnlUsd === null && entryVwap === null) return null;
+    return { feeUsd, fundingUsd, grossPnlUsd, entryVwap };
+  }
+
+  /** 把一组成交的手续费折算成 USDT；任一资产报价不可得时返回 null（调用方退回估算）。 */
+  private async sumFeesInUsd(trades: UserTrade[]): Promise<number | null> {
+    const byAsset = new Map<string, number>();
+    for (const trade of trades) {
+      if (!(trade.commission > 0)) continue;
+      const asset = trade.commissionAsset || 'USDT';
+      byAsset.set(asset, (byAsset.get(asset) ?? 0) + trade.commission);
+    }
+    let total = 0;
+    for (const [asset, amount] of byAsset) {
+      const price = await this.assetPriceUsd(asset);
+      if (price === null) return null;
+      total += amount * price;
+    }
+    return round6(total);
+  }
+
+  /** BNB 抵扣等非 USDT 手续费按 XUSDT 标记价折算。 */
+  private async assetPriceUsd(asset: string): Promise<number | null> {
+    if (asset === 'USDT' || asset === 'USDC' || asset === 'BUSD' || asset === 'FDUSD') return 1;
+    try {
+      const index = await this.broker.getPremiumIndex(`${asset}USDT`);
+      return index.markPrice > 0 ? index.markPrice : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** 契约 §4.2-5：任一退出单完全平仓后，立刻撤销残余兄弟挂单。 */
-  private async cancelSiblings(intent: IntentRow, cidBase: string, nowMs: number): Promise<void> {
+  private async cancelSiblings(intent: IntentRow): Promise<void> {
     const locals = openOrdersForIntent(this.db, intent.id);
     for (const row of locals) {
       if (row.role === 'ENTRY') continue;
       try {
+        // 先撤单、拿到交易所确认，再标记本地状态；时间戳取确认时刻而不是平仓时刻
         await this.broker.cancelOrder(intent.symbol, row.client_order_id);
-        updateBrokerOrderByClientId(this.db, row.client_order_id, { status: 'CANCELED' }, nowMs);
+        updateBrokerOrderByClientId(this.db, row.client_order_id, { status: 'CANCELED' }, this.clock());
       } catch (error) {
         const message = describeError(error);
         this.log(`[engine] 撤销兄弟单失败 ${row.client_order_id}: ${message}（交由 reconciler 清理）`);
       }
     }
-    void cidBase;
   }
 
   async queryOrderSafe(symbol: string, clientOrderId: string, errors: string[]): Promise<OrderSnapshot | null> {
@@ -803,4 +1000,8 @@ function safeJson(value: unknown): string | null {
   } catch {
     return null;
   }
+}
+
+function round6(value: number): number {
+  return Number(value.toFixed(6));
 }

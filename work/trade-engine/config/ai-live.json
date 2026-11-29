@@ -2,6 +2,7 @@
   "configVersion": "v1",
   "mode": "PAPER",
   "accountEquityUsd": 200,
+  "equitySource": "EXCHANGE",
   "leverage": 1,
   "marginType": "ISOLATED",
   "positionMode": "ONE_WAY",
@@ -43,7 +44,7 @@
     "temperature": 0.1,
     "maxTokens": 800,
     "timeoutMs": 15000,
-    "promptVersion": "tw-ai-prompt-v1.0.0",
+    "promptVersion": "tw-ai-prompt-v1.0.1",
     "schemaVersion": "v1",
     "maxFeatureTokens": 2500
   },

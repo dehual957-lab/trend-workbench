@@ -6,6 +6,8 @@
  *   --decide [--mode replay|live]     用真实 DeepSeek 产出 ai_decisions（含至少一条 HOLD）
  *   --execute --decision-id N         按某条 EXECUTED 决策在 Testnet 真实下单并挂保护单
  *   --drill                           链路演练：最小名义价值下单 + 保护单（决策行显式标注 DRILL）
+ *   --live-micro-drill                实盘点火：SOLUSDT 最小名义（≤10 USDT）开仓 → 保护单 → 立即平仓，
+ *                                     硬编码符号与名义上限，只允许 LIVE + 生产域名
  *   --receipts --intent-id N          打印本地订单映射 + 交易所原始回执
  *   --flatten                         市价平掉全部持仓
  *
@@ -15,7 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { loadConfig, enabledSymbols } from '../src/config.ts';
+import { loadConfig, enabledSymbols, PRODUCTION_HOST } from '../src/config.ts';
 import { openDatabase } from '../src/db/client.ts';
 import { migrate } from '../src/db/migrations.ts';
 import * as ledger from '../src/db/ledger.ts';
@@ -108,7 +110,7 @@ function setup() {
         maeBps: null,
         settledAtMs: event.nowMs,
       });
-      log(`[linkup] 平仓结算 ${event.symbol} net=${event.pnlUsd.toFixed(4)} (${event.netPnlBps.toFixed(1)}bps)`);
+      log(`[linkup] 平仓结算 ${event.symbol} gross=${event.grossPnlUsd.toFixed(4)} fee=${event.feeUsd.toFixed(6)}(${event.feeSource}) funding=${event.fundingUsd.toFixed(6)}(${event.fundingSource}) net=${event.pnlUsd.toFixed(4)} (${event.netPnlBps.toFixed(1)}bps)`);
     },
   });
   const reconciler = new Reconciler({ db, broker, engine, logger: log, alert: (level, title, detail) => log(`[alert][${level}] ${title} :: ${detail}`) });
@@ -133,6 +135,249 @@ async function printStatus(broker: BinanceFuturesBroker): Promise<void> {
   );
 }
 
+// ── 实盘最小仓位点火（硬编码敞口上限，不触碰全局安全门）──────────────
+/** 只允许这一个标的与这一个名义上限；不要在运行时放宽。 */
+const LIVE_MICRO_SYMBOL = 'SOLUSDT';
+const LIVE_MICRO_MAX_NOTIONAL_USD = 10;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function runLiveMicroDrill(ctx: ReturnType<typeof setup>): Promise<void> {
+  const { config, db, broker, engine, reconciler } = ctx;
+  if (config.mode !== 'LIVE') {
+    throw new Error('--live-micro-drill 只允许在 LIVE 模式下运行（当前 mode=' + config.mode + '）');
+  }
+  if (config.binance.baseUrl !== `https://${PRODUCTION_HOST}`) {
+    throw new Error(`--live-micro-drill 必须指向生产域名 ${PRODUCTION_HOST}，当前 ${config.binance.baseUrl}`);
+  }
+
+  const symbol = LIVE_MICRO_SYMBOL;
+  const positions = await broker.getPositions();
+  const openPositions = positions.filter((position) => Math.abs(position.positionAmt) > 0);
+  if (openPositions.length > 0) {
+    throw new Error(
+      `账户已有持仓，拒绝点火：${openPositions.map((position) => `${position.symbol}:${position.positionAmt}`).join(', ')}`,
+    );
+  }
+  const openOrders = await broker.getOpenOrders();
+  if (openOrders.length > 0) {
+    throw new Error(`账户已有 ${openOrders.length} 张挂单，拒绝点火（先人工清空）`);
+  }
+
+  const symbolPosition = positions.find((position) => position.symbol === symbol);
+  const leverageOk = symbolPosition?.leverage === config.live.leverage;
+  const isolated = (symbolPosition?.marginType ?? '').toUpperCase() === 'ISOLATED';
+  if (!leverageOk || !isolated) {
+    throw new Error(
+      `${symbol} 杠杆/保证金未确认为 ${config.live.leverage}× ISOLATED（leverage=${symbolPosition?.leverage} marginType=${symbolPosition?.marginType}）`,
+    );
+  }
+  const positionMode = await broker.getPositionMode?.();
+  if (positionMode !== 'ONE_WAY') {
+    throw new Error(`${symbol} 持仓模式=${positionMode ?? 'UNKNOWN'}，要求 ONE_WAY`);
+  }
+
+  const filter = (await broker.getSymbolFilters([symbol])).get(symbol)!;
+  const premium = await broker.getPremiumIndex(symbol);
+  const book = await broker.getBookTicker(symbol);
+  const markPrice = book.bidPrice > 0 && book.askPrice > 0 ? (book.bidPrice + book.askPrice) / 2 : premium.markPrice;
+  const qty = Math.max(
+    floorToIncrement(filter.minQty, filter.stepSize),
+    ceilToIncrement(filter.minNotional / markPrice, filter.stepSize),
+  );
+  const notionalUsd = qty * markPrice;
+  if (!(notionalUsd > 0) || notionalUsd > LIVE_MICRO_MAX_NOTIONAL_USD) {
+    throw new Error(
+      `最小可下单名义 ${notionalUsd.toFixed(4)} USDT 超过硬上限 ${LIVE_MICRO_MAX_NOTIONAL_USD} USDT，拒绝点火`,
+    );
+  }
+
+  const direction: 'LONG' = 'LONG';
+  const stopPrice = roundStopForSide(direction, markPrice * (1 - 0.01), filter.tickSize);
+  const tp1 = roundTargetForSide(direction, markPrice * (1 + 0.02), filter.tickSize);
+  const barSec = Math.floor(Date.now() / 1000);
+  const riskUsd = qty * Math.abs(markPrice - stopPrice);
+
+  const createdAtMs = Date.now();
+  const inserted = ledger.insertDecision(db, {
+    decisionHash: `live-micro-drill-${Date.now()}`,
+    symbol,
+    timeframe: '1h',
+    closedBarTimeMs: barSec * 1000,
+    modelId: 'linkup-drill',
+    promptVersion: config.ai.promptVersion,
+    latencyMs: 0,
+    planDirection: direction,
+    planEntryMid: markPrice,
+    planStopLoss: stopPrice,
+    planTp1: tp1,
+    planTp2: null,
+    inputSnapshotJson: JSON.stringify({
+      drill: 'LIVE_MICRO_DRILL',
+      symbol,
+      markPrice,
+      bid: book.bidPrice,
+      ask: book.askPrice,
+      qty,
+      notionalUsd,
+      maxNotionalUsd: LIVE_MICRO_MAX_NOTIONAL_USD,
+    }),
+    rawResponseText: null,
+    aiAction: direction,
+    aiConfidence: 1,
+    aiSizeMultiplier: 1,
+    aiTpMode: 'TP1_FULL',
+    aiRiskFlagsJson: JSON.stringify(['LIVE_MICRO_DRILL']),
+    aiReasoning:
+      'LIVE MICRO DRILL：仅用于验证实盘签名、1× 逐仓、服务器端 STOP_MARKET 与平仓撤单链路，不代表模型判断，也不计入策略统计。',
+    finalGateStatus: 'EXECUTED',
+    rejectReason: 'DRILL_MODE: live-micro-drill 由脚本构造，非 DeepSeek 输出',
+    createdAtMs,
+  });
+
+  log(
+    `[live-drill] 计划 symbol=${symbol} direction=${direction} mark=${markPrice} qty=${qty} notional=${notionalUsd.toFixed(4)} USDT stop=${stopPrice} tp1=${tp1}`,
+  );
+
+  await reconciler.runStartup();
+  const outcome = await engine.execute({
+    decisionId: inserted.id,
+    symbol,
+    direction,
+    markPrice,
+    qty,
+    stopPrice,
+    tp1,
+    tp2: null,
+    tpMode: 'TP1_FULL',
+    filters: filter,
+    riskUsd,
+    barSec,
+  });
+  log(`[live-drill] 执行结果 ${outcome.status}: ${outcome.detail}`);
+
+  if (!outcome.intentId || outcome.status !== 'PROTECTED') {
+    // 只要成交了就必须试图平掉，绝不留裸仓
+    if (outcome.intentId && outcome.filledQty > 0) {
+      await engine.flattenPosition({
+        intentId: outcome.intentId,
+        symbol,
+        direction,
+        qty: outcome.filledQty,
+        reason: 'EMERGENCY_CLOSE',
+        nowMs: Date.now(),
+      });
+    }
+    throw new Error(`点火未拿到完整保护：status=${outcome.status} detail=${outcome.detail}`);
+  }
+
+  const intentId = outcome.intentId;
+  const localOrders = ledger.ordersForIntent(db, intentId);
+  const exchangeOrders: Record<string, unknown> = {};
+  for (const row of localOrders) {
+    exchangeOrders[row.role] = await broker.queryOrder(symbol, row.client_order_id).catch(() => null);
+  }
+  await sleep(2000);
+  const protectedOrders = await broker.getOpenOrders(symbol);
+  const protectedPosition = (await broker.getPositions(symbol)).find((position) => Math.abs(position.positionAmt) > 0) ?? null;
+
+  // 立即平仓并撤销兄弟挂单（走同一条 reduceOnly 路径）
+  const flattened = await engine.flattenPosition({
+    intentId,
+    symbol,
+    direction,
+    qty: outcome.filledQty,
+    reason: 'MANUAL',
+    nowMs: Date.now(),
+  });
+  await sleep(1500);
+
+  let remainingPositionAmt =
+    (await broker.getPositions(symbol)).find((position) => position.symbol === symbol)?.positionAmt ?? 0;
+  let remainingOrders = await broker.getOpenOrders(symbol);
+  if (Math.abs(remainingPositionAmt) > 0 || remainingOrders.length > 0) {
+    await broker.cancelAllOpenOrders(symbol).catch(() => {});
+    await sleep(1000);
+    remainingPositionAmt =
+      (await broker.getPositions(symbol)).find((position) => position.symbol === symbol)?.positionAmt ?? 0;
+    remainingOrders = await broker.getOpenOrders(symbol);
+  }
+
+  const closedIntent = ledger.getIntent(db, intentId);
+  const closedOrders = ledger.ordersForIntent(db, intentId);
+  const userTrades = await broker.getUserTrades?.(symbol, {
+    startTimeMs: createdAtMs - 60_000,
+    endTimeMs: Date.now(),
+    limit: 1000,
+  });
+
+  const evidence = {
+    generatedAt: new Date().toISOString(),
+    mode: config.mode,
+    baseUrl: config.binance.baseUrl,
+    symbol,
+    decisionId: inserted.id,
+    intentId,
+    notionalUsd,
+    maxNotionalUsd: LIVE_MICRO_MAX_NOTIONAL_USD,
+    outcome,
+    receiptsBeforeClose: { localOrders, exchangeOrders, openOrders: protectedOrders, position: protectedPosition },
+    flattened,
+    final: {
+      remainingPositionAmt,
+      remainingOrders,
+      intent: closedIntent
+        ? {
+            state: closedIntent.state,
+            realizedPnlUsd: closedIntent.realized_pnl_usd,
+            realizedFeeUsd: closedIntent.realized_fee_usd,
+            realizedFundingUsd: closedIntent.realized_funding_usd,
+          }
+        : null,
+      localOrders: closedOrders,
+      userTrades: userTrades ?? null,
+    },
+  };
+
+  const outDir = path.resolve(config.engineRoot, 'logs', 'linkup');
+  fs.mkdirSync(outDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const file = path.join(outDir, `live-micro-drill-${stamp}.json`);
+  fs.writeFileSync(file, JSON.stringify(evidence, null, 2), 'utf8');
+
+  if (!flattened || Math.abs(remainingPositionAmt) > 0) {
+    throw new Error(`平仓未完成：flattened=${flattened} positionAmt=${remainingPositionAmt}（必须人工介入）`);
+  }
+  if (remainingOrders.length > 0) {
+    throw new Error(`仍有 ${remainingOrders.length} 张挂单未撤销`);
+  }
+  if (!(Number(closedIntent?.realized_fee_usd ?? 0) > 0)) {
+    log('[live-drill] WARN 真实手续费未回填（可能尚未结算），请检查 userTrades 与账本');
+  }
+
+  console.log(
+    JSON.stringify(
+      {
+        evidenceFile: file,
+        symbol,
+        notionalUsd,
+        filledQty: outcome.filledQty,
+        avgEntryPrice: outcome.avgEntryPrice,
+        stopLossOrderId: outcome.stopLossOrderId,
+        tpOrders: outcome.tpOrders,
+        nakedMs: outcome.nakedMs,
+        realizedPnlUsd: closedIntent?.realized_pnl_usd ?? null,
+        realizedFeeUsd: closedIntent?.realized_fee_usd ?? null,
+        realizedFundingUsd: closedIntent?.realized_funding_usd ?? null,
+        positionAmtAfter: remainingPositionAmt,
+        openOrdersAfter: remainingOrders.length,
+      },
+      null,
+      2,
+    ),
+  );
+}
+
 async function run(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const { config, db, broker, deepseek, riskLedger, engine, reconciler } = setup();
@@ -141,6 +386,12 @@ async function run(): Promise<void> {
 
   if (args.command === 'status') {
     await printStatus(broker);
+    db.close();
+    return;
+  }
+
+  if (args.command === 'live-micro-drill') {
+    await runLiveMicroDrill({ config, db, broker, deepseek, riskLedger, engine, reconciler });
     db.close();
     return;
   }
@@ -174,16 +425,42 @@ async function run(): Promise<void> {
 
   if (args.command === 'receipts') {
     if (!args.intentId) throw new Error('需要 --intent-id');
+    const intent = ledger.getIntent(db, args.intentId);
+    if (!intent) throw new Error(`意图 ${args.intentId} 不存在`);
     const rows = ledger.ordersForIntent(db, args.intentId);
     const payload: unknown[] = [];
     for (const row of rows) {
-      const live = await broker.queryOrder(row.client_order_id.split('_').slice(0, 4).join('_'), row.client_order_id).catch(() => null);
+      const live = await broker.queryOrder(intent.symbol, row.client_order_id).catch(() => null);
       payload.push({
+        role: row.role,
+        clientOrderId: row.client_order_id,
         local: row,
         exchange: live,
+        // 交易所原始回执：STOP_MARKET 的 workingType=MARK_PRICE / reduceOnly=true 都在这里
+        exchangeRaw: live?.raw ?? null,
       });
     }
-    console.log(JSON.stringify({ intentId: args.intentId, orders: payload }, null, 2));
+    console.log(
+      JSON.stringify(
+        {
+          intentId: args.intentId,
+          symbol: intent.symbol,
+          intent: {
+            state: intent.state,
+            side: intent.side,
+            plannedEntry: intent.planned_entry,
+            netFilledQty: intent.net_filled_qty,
+            avgEntryPrice: intent.avg_entry_price,
+            realizedPnlUsd: intent.realized_pnl_usd,
+            realizedFeeUsd: intent.realized_fee_usd,
+            realizedFundingUsd: intent.realized_funding_usd,
+          },
+          orders: payload,
+        },
+        null,
+        2,
+      ),
+    );
     db.close();
     return;
   }
@@ -258,7 +535,10 @@ async function run(): Promise<void> {
           nowMs: Date.now(),
           planDirection: plan.direction,
           planEntryMid: entryMid,
+          planEntryLow: plan.entryLow,
+          planEntryHigh: plan.entryHigh,
           planStopLoss: plan.stopLoss,
+          planTp1: plan.tp1,
           markPrice: referencePrice,
           atr14: feature.snapshot.marketMicrostructure.atr14,
           ai: aiOutcome.decision,
@@ -499,7 +779,36 @@ async function run(): Promise<void> {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const file = path.join(outDir, `${args.command}-${stamp}.json`);
     fs.writeFileSync(file, JSON.stringify({ outcome, receipts }, null, 2), 'utf8');
-    console.log(JSON.stringify({ outcome, receiptsFile: file, outcomeSummary: { status: outcome.status, filledQty: outcome.filledQty, avgEntryPrice: outcome.avgEntryPrice, stopLossOrderId: outcome.stopLossOrderId, tpOrders: outcome.tpOrders, nakedMs: outcome.nakedMs } }, null, 2));
+    const stopLossSnapshot = (receipts.exchangeOrders as Record<string, { raw?: unknown; clientOrderId?: string; type?: string; workingType?: string | null; reduceOnly?: boolean; stopPrice?: number; status?: string } | null> | undefined)?.STOP_LOSS ?? null;
+    console.log(
+      JSON.stringify(
+        {
+          outcome,
+          receiptsFile: file,
+          outcomeSummary: {
+            status: outcome.status,
+            filledQty: outcome.filledQty,
+            avgEntryPrice: outcome.avgEntryPrice,
+            stopLossOrderId: outcome.stopLossOrderId,
+            tpOrders: outcome.tpOrders,
+            nakedMs: outcome.nakedMs,
+          },
+          stopLossReceipt: stopLossSnapshot
+            ? {
+                clientOrderId: stopLossSnapshot.clientOrderId,
+                type: stopLossSnapshot.type,
+                workingType: stopLossSnapshot.workingType,
+                reduceOnly: stopLossSnapshot.reduceOnly,
+                stopPrice: stopLossSnapshot.stopPrice,
+                status: stopLossSnapshot.status,
+                raw: stopLossSnapshot.raw ?? null,
+              }
+            : null,
+        },
+        null,
+        2,
+      ),
+    );
     db.close();
     return;
   }

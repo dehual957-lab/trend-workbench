@@ -3,7 +3,15 @@ import test from 'node:test';
 
 import { openDatabase } from '../src/db/client.ts';
 import { migrate } from '../src/db/migrations.ts';
-import { RiskLedger, entryDeviationBudget, evaluateGate, type GateInput, type RiskSnapshot } from '../src/risk/guard.ts';
+import {
+  RiskLedger,
+  entryDeviationBudget,
+  entryZoneDeviation,
+  evaluateGate,
+  liveRiskReward,
+  type GateInput,
+  type RiskSnapshot,
+} from '../src/risk/guard.ts';
 import { sizePosition, type SizeResult, type SymbolFilters } from '../src/risk/position-sizer.ts';
 
 const FILTERS: SymbolFilters = {
@@ -71,7 +79,10 @@ function gate(overrides: Partial<GateInput> = {}): GateInput {
     nowMs: 1_764_400_000_000,
     planDirection: 'LONG',
     planEntryMid: 3475.25,
+    planEntryLow: 3473.5,
+    planEntryHigh: 3477.0,
     planStopLoss: 3408.34,
+    planTp1: 3570,
     markPrice: 3472.21,
     atr14: 32.8,
     ai: AI_OK,
@@ -153,11 +164,38 @@ test('止损锚定：LONG 止损必须在入场中轴与标记价下方', () => 
   assert.equal(badShort.reason, 'INVALID_STOP_ANCHOR');
 });
 
-test('追高偏离门：|P_mark − E| > min(0.25·ATR, 0.25·|E−SL|) → SKIPPED_CHASE_LIMIT', () => {
+test('追高偏离门：盘口距入场区间外沿 > min(0.25·ATR, 0.25·|E−SL|) → SKIPPED_CHASE_LIMIT', () => {
   assert.equal(entryDeviationBudget(32.8, 3475.25, 3408.34, LIMITS), 8.2);
+  // 区间 [3473.5, 3477]，盘口 3490 → 距外沿 13 > 8.2
   const verdict = evaluateGate(gate({ markPrice: 3490 }));
   assert.equal(verdict.reason, 'SKIPPED_CHASE_LIMIT');
   assert.match(verdict.detail, /预算 8\.2/);
+});
+
+test('偏离门修订：盘口在入场区间内时距离恒为 0（不会因为离中轴远而被误杀）', () => {
+  assert.equal(entryZoneDeviation(3400, 3500, 3472.21), 0);
+  assert.equal(entryZoneDeviation(3400, 3500, 3520), 20);
+  assert.equal(entryZoneDeviation(3400, 3500, 3380), 20);
+  // 旧口径 |3472.21 − 3450| = 22.21 会被拦；新口径区间内 = 0，应当放行
+  const verdict = evaluateGate(
+    gate({ planEntryMid: 3450, planEntryLow: 3400, planEntryHigh: 3500, markPrice: 3472.21, planTp1: 3570 }),
+  );
+  assert.equal(verdict.status, 'EXECUTED');
+});
+
+test('偏离门修订：区间外但未超预算 → 放行', () => {
+  const verdict = evaluateGate(gate({ markPrice: 3482, planTp1: 3590 }));
+  assert.equal(verdict.status, 'EXECUTED', '外沿 5 < 预算 8.2，应当放行');
+});
+
+test('实时 RR 门：盘口算出的 RR_TP1 < 1.2 → LOW_RR_LIVE', () => {
+  assert.equal(liveRiskReward(100, 90, 112), 1.2);
+  // (3540 − 3472.21) / (3472.21 − 3408.34) = 1.06 < 1.2
+  const verdict = evaluateGate(gate({ planTp1: 3540 }));
+  assert.equal(verdict.status, 'REJECTED_BY_RISK');
+  assert.equal(verdict.reason, 'LOW_RR_LIVE');
+  const edge = evaluateGate(gate({ planTp1: 3605 })); // 2.08 倍止损距离，RR≈2.08
+  assert.equal(edge.status, 'EXECUTED');
 });
 
 test('算仓失败（minNotional）→ REJECTED_BY_RISK 且 reason 为 sizer 的码', () => {

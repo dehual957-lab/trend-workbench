@@ -19,11 +19,13 @@ import {
   type BrokerAdapter,
   type CreateOrderRequest,
   type ExchangeSymbolFilters,
+  type IncomeRecord,
   type Kline,
   type OrderSnapshot,
   type PositionSideMode,
   type PositionSnapshot,
   type PremiumIndex,
+  type UserTrade,
   type WorkingType,
 } from './types.ts';
 
@@ -103,6 +105,27 @@ export function normalizeOrder(raw: Record<string, unknown>): OrderSnapshot {
   };
 }
 
+/** /fapi/v1/algoOrder 的响应（条件单在 2026 年起不再接受 /fapi/v1/order）。 */
+export function normalizeAlgoOrder(raw: Record<string, unknown>): OrderSnapshot {
+  return {
+    symbol: String(raw.symbol ?? ''),
+    clientOrderId: String(raw.clientAlgoId ?? ''),
+    exchangeOrderId: raw.algoId === undefined ? null : String(raw.algoId),
+    side: String(raw.side ?? 'BUY') === 'SELL' ? 'SELL' : 'BUY',
+    type: String(raw.orderType ?? 'STOP_MARKET'),
+    status: String(raw.algoStatus ?? 'NEW'),
+    origQty: num(raw.quantity),
+    executedQty: num(raw.actualQty),
+    avgPrice: 0,
+    price: num(raw.price),
+    stopPrice: num(raw.triggerPrice),
+    reduceOnly: Boolean(raw.reduceOnly),
+    workingType: raw.workingType === undefined ? null : String(raw.workingType),
+    updateTimeMs: num(raw.updateTime ?? raw.createTime, Date.now()),
+    raw,
+  };
+}
+
 export class BinanceFuturesBroker implements BrokerAdapter {
   readonly name = 'binance-usdm-futures';
   readonly mode: 'PAPER' | 'LIVE';
@@ -153,10 +176,25 @@ export class BinanceFuturesBroker implements BrokerAdapter {
     return crypto.createHmac('sha256', this.apiSecret).update(query).digest('hex');
   }
 
-  async syncTime(): Promise<number> {
+  /**
+   * 测量与交易所的时钟偏差，**扣除往返延迟**：
+   *   offset = serverTime − (t0 + rtt/2)
+   * 直接用「收到响应后的本地时间」会把半个 RTT 算进偏差里（Testnet 实测 200–300ms，
+   * 网络抖动大时可达 1s+），500ms/1000ms 的新门槛下必须做 RTT 补偿。
+   */
+  async measureClockOffset(): Promise<{ offsetMs: number; rttMs: number }> {
+    const startedAt = this.now();
     const serverTime = await this.getServerTimeMs();
-    this.timeOffsetMs = serverTime - this.now();
-    return this.timeOffsetMs;
+    const finishedAt = this.now();
+    const rttMs = Math.max(0, finishedAt - startedAt);
+    const offsetMs = Math.round(serverTime - (startedAt + rttMs / 2));
+    this.timeOffsetMs = offsetMs;
+    return { offsetMs, rttMs };
+  }
+
+  async syncTime(): Promise<number> {
+    const { offsetMs } = await this.measureClockOffset();
+    return offsetMs;
   }
 
   get currentTimeOffsetMs(): number {
@@ -323,7 +361,21 @@ export class BinanceFuturesBroker implements BrokerAdapter {
   async getOpenOrders(symbol?: string): Promise<OrderSnapshot[]> {
     const params: Record<string, ParamValue> = symbol ? { symbol } : {};
     const rows = await this.request<Array<Record<string, unknown>>>('GET', '/fapi/v1/openOrders', params, { signed: true });
-    return (Array.isArray(rows) ? rows : []).map(normalizeOrder);
+    const normal = (Array.isArray(rows) ? rows : []).map(normalizeOrder);
+    return [...normal, ...(await this.getOpenAlgoOrders(symbol))];
+  }
+
+  /** 条件单（STOP_MARKET / TAKE_PROFIT_MARKET）在 /fapi/v1/openAlgoOrders 里。 */
+  async getOpenAlgoOrders(symbol?: string): Promise<OrderSnapshot[]> {
+    const params: Record<string, ParamValue> = symbol ? { symbol } : {};
+    try {
+      const rows = await this.request<Array<Record<string, unknown>>>('GET', '/fapi/v1/openAlgoOrders', params, { signed: true });
+      return (Array.isArray(rows) ? rows : []).map(normalizeAlgoOrder);
+    } catch (error) {
+      // 没有该端点的环境（老版本 / 本地仿真）退化为「无条件单」，不阻断对账
+      if (error instanceof BrokerError && (error.httpStatus === 404 || error.code === -2013)) return [];
+      throw error;
+    }
   }
 
   async getKlines(symbol: string, interval: '1h' | '4h' | '5m', limit: number, endTimeMs?: number): Promise<Kline[]> {
@@ -383,7 +435,67 @@ export class BinanceFuturesBroker implements BrokerAdapter {
     };
   }
 
+  // ── 成交与资金流水（结算回填）─────────────────────────────────────────
+
+  async getUserTrades(
+    symbol: string,
+    options: { startTimeMs?: number; endTimeMs?: number; limit?: number } = {},
+  ): Promise<UserTrade[]> {
+    const params: Record<string, ParamValue> = {
+      symbol,
+      limit: Math.min(1000, Math.max(1, Math.trunc(options.limit ?? 500))),
+    };
+    if (options.startTimeMs !== undefined) params.startTime = Math.trunc(options.startTimeMs);
+    if (options.endTimeMs !== undefined) params.endTime = Math.trunc(options.endTimeMs);
+    const rows = await this.request<Array<Record<string, unknown>>>('GET', '/fapi/v1/userTrades', params, { signed: true });
+    return (Array.isArray(rows) ? rows : []).map((row) => ({
+      symbol: String(row.symbol ?? symbol),
+      tradeId: String(row.id ?? ''),
+      orderId: String(row.orderId ?? ''),
+      clientOrderId: String(row.clientOrderId ?? ''),
+      side: String(row.side ?? 'BUY') === 'SELL' ? 'SELL' : 'BUY',
+      price: num(row.price),
+      qty: num(row.qty),
+      quoteQty: num(row.quoteQty),
+      commission: num(row.commission),
+      commissionAsset: String(row.commissionAsset ?? ''),
+      realizedPnl: num(row.realizedPnl),
+      timeMs: num(row.time, this.now()),
+      isMaker: Boolean(row.maker),
+    }));
+  }
+
+  async getIncome(options: {
+    symbol?: string;
+    incomeType: string;
+    startTimeMs: number;
+    endTimeMs: number;
+    limit?: number;
+  }): Promise<IncomeRecord[]> {
+    const params: Record<string, ParamValue> = {
+      incomeType: options.incomeType,
+      startTime: Math.trunc(options.startTimeMs),
+      endTime: Math.trunc(options.endTimeMs),
+      limit: Math.min(1000, Math.max(1, Math.trunc(options.limit ?? 1000))),
+    };
+    if (options.symbol) params.symbol = options.symbol;
+    const rows = await this.request<Array<Record<string, unknown>>>('GET', '/fapi/v1/income', params, { signed: true });
+    return (Array.isArray(rows) ? rows : []).map((row) => ({
+      symbol: String(row.symbol ?? ''),
+      incomeType: String(row.incomeType ?? options.incomeType),
+      income: num(row.income),
+      asset: String(row.asset ?? ''),
+      timeMs: num(row.time, this.now()),
+      tranId: String(row.tranId ?? ''),
+    }));
+  }
+
   // ── 账户模式强制 ─────────────────────────────────────────────────────
+
+  async getPositionMode(): Promise<PositionSideMode> {
+    const current = await this.request<{ dualSidePosition: boolean }>('GET', '/fapi/v1/positionSide/dual', {}, { signed: true });
+    return current?.dualSidePosition === true ? 'HEDGE' : 'ONE_WAY';
+  }
 
   async ensurePositionModeOneWay(): Promise<{ changed: boolean; mode: PositionSideMode }> {
     const current = await this.request<{ dualSidePosition: boolean }>('GET', '/fapi/v1/positionSide/dual', {}, { signed: true });
@@ -423,6 +535,9 @@ export class BinanceFuturesBroker implements BrokerAdapter {
   // ── 下单 / 查单 / 撤单 ───────────────────────────────────────────────
 
   async createOrder(request: CreateOrderRequest): Promise<OrderSnapshot> {
+    if (request.type === 'STOP_MARKET' || request.type === 'TAKE_PROFIT_MARKET') {
+      return this.createAlgoOrder(request);
+    }
     const params: Record<string, ParamValue> = {
       symbol: request.symbol,
       side: request.side,
@@ -432,11 +547,29 @@ export class BinanceFuturesBroker implements BrokerAdapter {
       newOrderRespType: 'RESULT',
     };
     if (request.reduceOnly) params.reduceOnly = 'true';
-    if (request.stopPrice !== undefined) params.stopPrice = request.stopPrice;
-    if (request.workingType) params.workingType = request.workingType;
-    if (request.priceProtect) params.priceProtect = 'true';
     const raw = await this.request<Record<string, unknown>>('POST', '/fapi/v1/order', params, { signed: true });
     return normalizeOrder(raw);
+  }
+
+  /**
+   * 条件单专用通道：2026 起 /fapi/v1/order 不再接受 STOP_MARKET / TAKE_PROFIT_MARKET（-4120），
+   * 必须使用 algoOrder（algoType=CONDITIONAL，触发价字段是 triggerPrice 而不是 stopPrice）。
+   */
+  private async createAlgoOrder(request: CreateOrderRequest): Promise<OrderSnapshot> {
+    const params: Record<string, ParamValue> = {
+      symbol: request.symbol,
+      side: request.side,
+      algoType: 'CONDITIONAL',
+      type: request.type,
+      quantity: request.quantity,
+      clientAlgoId: request.clientOrderId,
+    };
+    if (request.stopPrice !== undefined && request.stopPrice > 0) params.triggerPrice = request.stopPrice;
+    if (request.reduceOnly) params.reduceOnly = 'true';
+    if (request.workingType) params.workingType = request.workingType;
+    if (request.priceProtect) params.priceProtect = 'true';
+    const raw = await this.request<Record<string, unknown>>('POST', '/fapi/v1/algoOrder', params, { signed: true });
+    return normalizeAlgoOrder(raw);
   }
 
   async queryOrder(symbol: string, clientOrderId: string): Promise<OrderSnapshot | null> {
@@ -449,26 +582,61 @@ export class BinanceFuturesBroker implements BrokerAdapter {
       );
       return normalizeOrder(raw);
     } catch (error) {
+      if (!(error instanceof BrokerError) || error.code !== -2013) throw error;
+    }
+    try {
+      const raw = await this.request<Record<string, unknown>>(
+        'GET',
+        '/fapi/v1/algoOrder',
+        { clientAlgoId: clientOrderId },
+        { signed: true },
+      );
+      // 触发后父单只留 actualOrderId：真正的成交数量与价格在普通订单里。
+      // 兼容字符串/数字两种返回，且 '0' 视为未触发。
+      const rawActualOrderId = raw.actualOrderId;
+      const actualOrderId =
+        rawActualOrderId === undefined || rawActualOrderId === null ? '' : String(rawActualOrderId).trim();
+      if (actualOrderId.length > 0 && actualOrderId !== '0') {
+        const actual = await this.request<Record<string, unknown>>(
+          'GET',
+          '/fapi/v1/order',
+          { symbol, orderId: actualOrderId },
+          { signed: true },
+        );
+        return normalizeOrder(actual);
+      }
+      return normalizeAlgoOrder(raw);
+    } catch (error) {
       if (error instanceof BrokerError && error.code === -2013) return null;
       throw error;
     }
   }
 
   async cancelOrder(symbol: string, clientOrderId: string): Promise<void> {
-    try {
-      await this.request<unknown>('DELETE', '/fapi/v1/order', { symbol, origClientOrderId: clientOrderId }, { signed: true });
-    } catch (error) {
-      if (error instanceof BrokerError && error.code === -2011) return; // Unknown order sent → 已不存在
-      throw error;
-    }
+    const results = await Promise.allSettled([
+      this.request<unknown>('DELETE', '/fapi/v1/order', { symbol, origClientOrderId: clientOrderId }, { signed: true }),
+      this.request<unknown>('DELETE', '/fapi/v1/algoOrder', { clientAlgoId: clientOrderId }, { signed: true }),
+    ]);
+    if (results.some((result) => result.status === 'fulfilled')) return;
+    const errors = results
+      .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+      .map((result) => result.reason);
+    const allGone = errors.every(
+      (error) => error instanceof BrokerError && (error.code === -2011 || error.code === -2013),
+    );
+    if (allGone) return; // 两边都说「不存在」= 已经撤掉了
+    throw errors[0];
   }
 
   async cancelAllOpenOrders(symbol: string): Promise<void> {
     try {
       await this.request<unknown>('DELETE', '/fapi/v1/allOpenOrders', { symbol }, { signed: true });
     } catch (error) {
-      if (error instanceof BrokerError && error.code === -2011) return;
-      throw error;
+      if (!(error instanceof BrokerError) || error.code !== -2011) throw error;
+    }
+    const algoOrders = await this.getOpenAlgoOrders(symbol);
+    for (const order of algoOrders) {
+      await this.cancelOrder(symbol, order.clientOrderId).catch(() => {});
     }
   }
 

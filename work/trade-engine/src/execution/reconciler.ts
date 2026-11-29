@@ -36,6 +36,7 @@ export interface ReconcileIssue {
     | 'ORPHAN_ORDER'
     | 'EXIT_DETECTED'
     | 'POSITION_MISSING_UNEXPLAINED'
+    | 'UNTRACKED_POSITION'
     | 'REPROTECT_FAILED'
     | 'CANCEL_FAILED';
   symbol: string;
@@ -143,6 +144,26 @@ export class Reconciler {
 
     const filtersBySymbol = await this.loadFilters([...new Set(openIntents(this.db).map((intent) => intent.symbol))], issues);
     const intents = openIntents(this.db);
+
+    // 反向扫描：交易所存在非零持仓，但本地没有任何活跃意图 → 必须保持 DIRTY
+    const activeKeys = new Set(intents.map((intent) => `${intent.symbol}|${intent.side === 'BUY' ? 'LONG' : 'SHORT'}`));
+    for (const position of positions) {
+      const direction = position.positionAmt > 0 ? 'LONG' : 'SHORT';
+      if (activeKeys.has(`${position.symbol}|${direction}`)) continue;
+      issues.push({
+        kind: 'UNTRACKED_POSITION',
+        symbol: position.symbol,
+        intentId: null,
+        detail: `交易所存在 ${position.symbol} ${direction} ${position.positionAmt}（entry=${position.entryPrice}），本地无活跃意图`,
+        resolution: '保持 DIRTY，需人工核对/接管',
+        blocking: true,
+      });
+      await this.alert(
+        'CRITICAL',
+        '检测到无本地意图的持仓',
+        `${position.symbol} ${direction} positionAmt=${position.positionAmt} entry=${position.entryPrice} mark=${position.markPrice}`,
+      );
+    }
 
     for (const intent of intents) {
       await this.reconcileIntent(intent, positions, exchangeOrders, filtersBySymbol, issues, {
@@ -320,6 +341,7 @@ export class Reconciler {
           qty: detected.qty,
           reason: detected.reason,
           nowMs: this.clock(),
+          exitClientOrderId: detected.clientOrderId,
         });
         issues.push({
           kind: 'EXIT_DETECTED',
@@ -423,6 +445,32 @@ export class Reconciler {
           blocking: false,
         });
       } else {
+        // 补挂失败且裸奔已超阈值：不再等待下一轮，立刻市价 reduceOnly 平仓保底
+        if (nakedMs > this.nakedPositionMaxMs) {
+          const okFlatten = await this.engine.flattenPosition({
+            intentId: intent.id,
+            symbol: intent.symbol,
+            direction,
+            qty: exchangeQty,
+            reason: 'EMERGENCY_CLOSE',
+            nowMs: this.clock(),
+          });
+          counters.onFlattened();
+          await this.alert(
+            'CRITICAL',
+            okFlatten ? '裸奔超阈值且补挂失败，已紧急平仓' : '裸奔超阈值、补挂与平仓均失败',
+            `${intent.symbol} ${direction} nakedMs=${nakedMs} > ${this.nakedPositionMaxMs} qty=${exchangeQty} errors=${repair.errors.join(' | ')}`,
+          );
+          issues.push({
+            kind: 'REPROTECT_FAILED',
+            symbol: intent.symbol,
+            intentId: intent.id,
+            detail: `补挂止损失败且裸奔 ${nakedMs}ms 超阈值: ${repair.errors.join(' | ')}`,
+            resolution: okFlatten ? '已市价 reduceOnly 紧急平仓' : '平仓失败，需人工介入',
+            blocking: !okFlatten,
+          });
+          return;
+        }
         issues.push({
           kind: 'REPROTECT_FAILED',
           symbol: intent.symbol,
@@ -437,7 +485,21 @@ export class Reconciler {
 
     // 保护单在场但数量与持仓不一致（部分成交后会这样）→ 用交易所持仓数量校正
     const stopQty = Math.max(...stopOrders.map((order) => order.origQty));
-    if (Math.abs(stopQty - exchangeQty) > 1e-9) {
+    if (stopQty < exchangeQty - 1e-9) {
+      await this.alert(
+        'WARN',
+        '止损数量小于持仓（部分保护）',
+        `${intent.symbol} stopQty=${stopQty} < position=${exchangeQty}，保持 DIRTY 等待补挂`,
+      );
+      issues.push({
+        kind: 'POSITION_WITHOUT_STOP',
+        symbol: intent.symbol,
+        intentId: intent.id,
+        detail: `止损数量 ${stopQty} 小于持仓 ${exchangeQty}（部分保护）`,
+        resolution: '保持 DIRTY，下一轮用 engine.reprotect 补挂到实际持仓量',
+        blocking: true,
+      });
+    } else if (Math.abs(stopQty - exchangeQty) > 1e-9) {
       issues.push({
         kind: 'POSITION_WITHOUT_STOP',
         symbol: intent.symbol,
@@ -458,23 +520,54 @@ export class Reconciler {
   private async detectExitFill(
     intent: IntentRow,
     issues: ReconcileIssue[],
-  ): Promise<{ clientOrderId: string; price: number; qty: number; reason: 'STOP_LOSS' | 'TP1' | 'TP2' } | null> {
+  ): Promise<{
+    clientOrderId: string;
+    price: number;
+    qty: number;
+    reason: 'STOP_LOSS' | 'TP1' | 'TP2' | 'EMERGENCY_CLOSE';
+  } | null> {
     const locals = ordersForIntent(this.db, intent.id);
+    const fills: Array<{ clientOrderId: string; price: number; qty: number; reason: 'STOP_LOSS' | 'TP1' | 'TP2' | 'EMERGENCY_CLOSE' }> = [];
+
+    // SPLIT_50_50 可能两条腿都成交：必须合并全部成交腿，不能只取第一条
     for (const row of locals) {
-      if (row.role === 'ENTRY' || row.role === 'EMERGENCY_CLOSE') continue;
+      if (row.role === 'ENTRY') continue;
       const order = await this.safeQuery(intent.symbol, row.client_order_id, issues);
       if (!order || order.executedQty <= 0) continue;
-      const reason = row.role === 'STOP_LOSS' ? 'STOP_LOSS' : row.role === 'TP2' ? 'TP2' : 'TP1';
+      const reason =
+        row.role === 'STOP_LOSS'
+          ? 'STOP_LOSS'
+          : row.role === 'TP2'
+            ? 'TP2'
+            : row.role === 'EMERGENCY_CLOSE'
+              ? 'EMERGENCY_CLOSE'
+              : 'TP1';
       const price = order.avgPrice > 0 ? order.avgPrice : order.stopPrice;
       updateBrokerOrderByClientId(
         this.db,
         row.client_order_id,
-        { status: order.status, filledQty: order.executedQty, avgFillPrice: price },
+        {
+          exchangeOrderId: order.exchangeOrderId,
+          status: order.status,
+          filledQty: order.executedQty,
+          avgFillPrice: price,
+        },
         this.clock(),
       );
-      return { clientOrderId: row.client_order_id, price, qty: order.executedQty, reason };
+      fills.push({ clientOrderId: row.client_order_id, price, qty: order.executedQty, reason });
     }
-    return null;
+
+    if (fills.length === 0) return null;
+    const totalQty = fills.reduce((sum, fill) => sum + fill.qty, 0);
+    const weightedPrice = fills.reduce((sum, fill) => sum + fill.price * fill.qty, 0) / totalQty;
+    // 主导腿的 clientOrderId / reason 作为代表（用于日志与手续费定位）
+    const dominant = fills.reduce((best, fill) => (fill.qty > best.qty ? fill : best));
+    return {
+      clientOrderId: dominant.clientOrderId,
+      price: Number(weightedPrice.toFixed(8)),
+      qty: Number(totalQty.toFixed(8)),
+      reason: dominant.reason,
+    };
   }
 
   private async loadFilters(symbols: string[], issues: ReconcileIssue[]): Promise<Map<string, ExchangeSymbolFilters>> {

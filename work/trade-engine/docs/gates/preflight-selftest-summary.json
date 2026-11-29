@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-29T14:21:52.011Z",
+  "generatedAt": "2026-11-29T15:59:08.470Z",
   "allPassed": true,
   "summary": [
     {
@@ -23,6 +23,18 @@
     {
       "scenario": "D-withdrawal-allowed",
       "expectation": "出现 [FAIL] API 提现权限",
+      "exitCode": 1,
+      "passed": true
+    },
+    {
+      "scenario": "E-live-test-hook",
+      "expectation": "LIVE + TRADE_ENGINE_RECONCILE_MS → 出现 [FAIL] 测试钩子",
+      "exitCode": 1,
+      "passed": true
+    },
+    {
+      "scenario": "F-live-leverage-5x",
+      "expectation": "LIVE + 5× 全仓 → 出现 [FAIL] 杠杆/保证金",
       "exitCode": 1,
       "passed": true
     }

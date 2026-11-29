@@ -15,7 +15,7 @@
 import crypto from 'node:crypto';
 
 import type { AiFeatureSnapshot } from '../scanner/feature-builder.ts';
-import { buildPrompt } from './prompt.ts';
+import { buildPrompt, DEFAULT_PROMPT_VERSION } from './prompt.ts';
 import { parseAiDecision, safeHold, type AiDecision } from './schema.ts';
 
 export interface DeepSeekClientOptions {
@@ -33,6 +33,8 @@ export interface DeepSeekClientOptions {
   fetchImpl?: typeof fetch;
   now?: () => number;
   logger?: (line: string) => void;
+  /** 'auto'（默认）：baseUrl 含 /anthropic 走 Messages API，否则 OpenAI chat/completions。 */
+  apiStyle?: 'auto' | 'openai' | 'anthropic';
   sessionId?: string;
 }
 
@@ -83,15 +85,35 @@ interface ChatCompletionResponse {
   error?: { message?: string; type?: string; code?: string };
 }
 
+/** Anthropic Messages API（部分企业网关只提供这一种协议）。 */
+interface MessagesResponse {
+  id?: string;
+  model?: string;
+  content?: Array<{ type?: string; text?: string }>;
+  usage?: { input_tokens?: number; output_tokens?: number };
+  stop_reason?: string | null;
+  error?: { message?: string; type?: string };
+}
+
+const ANTHROPIC_VERSION = '2023-06-01';
+
+export type DeepSeekApiStyle = 'openai' | 'anthropic';
+
+export function resolveApiStyle(baseUrl: string, requested: 'auto' | 'openai' | 'anthropic' = 'auto'): DeepSeekApiStyle {
+  if (requested !== 'auto') return requested;
+  return /\/anthropic(\/|$)/i.test(baseUrl) ? 'anthropic' : 'openai';
+}
+
 function looksLikeReasoner(model: string): boolean {
   return /reasoner|thinking|reasoning/i.test(model);
 }
 
 export class DeepSeekClient {
-  private readonly options: Required<Omit<DeepSeekClientOptions, 'sessionHeader' | 'sessionId'>> & {
+  private readonly options: Required<Omit<DeepSeekClientOptions, 'sessionHeader' | 'sessionId' | 'apiStyle'>> & {
     sessionHeader: string | null;
     sessionId: string;
   };
+  private readonly apiStyle: DeepSeekApiStyle;
   private jsonModeDisabled: boolean;
 
   constructor(options: DeepSeekClientOptions) {
@@ -102,7 +124,7 @@ export class DeepSeekClient {
       timeoutMs: options.timeoutMs ?? 15_000,
       temperature: options.temperature ?? 0.1,
       maxTokens: options.maxTokens ?? 800,
-      promptVersion: options.promptVersion ?? 'tw-ai-prompt-v1.0.0',
+      promptVersion: options.promptVersion ?? DEFAULT_PROMPT_VERSION,
       jsonMode: options.jsonMode ?? 'auto',
       extraHeaders: options.extraHeaders ?? {},
       fetchImpl: options.fetchImpl ?? fetch,
@@ -112,6 +134,11 @@ export class DeepSeekClient {
       sessionId: options.sessionId ?? crypto.randomUUID(),
     };
     this.jsonModeDisabled = this.options.jsonMode === 'off' || looksLikeReasoner(this.options.model);
+    this.apiStyle = resolveApiStyle(this.options.baseUrl, options.apiStyle ?? 'auto');
+  }
+
+  get apiStyleUsed(): DeepSeekApiStyle {
+    return this.apiStyle;
   }
 
   get modelId(): string {
@@ -169,6 +196,39 @@ export class DeepSeekClient {
     return { status: response.status, text, latencyMs: this.options.now() - started };
   }
 
+  /** Anthropic Messages 协议（部分企业网关只暴露 /v1/messages）。 */
+  private async postAnthropic(input: { system: string; user: string }): Promise<{ status: number; text: string; latencyMs: number }> {
+    const base = this.options.baseUrl.replace(/\/+$/, '');
+    const url = /\/v1$/i.test(base) ? `${base}/messages` : `${base}/v1/messages`;
+    const payload: Record<string, unknown> = {
+      model: this.options.model,
+      // Anthropic 协议的 thinking 块也计入 max_tokens；800 会被思考过程吃光导致输出截断。
+      // 只抬高上限，实际计费仍按真实输出 token。
+      max_tokens: Math.max(this.options.maxTokens, 2400),
+      system: input.system,
+      messages: [{ role: 'user', content: input.user }],
+      stream: false,
+    };
+    if (!looksLikeReasoner(this.options.model)) payload.temperature = this.options.temperature;
+    const headers: Record<string, string> = {
+      'content-type': 'application/json',
+      'x-api-key': this.options.apiKey,
+      authorization: `Bearer ${this.options.apiKey}`,
+      'anthropic-version': ANTHROPIC_VERSION,
+      ...this.options.extraHeaders,
+    };
+    if (this.options.sessionHeader) headers[this.options.sessionHeader] = this.options.sessionId;
+    const started = this.options.now();
+    const response = await this.options.fetchImpl(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(this.options.timeoutMs),
+    });
+    const text = await response.text();
+    return { status: response.status, text, latencyMs: this.options.now() - started };
+  }
+
   /**
    * 单次决策调用。永不抛异常：任何失败都变成 ok=false + safeHold()。
    */
@@ -176,12 +236,13 @@ export class DeepSeekClient {
     const prompt = buildPrompt(snapshot, { promptVersion: this.options.promptVersion });
     const input = { system: prompt.system, user: prompt.user };
     const started = this.options.now();
-    const useJsonMode = !this.jsonModeDisabled;
+    const useJsonMode = this.apiStyle === 'openai' && !this.jsonModeDisabled;
 
     let status = 0;
     let text = '';
     try {
-      const result = await this.postChat(this.body(input, useJsonMode));
+      const result =
+        this.apiStyle === 'anthropic' ? await this.postAnthropic(input) : await this.postChat(this.body(input, useJsonMode));
       status = result.status;
       text = result.text;
     } catch (error) {
@@ -203,28 +264,46 @@ export class DeepSeekClient {
       return this.fallback('HTTP_ERROR', `HTTP ${status}: ${text.slice(0, 400)}`, latencyMs, status, null);
     }
 
-    let parsed: ChatCompletionResponse;
+    let json: ChatCompletionResponse | MessagesResponse;
     try {
-      parsed = JSON.parse(text) as ChatCompletionResponse;
+      json = JSON.parse(text) as ChatCompletionResponse | MessagesResponse;
     } catch (error) {
       return this.fallback('PARSE', `响应不是合法 JSON: ${(error as Error).message}`, latencyMs, status, text);
     }
 
-    const choice = parsed.choices?.[0];
-    if (!choice) {
-      return this.fallback('EMPTY_CHOICES', '响应中没有 choices', latencyMs, status, text);
+    let content = '';
+    let finishReason: string | null = null;
+    let promptTokens: number | null = null;
+    let completionTokens: number | null = null;
+    const modelId = json.model ?? this.options.model;
+
+    if (this.apiStyle === 'anthropic') {
+      const response = json as MessagesResponse;
+      if (!Array.isArray(response.content)) {
+        return this.fallback('EMPTY_CHOICES', '响应中没有 content 块', latencyMs, status, text);
+      }
+      content = response.content.map((block) => block.text ?? '').join('');
+      finishReason = response.stop_reason === 'max_tokens' ? 'length' : (response.stop_reason ?? null);
+      promptTokens = response.usage?.input_tokens ?? null;
+      completionTokens = response.usage?.output_tokens ?? null;
+    } else {
+      const response = json as ChatCompletionResponse;
+      const choice = response.choices?.[0];
+      if (!choice) {
+        return this.fallback('EMPTY_CHOICES', '响应中没有 choices', latencyMs, status, text);
+      }
+      content = choice.message?.content ?? '';
+      finishReason = choice.finish_reason ?? null;
+      promptTokens = response.usage?.prompt_tokens ?? null;
+      completionTokens = response.usage?.completion_tokens ?? null;
     }
-    if (choice.finish_reason === 'length') {
+
+    if (finishReason === 'length') {
       // 推理模型把预算烧在 reasoning 上会被截断，此时内容不可信
       this.options.logger('[deepseek] finish_reason=length（输出被截断），按契约降级 HOLD');
     }
-    const content = choice.message?.content ?? '';
     const decision = parseAiDecision(content);
-    const usage = {
-      promptTokens: parsed.usage?.prompt_tokens ?? null,
-      completionTokens: parsed.usage?.completion_tokens ?? null,
-    };
-    const modelId = parsed.model ?? this.options.model;
+    const usage = { promptTokens, completionTokens };
 
     if (!decision.ok) {
       const code: AiFailureCode =
@@ -233,10 +312,10 @@ export class DeepSeekClient {
           : decision.code === 'INVALID_JSON' || decision.code === 'NO_JSON_OBJECT' || decision.code === 'EMPTY_RESPONSE'
             ? 'PARSE'
             : 'SCHEMA_MISMATCH';
-      if (choice.finish_reason === 'length') {
-        return this.terminal('TRUNCATED', '输出被 max_tokens 截断，无法得到完整决策', latencyMs, status, text, content, usage, modelId, choice.finish_reason ?? null, useJsonMode);
+      if (finishReason === 'length') {
+        return this.terminal('TRUNCATED', '输出被 max_tokens 截断，无法得到完整决策', latencyMs, status, text, content, usage, modelId, finishReason, useJsonMode);
       }
-      return this.terminal(code, decision.message, latencyMs, status, text, content, usage, modelId, choice.finish_reason ?? null, useJsonMode);
+      return this.terminal(code, decision.message, latencyMs, status, text, content, usage, modelId, finishReason, useJsonMode);
     }
 
     return {
@@ -252,7 +331,7 @@ export class DeepSeekClient {
       promptTokens: usage.promptTokens,
       completionTokens: usage.completionTokens,
       rawText: content,
-      finishReason: choice.finish_reason ?? null,
+      finishReason,
       jsonModeUsed: useJsonMode,
     };
   }
@@ -324,6 +403,17 @@ export class DeepSeekClient {
       response_format: { type: 'json_object' },
     };
     try {
+      if (this.apiStyle === 'anthropic') {
+        const probe = await this.postAnthropic({ system: '你是连通性探针，只输出 {"ok":true}。', user: 'ping' });
+        return {
+          ok: probe.status === 200,
+          latencyMs: probe.latencyMs,
+          httpStatus: probe.status,
+          jsonModeSupported: false,
+          error: probe.status === 200 ? null : `HTTP ${probe.status}: ${probe.text.slice(0, 300)}`,
+          model: this.options.model,
+        };
+      }
       const result = await this.postChat(payload);
       const latencyMs = this.options.now() - started;
       if (result.status === 200) {

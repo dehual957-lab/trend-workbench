@@ -96,6 +96,36 @@ export interface OrderSnapshot {
   raw?: unknown;
 }
 
+/** /fapi/v1/userTrades 一条成交记录（只保留结算需要的字段）。 */
+export interface UserTrade {
+  symbol: string;
+  tradeId: string;
+  orderId: string;
+  clientOrderId: string;
+  side: OrderSide;
+  price: number;
+  qty: number;
+  quoteQty: number;
+  /** 该笔成交的手续费（单位见 commissionAsset） */
+  commission: number;
+  commissionAsset: string;
+  /** 平仓腿才有非零值；开仓腿恒为 0 */
+  realizedPnl: number;
+  timeMs: number;
+  isMaker: boolean;
+}
+
+/** /fapi/v1/income 一条资金流水（FUNDING_FEE 等）。 */
+export interface IncomeRecord {
+  symbol: string;
+  incomeType: string;
+  /** 正数=收入，负数=支出（资金费付出时为负） */
+  income: number;
+  asset: string;
+  timeMs: number;
+  tranId: string;
+}
+
 export interface CreateOrderRequest {
   symbol: string;
   side: OrderSide;
@@ -166,6 +196,22 @@ export interface BrokerAdapter {
   getKlines(symbol: string, interval: '1h' | '4h' | '5m', limit: number, endTimeMs?: number): Promise<Kline[]>;
   getBookTicker(symbol: string): Promise<BookTicker>;
   getPremiumIndex(symbol: string): Promise<PremiumIndex>;
+
+  /** 只读查询当前持仓模式；读取失败时抛出。preflight 用（不改交易所设置）。 */
+  getPositionMode?(): Promise<PositionSideMode>;
+  /** 逐笔成交查询（真实手续费 / 平仓腿 realizedPnl 的唯一来源）。 */
+  getUserTrades?(
+    symbol: string,
+    options?: { startTimeMs?: number; endTimeMs?: number; limit?: number },
+  ): Promise<UserTrade[]>;
+  /** 资金流水查询（FUNDING_FEE 回填）。 */
+  getIncome?(options: {
+    symbol?: string;
+    incomeType: string;
+    startTimeMs: number;
+    endTimeMs: number;
+    limit?: number;
+  }): Promise<IncomeRecord[]>;
 
   /** 强制逐仓 + 1× + 单向持仓；返回是否需要变更。 */
   ensurePositionModeOneWay(): Promise<{ changed: boolean; mode: PositionSideMode }>;

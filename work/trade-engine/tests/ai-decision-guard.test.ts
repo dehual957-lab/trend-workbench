@@ -343,3 +343,66 @@ test('prompt 里包含版本号、计划方向与全部关键字段，且特征 
   assert.doesNotMatch(prompt.system, /\{\{PROMPT_VERSION\}\}/);
 });
 
+
+test('Anthropic Messages 协议：/anthropic 网关自动切换，解析 text 块并忽略 thinking', async () => {
+  const calls: Array<{ url: string; body: Record<string, unknown>; headers: Record<string, string> }> = [];
+  const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({
+      url: String(url),
+      body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+      headers: (init?.headers ?? {}) as Record<string, string>,
+    });
+    return new Response(
+      JSON.stringify({
+        id: 'msg_1',
+        model: 'deepseek-x',
+        content: [
+          { type: 'thinking', thinking: '先想一想' },
+          { type: 'text', text: JSON.stringify(validDecision()) },
+        ],
+        usage: { input_tokens: 1200, output_tokens: 90 },
+        stop_reason: 'end_turn',
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  const client = new DeepSeekClient({
+    apiKey: 'k',
+    baseUrl: 'https://gw.example/apps/anthropic',
+    model: 'deepseek-x',
+    fetchImpl,
+    promptVersion: 'tw-ai-prompt-v1.0.1',
+  });
+  assert.equal(client.apiStyleUsed, 'anthropic');
+  const outcome = await client.decide(SNAPSHOT);
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.decision.action, 'LONG');
+  assert.equal(outcome.promptTokens, 1200);
+  assert.equal(outcome.completionTokens, 90);
+  assert.equal(outcome.jsonModeUsed, false);
+  assert.match(calls[0]!.url, /\/apps\/anthropic\/v1\/messages$/);
+  assert.equal(typeof calls[0]!.body.system, 'string');
+  assert.equal(calls[0]!.body.response_format, undefined);
+  assert.equal(calls[0]!.headers['anthropic-version'], '2023-06-01');
+});
+
+test('OpenAI 兼容端点仍走 chat/completions（不误切协议）', async () => {
+  const urls: string[] = [];
+  const fetchImpl = (async (url: RequestInfo | URL) => {
+    urls.push(String(url));
+    return new Response(
+      JSON.stringify({
+        model: 'deepseek-chat',
+        choices: [{ message: { content: JSON.stringify(validDecision()) }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1000, completion_tokens: 80 },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  }) as typeof fetch;
+  const client = new DeepSeekClient({ apiKey: 'k', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', fetchImpl });
+  assert.equal(client.apiStyleUsed, 'openai');
+  const outcome = await client.decide(SNAPSHOT);
+  assert.equal(outcome.ok, true);
+  assert.match(urls[0]!, /\/v1\/chat\/completions$/);
+});

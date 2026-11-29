@@ -239,3 +239,131 @@ test('提现权限探测在 testnet/mock 环境下明确返回不可用（而不
     if (!restrictions.available) assert.match(restrictions.reason, /不可用/);
   });
 });
+
+test('measureClockOffset：扣除 RTT 的一半，避免把网络延迟算进时钟偏差', async () => {
+  const times = [1_000, 1_100];
+  const fetchImpl = (async () =>
+    new Response(JSON.stringify({ serverTime: 1_100 }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  const broker = new BinanceFuturesBroker({
+    apiKey: 'k',
+    apiSecret: SECRET,
+    baseUrl: 'https://example.invalid',
+    mode: 'PAPER',
+    fetchImpl,
+    now: () => times.shift() ?? 1_100,
+  });
+  const measured = await broker.measureClockOffset();
+  assert.deepEqual(measured, { offsetMs: 50, rttMs: 100 });
+  assert.equal(broker.currentTimeOffsetMs, 50);
+});
+
+test('getUserTrades / getIncome：签名请求参数与字段归一化', async () => {
+  const urls: string[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    urls.push(url);
+    if (url.includes('/fapi/v1/userTrades')) {
+      return new Response(
+        JSON.stringify([
+          {
+            symbol: 'ETHUSDT',
+            id: 7,
+            orderId: 9,
+            clientOrderId: 'tw_ETHUSDT_1_L',
+            side: 'BUY',
+            price: '100.5',
+            qty: '0.5',
+            quoteQty: '50.25',
+            commission: '0.0201',
+            commissionAsset: 'USDT',
+            realizedPnl: '0',
+            time: 1_764_403_200_000,
+            maker: false,
+          },
+        ]),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url.includes('/fapi/v1/income')) {
+      return new Response(
+        JSON.stringify([
+          {
+            symbol: 'ETHUSDT',
+            incomeType: 'FUNDING_FEE',
+            income: '-0.03',
+            asset: 'USDT',
+            time: 1_764_403_200_000,
+            tranId: 42,
+          },
+        ]),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url.includes('/fapi/v1/positionSide/dual')) {
+      return new Response(JSON.stringify({ dualSidePosition: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+
+  const broker = new BinanceFuturesBroker({
+    apiKey: 'k',
+    apiSecret: SECRET,
+    baseUrl: 'https://example.invalid',
+    mode: 'PAPER',
+    fetchImpl,
+    now: () => 1_764_403_300_000,
+  });
+
+  const trades = await broker.getUserTrades('ETHUSDT', { startTimeMs: 1, endTimeMs: 2, limit: 50 });
+  assert.equal(trades.length, 1);
+  assert.equal(trades[0]!.commission, 0.0201);
+  assert.equal(trades[0]!.commissionAsset, 'USDT');
+  assert.equal(trades[0]!.clientOrderId, 'tw_ETHUSDT_1_L');
+  assert.match(urls[0]!, /symbol=ETHUSDT/);
+  assert.match(urls[0]!, /startTime=1/);
+  assert.match(urls[0]!, /endTime=2/);
+  assert.match(urls[0]!, /limit=50/);
+  assert.match(urls[0]!, /signature=[0-9a-f]{64}/);
+
+  const income = await broker.getIncome({ symbol: 'ETHUSDT', incomeType: 'FUNDING_FEE', startTimeMs: 1, endTimeMs: 2 });
+  assert.equal(income[0]!.income, -0.03);
+  assert.equal(income[0]!.incomeType, 'FUNDING_FEE');
+  assert.match(urls[1]!, /incomeType=FUNDING_FEE/);
+
+  assert.equal(await broker.getPositionMode(), 'HEDGE');
+});
+
+test('queryOrder：actualOrderId 兼容字符串/数字，且 "0" 视为未触发', async () => {
+  const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+  const seen: string[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    seen.push(url);
+    if (url.includes('origClientOrderId')) return new Response(JSON.stringify({ code: -2013, msg: 'Order does not exist.' }), { status: 400 });
+    if (url.includes('clientAlgoId=tw_num')) return json({ algoId: 7, clientAlgoId: 'tw_num', orderType: 'STOP_MARKET', algoStatus: 'TRIGGERED', quantity: '1', actualQty: '0', triggerPrice: '90', actualOrderId: 12345 });
+    if (url.includes('clientAlgoId=tw_zero')) return json({ algoId: 8, clientAlgoId: 'tw_zero', orderType: 'STOP_MARKET', algoStatus: 'NEW', quantity: '1', actualQty: '0', triggerPrice: '90', actualOrderId: '0' });
+    if (url.includes('orderId=12345')) return json({ orderId: 12345, clientOrderId: 'tw_num', status: 'FILLED', executedQty: '1', avgPrice: '91' });
+    return new Response('nope', { status: 404 });
+  }) as typeof fetch;
+  const broker = new BinanceFuturesBroker({ apiKey: 'k', apiSecret: SECRET, baseUrl: 'https://example.invalid', mode: 'PAPER', fetchImpl });
+
+  const numeric = await broker.queryOrder('SOLUSDT', 'tw_num');
+  assert.equal(numeric!.exchangeOrderId, '12345');
+  assert.equal(numeric!.status, 'FILLED');
+  assert.equal(numeric!.executedQty, 1);
+  assert.ok(seen.some((url) => url.includes('orderId=12345')));
+
+  const zero = await broker.queryOrder('SOLUSDT', 'tw_zero');
+  assert.equal(zero!.exchangeOrderId, '8', 'actualOrderId=0 时返回 algo 本身，不应回查普通订单');
+});
+
+test('cancelOrder：-2014 不得被当作「已撤销」吞掉', async () => {
+  const fetchImpl = (async () =>
+    new Response(JSON.stringify({ code: -2014, msg: 'API-key format invalid.' }), { status: 401 })) as typeof fetch;
+  const broker = new BinanceFuturesBroker({ apiKey: 'bad key', apiSecret: SECRET, baseUrl: 'https://example.invalid', mode: 'PAPER', fetchImpl });
+  await assert.rejects(() => broker.cancelOrder('SOLUSDT', 'tw_x'), (error: unknown) => {
+    assert.ok(error instanceof BrokerError);
+    assert.equal((error as BrokerError).code, -2014);
+    return true;
+  });
+});

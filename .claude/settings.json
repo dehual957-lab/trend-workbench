@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(npm ci --prefix work/chan-market)",
+      "Bash(npm test --prefix work/chan-market)",
+      "Bash(npm run typecheck --prefix work/chan-market)",
+      "Bash(npm run build --prefix work/chan-market)",
+      "Bash(npm test --prefix work/trade-engine)",
+      "Bash(npm run test:unit --prefix work/trade-engine)",
+      "Bash(npm run typecheck --prefix work/trade-engine)",
+      "Bash(npm run preflight --prefix work/trade-engine)",
+      "Bash(node --test *)",
+      "Bash(node --experimental-strip-types --test *)",
+      "Bash(npx tsc --noEmit *)"
+    ],
+    "deny": [
+      "Read(./work/trade-engine/.env)"
+    ]
+  }
+}

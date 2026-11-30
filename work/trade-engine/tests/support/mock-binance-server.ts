@@ -116,7 +116,7 @@ const SERIES_LENGTH = 1000;
  * 最新已收盘那根 K 线上能形成工作台 forecast 的已确认方向计划（bias 偏多、
  * 收盘触发确认），因此「扫描 → forecast 计划 → 风控 → 下单 → 保护单」可稳定复现。
  */
-export const MOCK_PHASE = 12;
+export const MOCK_PHASE = 10.5;
 
 export function syntheticCloses(count: number, base: number, phase = MOCK_PHASE): number[] {
   const out: number[] = [];

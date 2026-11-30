@@ -7,6 +7,7 @@ import { createNetworkRouteMonitor } from './network-bootstrap.mjs';
 import { createHistoryCache } from './history-cache.mjs';
 import { readEngineStatus } from './engine-status.mjs';
 import { createEngineProxy } from './engine-proxy.mjs';
+import { createRemoteAccessGuard } from './remote-access.mjs';
 
 // Market adapters perform no requests at module load. Configure the existing
 // user network route before starting the listener or making any market request.
@@ -42,6 +43,7 @@ const engineProxy=createEngineProxy({
     ?{...process.env,TRADE_ENGINE_DB_PATH:engineDbPath,TRADE_ENGINE_TOKEN_FILE:resolve(dirname(engineDbPath),'api-token')}
     :process.env,
 });
+const remoteAccess=createRemoteAccessGuard({argv:process.argv,env:process.env});
 let port,origin;
 const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.ico':'image/x-icon','.png':'image/png','.json':'application/json; charset=utf-8','.wav':'audio/wav','.txt':'text/plain; charset=utf-8'};
 const json=(res,status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(value));};
@@ -61,20 +63,20 @@ const server=http.createServer(async(req,res)=>{
   res.setHeader('X-Content-Type-Options','nosniff');
   res.setHeader('Referrer-Policy','no-referrer');
   res.setHeader('X-Frame-Options','DENY');
-  // Loopback binding and an exact Host/Origin prevent unrelated web pages from
-  // using the desktop service and its locally configured data feeds.
-  if(![`127.0.0.1:${port}`,`localhost:${port}`].includes(req.headers.host||''))return json(res,403,{error:'Local host only'});
-  if(req.headers.origin&&![origin,`http://localhost:${port}`].includes(req.headers.origin))return json(res,403,{error:'Local origin only'});
+  // Loopback binding and exact Host/Origin (+ Cloudflare Access RS256 JWT when
+  // WORKBENCH_PUBLIC_HOST is configured) prevent unauthorized access.
+  const auth=await remoteAccess.authorize(req,port);
+  if(!auth.ok)return json(res,auth.status,{error:auth.error,code:auth.code});
   try{
-    const url=new URL(req.url||'/',origin);
+    const url=new URL(req.url||'/',auth.baseOrigin||origin);
     if(url.pathname==='/api/engine/status'){
       if(req.method!=='GET')return json(res,405,{error:'GET required'});
       if(!engineDbPath)return json(res,200,{available:false,reason:'ENGINE_DB_NOT_CONFIGURED'});
       return json(res,200,await readEngineStatus(engineDbPath));
     }
-    if(await engineProxy.handle(req,res,url))return;
+    if(await engineProxy.handle(req,res,url,auth))return;
     if(req.method!=='GET'&&req.method!=='HEAD')return json(res,405,{error:'Read-only endpoint'});
-    if(url.pathname==='/health')return json(res,200,{app:'trend-workbench',version:'VERSION_FROM_PACKAGE',buildId,pid:process.pid,activeWindows:windows.size,autoExit:!keepAlive,engineStatus:Boolean(engineDbPath)});
+    if(url.pathname==='/health')return json(res,200,{app:'trend-workbench',version:'VERSION_FROM_PACKAGE',buildId,pid:process.pid,activeWindows:windows.size,autoExit:!keepAlive,engineStatus:Boolean(engineDbPath),remoteAccess:remoteAccess.enabled});
     if(url.pathname==='/session'){
       if(req.method!=='GET')return json(res,405,{error:'GET required'});
       clearTimeout(exitTimer);
@@ -148,6 +150,7 @@ server.listen(requestedPort,'127.0.0.1',()=>{
   origin=`http://127.0.0.1:${port}`;
   if(process.argv.includes('--announce-ready'))console.log(`TREND_WORKBENCH_READY ${port}`);
   console.log(`Trend Workbench ${origin} · pid ${process.pid}`);
+  if(remoteAccess.enabled)console.log(`Remote access enabled: ${remoteAccess.publicOrigin} (CF Access JWT verified)`);
   if(!keepAlive)scheduleExit(90000);
 });
 for(const signal of ['SIGINT','SIGTERM'])process.on(signal,shutdown);

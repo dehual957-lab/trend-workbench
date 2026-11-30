@@ -17,13 +17,17 @@
   position: fixed;
   inset: 0 0 auto;
   z-index: 45;
-  height: var(--live-strip-height);
-  min-height: var(--live-strip-height);
+  /* 桌面保持 38px 单行；平板/手机等窄屏允许换行，高度自适应。
+     组件用 ResizeObserver 把真实高度写回 --live-strip-height，
+     下方 topbar / sidebar / workspace 的偏移随之移动，避免裁切或重叠。 */
+  height: auto;
+  min-height: 38px;
   display: flex;
   align-items: center;
-  gap: 10px 14px;
-  flex-wrap: nowrap;
-  overflow: hidden;
+  align-content: center;
+  gap: 6px 14px;
+  flex-wrap: wrap;
+  overflow: visible;
   padding: 4px 14px;
   background: var(--card);
   border-bottom: 1px solid var(--border);
@@ -42,11 +46,11 @@
 .live-safety-main {
   display: flex;
   align-items: center;
-  gap: 10px 14px;
+  gap: 6px 14px;
   flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  flex-wrap: nowrap;
+  overflow: visible;
+  flex-wrap: wrap;
 }
 .live-mode-badge {
   display: inline-flex;

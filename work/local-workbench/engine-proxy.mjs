@@ -432,10 +432,11 @@ export function createEngineProxy(options = {}) {
     }
   }
 
-  async function handle(req, res, url) {
+  async function handle(req, res, url, authContext = null) {
     if (!isEnginePath(url.pathname)) return false;
+    const isVerifiedRemote = Boolean(authContext && authContext.mode === 'cf-access' && authContext.verified === true);
     const host = hostnameOf(req.headers.host);
-    if (!isLoopbackHost(host)) {
+    if (!isVerifiedRemote && !isLoopbackHost(host)) {
       json(res, 403, { error: { code: 'LOCAL_HOST_ONLY', message: '只接受回环 Host' } });
       return true;
     }
@@ -479,6 +480,9 @@ export function createEngineProxy(options = {}) {
       } catch {
         json(res, 413, { error: { code: 'BODY_TOO_LARGE', message: '请求体超过 64 KiB' } });
         return true;
+      }
+      if (isVerifiedRemote) {
+        console.log(`[remote-access] control ${action} by ${authContext.email ?? 'unknown'}`);
       }
       await proxyRequest(req, res, url.pathname, url.search, body);
       return true;

@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef } from 'react';
 import { Activity, AlertTriangle, Gauge, OctagonX, PauseCircle, Radio, ShieldAlert, ShieldCheck } from 'lucide-react';
 
 import { useLanguage } from '@/lib/language';
@@ -34,6 +35,33 @@ function compactPrice(value: number): string {
 
 export default function LiveSafetyBar({ snapshot, status, error, busy, onOpen, onPause, onKill }: Props) {
   const { t, locale } = useLanguage();
+  const stripRef = useRef<HTMLDivElement>(null);
+
+  // 窄屏（平板/手机）上顶栏内容会换行，把真实高度写回 --live-strip-height，
+  // 让固定的 topbar / sidebar / workspace 偏移随之下移，避免裁切或重叠。
+  useEffect(() => {
+    const strip = stripRef.current;
+    const workspace = strip?.closest('.trading-workspace');
+    if (!strip || !(workspace instanceof HTMLElement)) return;
+    let frame = 0;
+    const sync = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const height = Math.ceil(strip.getBoundingClientRect().height);
+        if (height > 0) workspace.style.setProperty('--live-strip-height', `${height}px`);
+      });
+    };
+    sync();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync);
+    observer?.observe(strip);
+    window.addEventListener('resize', sync);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', sync);
+      cancelAnimationFrame(frame);
+      workspace.style.removeProperty('--live-strip-height');
+    };
+  }, []);
   const engine = snapshot?.engine;
   const risk = snapshot?.risk;
   const account = snapshot?.account;
@@ -89,7 +117,7 @@ export default function LiveSafetyBar({ snapshot, status, error, busy, onOpen, o
       : error;
 
   return (
-    <div className={`live-safety-bar ${live ? 'is-live' : 'is-paper'} ${orphan > 0 || killed ? 'has-alert' : ''}`} role="status" aria-live="polite">
+    <div ref={stripRef} className={`live-safety-bar ${live ? 'is-live' : 'is-paper'} ${orphan > 0 || killed ? 'has-alert' : ''}`} role="status" aria-live="polite">
       <div className="live-safety-main">
         <button type="button" className="live-mode-badge" onClick={onOpen} title={t('打开实盘观测台', 'Open live console')}>
           <Activity size={14} aria-hidden="true" />

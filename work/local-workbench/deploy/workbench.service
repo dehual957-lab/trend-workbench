@@ -17,6 +17,8 @@ Restart=always
 RestartSec=3
 Environment=NODE_ENV=production
 Environment=XDG_CACHE_HOME=/var/lib/trend-workbench-cache
+# 可选远程访问配置（Cloudflare Tunnel + Cloudflare Access JWT 校验）；文件不存在时忽略，保持纯回环模式
+EnvironmentFile=-/etc/trend-workbench/remote-access.env
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=workbench

@@ -1,11 +1,21 @@
 "use client";
 
 import { useEffect, useState } from 'react';
-import { Activity, Bell, Bot, PauseCircle, ShieldCheck, Wallet, X } from 'lucide-react';
+import { Activity, Bell, Bot, ChevronRight, PauseCircle, ShieldCheck, Wallet, X } from 'lucide-react';
 
 import { useLanguage } from '@/lib/language';
 import type { LiveEngineClient } from '@/lib/live-engine-client';
-import type { EngineSnapshot, LiveConnectionState, RuntimeConfigView } from '@/lib/live-engine-types';
+import {
+  parseLiveConfigDetail,
+  type EngineSnapshot,
+  type LiveConnectionState,
+  type RuntimeConfigView,
+} from '@/lib/live-engine-types';
+import {
+  aiPolicyDisplay,
+  nextBarCloseSchedule,
+  strategyDisplay,
+} from '@/lib/live-strategy-format';
 
 interface Props {
   snapshot: EngineSnapshot | null;
@@ -15,6 +25,7 @@ interface Props {
   client: LiveEngineClient;
   onPause: () => void;
   onOpenObservation: () => void;
+  onSelectDecision?: (id: number) => void;
   onClose: () => void;
   desktopNotify: boolean;
   onEnableDesktopNotify: () => void;
@@ -36,9 +47,20 @@ function clock(value: number | null | undefined, locale: string): string {
   });
 }
 
-export default function AutoTradePanel({ snapshot, status, error, busy, client, onPause, onOpenObservation, onClose, desktopNotify, onEnableDesktopNotify }: Props) {
+function countdownText(remainingMs: number, t: (zh: string, en: string) => string): string {
+  const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
+  const hours = Math.floor(totalSeconds / 3_600);
+  const minutes = Math.floor((totalSeconds % 3_600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) return t(`约 ${hours}h ${minutes}m 后`, `in ~${hours}h ${minutes}m`);
+  if (minutes > 0) return t(`约 ${minutes}m ${seconds}s 后`, `in ~${minutes}m ${seconds}s`);
+  return t(`约 ${seconds}s 后`, `in ~${seconds}s`);
+}
+
+export default function AutoTradePanel({ snapshot, status, error, busy, client, onPause, onOpenObservation, onSelectDecision, onClose, desktopNotify, onEnableDesktopNotify }: Props) {
   const { t, locale } = useLanguage();
   const [config, setConfig] = useState<RuntimeConfigView | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     let cancelled = false;
@@ -61,6 +83,11 @@ export default function AutoTradePanel({ snapshot, status, error, busy, client, 
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const engine = snapshot?.engine;
   const account = snapshot?.account;
   const online = status === 'online' || status === 'stale';
@@ -69,7 +96,35 @@ export default function AutoTradePanel({ snapshot, status, error, busy, client, 
   const live = engine?.mode === 'LIVE';
   const managedPositions = snapshot?.positions.filter((position) => position.managed) ?? [];
   const enabledSymbols = config?.symbols.filter((item) => item.enabled) ?? [];
-  const policy = (config?.live as { decisionPolicy?: string } | null)?.decisionPolicy;
+  const liveConfig = parseLiveConfigDetail(config?.live);
+  const strategy = liveConfig?.strategy ?? engine?.strategy ?? 'chan_forecast';
+  const aiPolicy = liveConfig?.aiPolicy ?? engine?.aiPolicy ?? 'LEGACY';
+  const decisionPolicy = liveConfig?.decisionPolicy ?? engine?.decisionPolicy ?? 'AI_VETO';
+  const barIntervalMs = liveConfig?.scheduler?.barIntervalMs ?? engine?.barIntervalMs ?? 3_600_000;
+  const entryOffsetMs = liveConfig?.scheduler?.entryOffsetMs ?? 5_000;
+  const schedule = nextBarCloseSchedule(barIntervalMs, entryOffsetMs, nowMs);
+  const nextLocal = new Date(schedule.nextScanAtMs).toLocaleTimeString(locale, {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+  const higherTimeframe = enabledSymbols[0]?.higherTimeframe ?? '1d';
+  const donchian = liveConfig?.donchianTrend;
+  const strategyKernel = strategy === 'donchian_trend_4h'
+    ? t(
+      `4h 趋势突破（Donchian N${donchian?.donchianN ?? 55} · ${donchian?.trailAtr ?? 3}×ATR 移动止损 · ${higherTimeframe} EMA 过滤）`,
+      `4h trend breakout (Donchian N${donchian?.donchianN ?? 55} · ${donchian?.trailAtr ?? 3}×ATR trailing stop · ${higherTimeframe} EMA filter)`,
+    )
+    : strategyDisplay(strategy, t);
+  const aiStrategy = aiPolicy === 'OFF'
+    ? t('纯策略（AI 关闭，0 Token）', 'Pure strategy (AI off, 0 tokens)')
+    : aiPolicy === 'GRAY_ZONE'
+      ? t('灰区风控（仅边界触发）', 'Gray-zone risk control (boundary only)')
+      : aiPolicyDisplay(aiPolicy, decisionPolicy, t);
+  const symbolCycle = enabledSymbols.length
+    ? enabledSymbols.map((item) => `${item.symbol.replace('USDT', '/USDT')} · ${item.timeframe}/${item.higherTimeframe}`).join(' / ')
+    : '—';
   const strategyLabel = killed
     ? t('熔断锁定', 'Kill switch locked')
     : paused
@@ -78,11 +133,7 @@ export default function AutoTradePanel({ snapshot, status, error, busy, client, 
         ? t('策略运行中', 'Strategy running')
         : t('引擎离线', 'Engine offline');
   const strategyTone = killed ? 'bad' : paused ? 'warn' : online ? 'ok' : 'bad';
-  const decisionPolicyLabel = policy === 'PLAN_FIRST'
-    ? t('工作台计划直驱 · AI 顾问并行', 'Plan-driven · AI advisory')
-    : t('AI 否决制', 'AI veto policy');
   const lastScan = engine?.lastScanAt ?? null;
-  const nextHint = t('每小时 :00:05（UTC）收线后扫描', 'Scans after each 1h close (:00:05 UTC)');
 
   return (
     <div className="live-drawer-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
@@ -116,11 +167,13 @@ export default function AutoTradePanel({ snapshot, status, error, busy, client, 
               <span className={`live-state-pill ${strategyTone === 'ok' ? '' : strategyTone}`}>{strategyLabel}</span>
             </div>
             <dl className="live-kv auto-trade-kv">
-              <div><dt>{t('标的', 'Symbols')}</dt><dd>{enabledSymbols.length ? enabledSymbols.map((item) => `${item.symbol.replace('USDT', '/USDT')} · ${item.timeframe}`).join(' / ') : '—'}</dd></div>
-              <div><dt>{t('决策策略', 'Decision policy')}</dt><dd>{decisionPolicyLabel}</dd></div>
+              <div><dt>{t('策略内核', 'Strategy kernel')}</dt><dd>{strategyKernel}</dd></div>
+              <div><dt>{t('AI 策略', 'AI strategy')}</dt><dd>{aiStrategy}</dd></div>
+              <div><dt>{t('标的池与周期', 'Symbols & timeframes')}</dt><dd>{symbolCycle}</dd></div>
               <div><dt>{t('最近检查', 'Last check')}</dt><dd>{clock(lastScan, locale)}</dd></div>
-              <div><dt>{t('下次检查', 'Next check')}</dt><dd>{nextHint}</dd></div>
+              <div className="auto-trade-next"><dt>{t('下次扫描', 'Next scan')}</dt><dd>{nextLocal}<small>{countdownText(schedule.remainingMs, t)}</small></dd></div>
             </dl>
+            <p className="auto-trade-scan-frequency">{t(schedule.frequencyZh, schedule.frequencyEn)}</p>
             <div className="live-lights auto-trade-lights">
               <span className={`live-light ${engine?.feedStatus === 'HEALTHY' ? 'ok' : 'warn'}`}><i />{t('行情', 'Feed')}</span>
               <span className={`live-light ${engine?.reconcileStatus === 'CLEAN' ? 'ok' : 'warn'}`}><i />{t('对账', 'Reconcile')}</span>
@@ -128,10 +181,15 @@ export default function AutoTradePanel({ snapshot, status, error, busy, client, 
               <span className={`live-light ${live ? 'ok' : 'warn'}`}><i />{live ? t('实盘模式', 'LIVE') : t('模拟模式', 'PAPER')}</span>
             </div>
             <p className="auto-trade-note">
-              <ShieldCheck size={13} /> {t(
-                '止损与止盈由引擎挂在交易所侧；暂停后仍监控已有仓位。恢复开仓请通过 SSH 执行 scripts/control.ts resume。',
-                'Stop-loss and take-profit live on the exchange. Pausing keeps existing positions monitored. Resume via SSH: scripts/control.ts resume.',
-              )}
+              <ShieldCheck size={13} /> {strategy === 'donchian_trend_4h'
+                ? t(
+                  '交易所侧 0 ms 裸奔移动止损（Chandelier 3×ATR），不设固定止盈，让肥尾趋势奔跑。',
+                  'Exchange-side 0 ms trailing stop (Chandelier 3×ATR), with no fixed take-profit so fat-tail trends can run.',
+                )
+                : t(
+                  '止损与止盈由引擎挂在交易所侧；暂停后仍监控已有仓位。恢复开仓请通过 SSH 执行 scripts/control.ts resume。',
+                  'Stop-loss and take-profit live on the exchange. Pausing keeps existing positions monitored. Resume via SSH: scripts/control.ts resume.',
+                )}
             </p>
             <div className="auto-trade-actions">
               <button type="button" className="live-action pause" disabled={!online || paused || killed || busy} onClick={onPause}>
@@ -174,9 +232,18 @@ export default function AutoTradePanel({ snapshot, status, error, busy, client, 
               <ul className="auto-trade-decisions">
                 {snapshot.recentDecisions.slice(0, 3).map((item) => (
                   <li key={item.id}>
-                    <b>{item.symbol.replace('USDT', '/USDT')}</b>
-                    <span>{item.aiAction} · {item.finalGateStatus}</span>
-                    <time>{clock(item.closedBarTimeMs, locale)}</time>
+                    <button
+                      type="button"
+                      className="auto-trade-decision-button"
+                      disabled={!onSelectDecision}
+                      onClick={() => onSelectDecision?.(item.id)}
+                      aria-label={t(`查看决策 #${item.id}`, `View decision #${item.id}`)}
+                    >
+                      <b>{item.symbol.replace('USDT', '/USDT')}</b>
+                      <span>{item.timeframe} · {item.aiAction} · {item.finalGateStatus}</span>
+                      <time>{clock(item.closedBarTimeMs, locale)}</time>
+                      {onSelectDecision && <ChevronRight size={14} />}
+                    </button>
                   </li>
                 ))}
               </ul>

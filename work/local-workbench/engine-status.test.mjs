@@ -19,14 +19,14 @@ function makeDb() {
       last_scan_ms INTEGER, last_reconcile_ms INTEGER, last_error TEXT, updated_at_ms INTEGER
     );
     CREATE TABLE trade_intents (
-      id INTEGER PRIMARY KEY, symbol TEXT, side TEXT, state TEXT, mode TEXT,
+      id INTEGER PRIMARY KEY, decision_id INTEGER, symbol TEXT, side TEXT, state TEXT, mode TEXT,
       net_filled_qty REAL, avg_entry_price REAL, planned_entry REAL,
       planned_stop REAL, planned_tp1 REAL, risk_usd REAL,
       created_at_ms INTEGER, updated_at_ms INTEGER, realized_pnl_usd REAL
     );
     CREATE TABLE ai_decisions (
       id INTEGER PRIMARY KEY, symbol TEXT, closed_bar_time_ms INTEGER, ai_action TEXT,
-      ai_confidence REAL, final_gate_status TEXT, reject_reason TEXT, ai_reasoning TEXT,
+      ai_confidence REAL, ai_tp_mode TEXT, final_gate_status TEXT, reject_reason TEXT, ai_reasoning TEXT,
       net_pnl_bps REAL, label_source TEXT, created_at_ms INTEGER
     );
   `);
@@ -34,22 +34,22 @@ function makeDb() {
     'INSERT INTO engine_health VALUES (1, ?, ?, ?, ?, NULL, ?)',
   ).run('HEALTHY', 'CLEAN', NOW - 3_600_000, NOW - 5_000, NOW - 5_000);
   db.prepare(
-    `INSERT INTO trade_intents VALUES (1,'SOLUSDT','BUY','EXIT_PROTECTED','LIVE',0.07,72.1,72.1,71.4,73.5,0.9,?,?,NULL)`,
+    `INSERT INTO trade_intents VALUES (1,1,'SOLUSDT','BUY','EXIT_PROTECTED','LIVE',0.07,72.1,72.1,71.4,73.5,0.9,?,?,NULL)`,
   ).run(NOW - 60_000, NOW - 30_000);
   db.prepare(
-    `INSERT INTO trade_intents VALUES (2,'SOLUSDT','BUY','CLOSED','LIVE',0.07,72.1,72.1,71.4,73.5,0.9,?,?,1.5)`,
+    `INSERT INTO trade_intents VALUES (2,1,'SOLUSDT','BUY','CLOSED','LIVE',0.07,72.1,72.1,71.4,73.5,0.9,?,?,1.5)`,
   ).run(NOW - 120_000, NOW - 60_000);
   db.prepare(
-    `INSERT INTO trade_intents VALUES (3,'ETHUSDT','SELL','CLOSED','LIVE',0.03,1650,1650,1680,1600,1,?,?,-0.5)`,
+    `INSERT INTO trade_intents VALUES (3,2,'ETHUSDT','SELL','CLOSED','LIVE',0.03,1650,1650,1680,1600,1,?,?,-0.5)`,
   ).run(NOW - 180_000, NOW - 90_000);
   db.prepare(
-    `INSERT INTO trade_intents VALUES (4,'ETHUSDT','SELL','CLOSED','LIVE',0.03,1600,1600,1630,1550,1,?,?,9.9)`,
+    `INSERT INTO trade_intents VALUES (4,2,'ETHUSDT','SELL','CLOSED','LIVE',0.03,1600,1600,1630,1550,1,?,?,9.9)`,
   ).run(NOW - 3 * 86_400_000, NOW - 3 * 86_400_000 + 1_000);
   db.prepare(
-    `INSERT INTO ai_decisions VALUES (1,'SOLUSDT',?,'LONG',0.71,'EXECUTED',NULL,?,NULL,NULL,?)`,
+    `INSERT INTO ai_decisions VALUES (1,'SOLUSDT',?,'LONG',0.71,'TRAILING_ONLY','EXECUTED',NULL,?,NULL,NULL,?)`,
   ).run(NOW - 3_600_000, '短理由', NOW - 3_600_000);
   db.prepare(
-    `INSERT INTO ai_decisions VALUES (2,'ETHUSDT',?,'HOLD',0.3,'VETOED_BY_AI','AI_VETO_HOLD',?,NULL,NULL,?)`,
+    `INSERT INTO ai_decisions VALUES (2,'ETHUSDT',?,'HOLD',0.3,'TP1_FULL','VETOED_BY_AI','AI_VETO_HOLD',?,NULL,NULL,?)`,
   ).run(NOW - 7_200_000, '长'.repeat(500), NOW - 7_200_000);
   db.close();
   return { dir, file };
@@ -66,6 +66,7 @@ test('读取健康、持仓、最近决策与当日/累计盈亏', async () => {
   assert.equal(status.openPositions.length, 1);
   assert.equal(status.openPositions[0].symbol, 'SOLUSDT');
   assert.equal(status.openPositions[0].qty, 0.07);
+  assert.equal(status.openPositions[0].tpMode, 'TRAILING_ONLY');
 
   assert.equal(status.recentDecisions.length, 2);
   assert.equal(status.recentDecisions[0].gateStatus, 'VETOED_BY_AI', '按 id 倒序，最新在前');

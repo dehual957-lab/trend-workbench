@@ -122,7 +122,8 @@ test('A-share minute candles retain real OHLC even with a short opening-session 
 });
 test('A-share monthly adapter uses source month bars and does not mark current month closed',async()=>{
   const original=globalThis.fetch, urls:string[]=[];
-  const now=new Date(),current=`${now.getUTCFullYear()}-${String(now.getUTCMonth()+1).padStart(2,'0')}-01`;
+  const currentMonth=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit'}).format(new Date());
+  const current=`${currentMonth}-01`;
   const klines=Array.from({length:12},(_,i)=>`2024-${String(i+1).padStart(2,'0')}-28,100,101,102,99,123`);
   klines.push(`${current},100,101,102,99,123`);
   globalThis.fetch=async input=>{urls.push(String(input));return new Response(JSON.stringify({data:{code:'600036',market:1,name:'招商银行',klines}}));};

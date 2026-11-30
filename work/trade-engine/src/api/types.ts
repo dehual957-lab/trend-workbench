@@ -30,6 +30,7 @@ export interface ProtectionView {
   qtyMismatch: boolean;
   protectionStale: boolean;
   exchangeConfirmed: boolean;
+  tpMode?: string | null;
 }
 
 export interface PositionView {
@@ -72,6 +73,10 @@ export interface RiskView {
 export interface EngineHealthView {
   mode: EngineMode;
   baseUrlHost: string;
+  strategy?: 'chan_forecast' | 'donchian_trend_4h';
+  aiPolicy?: 'LEGACY' | 'OFF' | 'GRAY_ZONE';
+  decisionPolicy?: 'AI_VETO' | 'PLAN_FIRST';
+  barIntervalMs?: number;
   phase: string;
   lastEventLoopTickAt: number | null;
   lastLoopTickAt: number | null;

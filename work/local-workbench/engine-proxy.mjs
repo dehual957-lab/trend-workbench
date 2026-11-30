@@ -10,6 +10,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const MAX_BODY_BYTES = 64 * 1024;
+const ACTIVE_ORDER_STATES = new Set(['NEW', 'PARTIALLY_FILLED']);
 
 function json(res, status, value) {
   if (res.writableEnded) return;
@@ -133,22 +134,41 @@ export function readOfflineSnapshot(dbPath, riskConfig) {
           .map((order) => {
             const exchange = ordersByClientId.get(order.client_order_id);
             return {
-              role: order.role,
-              orderId: exchange?.exchangeOrderId ?? order.exchange_order_id ?? null,
-              clientOrderId: order.client_order_id,
-              status: exchange?.status ?? order.status,
-              qty: Number(exchange?.origQty ?? order.qty),
-              stopPrice: Number(exchange?.stopPrice ?? order.stop_price),
-              workingType: exchange?.workingType ?? order.working_type ?? null,
+              localId: Number(order.id ?? 0),
+              view: {
+                role: order.role,
+                orderId: exchange?.exchangeOrderId ?? order.exchange_order_id ?? null,
+                clientOrderId: order.client_order_id,
+                status: exchange?.status ?? order.status,
+                qty: Number(exchange?.origQty ?? order.qty),
+                stopPrice: Number(exchange?.stopPrice ?? order.stop_price),
+                workingType: exchange?.workingType ?? order.working_type ?? null,
+              },
             };
           });
         const stopLoss =
           protectionOrders
-            .filter((order) => order.role === 'STOP_LOSS')
-            .sort((a, b) => b.qty - a.qty)[0] ?? null;
-        const takeProfits = protectionOrders.filter((order) => order.role !== 'STOP_LOSS');
+            .filter((item) => item.view.role === 'STOP_LOSS')
+            .sort((a, b) => {
+              const aActive = ACTIVE_ORDER_STATES.has(a.view.status) ? 1 : 0;
+              const bActive = ACTIVE_ORDER_STATES.has(b.view.status) ? 1 : 0;
+              if (bActive !== aActive) return bActive - aActive;
+              if (b.view.qty !== a.view.qty) return b.view.qty - a.view.qty;
+              if (b.view.stopPrice !== a.view.stopPrice) {
+                return direction === 'LONG'
+                  ? b.view.stopPrice - a.view.stopPrice
+                  : a.view.stopPrice - b.view.stopPrice;
+              }
+              return b.localId - a.localId;
+            })[0]?.view ?? null;
+        const takeProfits = protectionOrders
+          .filter((item) => item.view.role !== 'STOP_LOSS')
+          .map((item) => item.view);
         const positionQty = Math.abs(Number(position.positionAmt));
         const qtyMismatch = stopLoss !== null && Math.abs(stopLoss.qty - positionQty) > Math.max(1e-9, positionQty * 1e-6);
+        const decision = intent
+          ? db.prepare('SELECT trace_id, ai_tp_mode FROM ai_decisions WHERE id = ?').get(intent.decision_id)
+          : null;
         return {
           symbol: position.symbol,
           direction,
@@ -162,7 +182,7 @@ export function readOfflineSnapshot(dbPath, riskConfig) {
           managed: Boolean(intent),
           intentId: intent?.id ?? null,
           decisionId: intent?.decision_id ?? null,
-          traceId: intent ? db.prepare('SELECT trace_id FROM ai_decisions WHERE id = ?').get(intent.decision_id)?.trace_id ?? null : null,
+          traceId: decision?.trace_id ?? null,
           protection: intent
             ? {
                 complete: false,
@@ -173,6 +193,7 @@ export function readOfflineSnapshot(dbPath, riskConfig) {
                 qtyMismatch,
                 protectionStale: stopLoss !== null && stopLoss.qty > positionQty,
                 exchangeConfirmed: false,
+                tpMode: decision?.ai_tp_mode ?? null,
               }
             : null,
           qtyMismatch,
@@ -190,6 +211,10 @@ export function readOfflineSnapshot(dbPath, riskConfig) {
       engine: {
         mode: runtime.mode,
         baseUrlHost: String(runtime.base_url ?? '').replace(/^https?:\/\//, '').split('/')[0],
+        strategy: riskConfig?.strategy ?? 'chan_forecast',
+        aiPolicy: riskConfig?.aiPolicy ?? 'LEGACY',
+        decisionPolicy: riskConfig?.decisionPolicy ?? 'PLAN_FIRST',
+        barIntervalMs: Number(riskConfig?.scheduler?.barIntervalMs ?? 3_600_000),
         phase: runtime.phase,
         lastEventLoopTickAt: runtime.last_event_loop_tick_at_ms ?? null,
         lastLoopTickAt: runtime.last_loop_tick_at_ms ?? null,

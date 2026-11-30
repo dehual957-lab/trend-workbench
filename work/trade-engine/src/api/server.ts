@@ -13,6 +13,7 @@ import type { Db } from '../db/client.ts';
 import type { RuntimeConfig } from '../config.ts';
 import { createControlAudit, getControlAudit, updateControlAudit } from '../db/audit.ts';
 import { getDecisionDetail, ledgerSummary, listDecisions, latestPreflightView, configView, reconcileReportViews } from './queries.ts';
+import { buildOfflineReviewReport } from '../training/offline-reviewer.ts';
 import type { LiveState } from './state.ts';
 import {
   killEngine,
@@ -207,6 +208,23 @@ export async function startControlApi(options: ControlApiOptions): Promise<Contr
         }
         if (pathname === '/api/v1/preflight/latest') {
           return json(res, 200, { report: latestPreflightView(db) });
+        }
+        if (pathname === '/api/v1/review/offline') {
+          const rawSinceDays = url.searchParams.get('sinceDays');
+          let sinceMs: number | undefined;
+          if (rawSinceDays === null || rawSinceDays === '') {
+            sinceMs = Date.now() - 30 * 86_400_000;
+          } else {
+            const parsedDays = Number(rawSinceDays);
+            if (Number.isFinite(parsedDays) && parsedDays === 0) {
+              sinceMs = undefined;
+            } else {
+              const days = Number.isFinite(parsedDays) && parsedDays > 0 ? Math.min(3650, parsedDays) : 30;
+              sinceMs = Date.now() - days * 86_400_000;
+            }
+          }
+          const limit = optionalNumberParam(url, 'limit');
+          return json(res, 200, buildOfflineReviewReport(db, { sinceMs, limit }));
         }
         const controlMatch = /^\/api\/v1\/control\/(\d+)$/.exec(pathname);
         if (controlMatch) {

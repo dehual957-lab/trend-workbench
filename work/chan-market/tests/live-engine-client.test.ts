@@ -64,3 +64,44 @@ test('live client: nonce 只取一次', async () => {
   await client.control('reconcile', {}, 'key-2-abcdef');
   assert.equal(nonceCalls, 1);
 });
+
+test('live client: 离线复盘查询透传 sinceDays、limit 与 AbortSignal', async () => {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const controller = new AbortController();
+  const client = createLiveEngineClient({
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      return response(200, {
+        generatedAtMs: 1,
+        filters: { sinceMs: 2, limit: 200 },
+        summary: {},
+        bySymbol: [],
+        byDirection: [],
+        byGateStatus: [],
+        byFundingBucket: [],
+        byExitReason: [],
+        losingClusters: [],
+        anomalies: [],
+      });
+    },
+  });
+
+  const report = await client.fetchOfflineReview({ sinceDays: 0, limit: 200 }, controller.signal);
+  assert.equal(report.generatedAtMs, 1);
+  assert.equal(calls[0]!.url, '/api/engine/review/offline?sinceDays=0&limit=200');
+  assert.equal(calls[0]!.init?.signal, controller.signal);
+  const headers = new Headers(calls[0]!.init?.headers);
+  assert.equal(headers.get('accept'), 'application/json');
+});
+
+test('live client: 离线复盘接口不存在时保留 404 语义', async () => {
+  const client = createLiveEngineClient({
+    fetchImpl: async () => response(404, {
+      error: { code: 'NOT_FOUND', message: 'route missing' },
+    }),
+  });
+  await assert.rejects(
+    () => client.fetchOfflineReview({ sinceDays: 30 }),
+    (error: unknown) => error instanceof LiveEngineError && error.status === 404 && error.code === 'NOT_FOUND',
+  );
+});

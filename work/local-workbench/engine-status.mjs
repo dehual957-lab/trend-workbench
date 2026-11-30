@@ -53,11 +53,13 @@ export async function readEngineStatus(dbPath, options = {}) {
 
     const openRows = db
       .prepare(
-        `SELECT id, symbol, side, state, mode, net_filled_qty, avg_entry_price,
-                planned_entry, planned_stop, planned_tp1, risk_usd, created_at_ms, updated_at_ms
-           FROM trade_intents
-          WHERE state IN (${OPEN_STATES.map(() => '?').join(',')})
-          ORDER BY id DESC`,
+        `SELECT t.id, t.symbol, t.side, t.state, t.mode, t.net_filled_qty, t.avg_entry_price,
+                t.planned_entry, t.planned_stop, t.planned_tp1, t.risk_usd, t.created_at_ms, t.updated_at_ms,
+                d.ai_tp_mode AS tp_mode
+           FROM trade_intents t
+           LEFT JOIN ai_decisions d ON d.id = t.decision_id
+          WHERE t.state IN (${OPEN_STATES.map(() => '?').join(',')})
+          ORDER BY t.id DESC`,
       )
       .all(...OPEN_STATES);
 
@@ -113,6 +115,7 @@ export async function readEngineStatus(dbPath, options = {}) {
         stopPrice: row.planned_stop,
         tp1: row.planned_tp1,
         riskUsd: row.risk_usd,
+        tpMode: row.tp_mode ?? null,
         createdAtMs: row.created_at_ms,
         updatedAtMs: row.updated_at_ms,
       })),

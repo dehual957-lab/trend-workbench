@@ -147,6 +147,10 @@ test('offline snapshot: read-only SQLite fallback marks source/stale and keeps o
     db.close();
   }
   const snapshot = readOfflineSnapshot(dbPath, {
+    strategy: 'donchian_trend_4h',
+    aiPolicy: 'OFF',
+    decisionPolicy: 'PLAN_FIRST',
+    scheduler: { barIntervalMs: 14_400_000 },
     maxDailyLossPct: 0.05,
     maxTotalDrawdownPct: 0.2,
     maxConcurrentPositions: 1,
@@ -159,4 +163,62 @@ test('offline snapshot: read-only SQLite fallback marks source/stale and keeps o
   assert.equal(snapshot.positions[0].managed, false);
   assert.equal(snapshot.orphanCount, 1);
   assert.equal(snapshot.engine.feedStatus, 'HEALTHY');
+  assert.equal(snapshot.engine.strategy, 'donchian_trend_4h');
+  assert.equal(snapshot.engine.aiPolicy, 'OFF');
+  assert.equal(snapshot.engine.decisionPolicy, 'PLAN_FIRST');
+  assert.equal(snapshot.engine.barIntervalMs, 14_400_000);
+});
+
+test('offline snapshot: TRAILING_ONLY 暴露 tpMode 且优先选中活跃止损单 _SLR1', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-offline-trailing-'));
+  const dbPath = path.join(tmp, 'ledger.sqlite');
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE runtime_status (id INTEGER PRIMARY KEY, mode TEXT, base_url TEXT, phase TEXT,
+        last_event_loop_tick_at_ms INTEGER, last_loop_tick_at_ms INTEGER, last_market_data_at_ms INTEGER,
+        last_scan_started_ms INTEGER, last_scan_finished_ms INTEGER, last_scan_outcome TEXT, last_error TEXT);
+      CREATE TABLE engine_health (id INTEGER PRIMARY KEY, feed_status TEXT, reconcile_status TEXT, last_scan_ms INTEGER,
+        last_reconcile_ms INTEGER, last_error TEXT, manual_pause INTEGER, pause_reason TEXT);
+      CREATE TABLE risk_daily_state (trade_date_utc TEXT PRIMARY KEY, start_equity_usd REAL, realized_pnl_usd REAL,
+        consecutive_losses INTEGER, cooldown_until_ms INTEGER, daily_tripped INTEGER, global_killed INTEGER,
+        trip_reason TEXT, updated_at_ms INTEGER);
+      CREATE TABLE last_exchange_snapshot (id INTEGER PRIMARY KEY, snapshot_json TEXT, captured_at_ms INTEGER);
+      CREATE TABLE trade_intents (id INTEGER PRIMARY KEY, decision_id INTEGER, symbol TEXT, side TEXT, state TEXT);
+      CREATE TABLE broker_orders (id INTEGER PRIMARY KEY, intent_id INTEGER, role TEXT, client_order_id TEXT,
+        exchange_order_id TEXT, status TEXT, qty REAL, stop_price REAL, working_type TEXT);
+      CREATE TABLE reconcile_reports (id INTEGER PRIMARY KEY, trigger TEXT, started_at_ms INTEGER, finished_at_ms INTEGER,
+        clean INTEGER, blocking INTEGER, issues_json TEXT, summary_json TEXT, created_at_ms INTEGER);
+      CREATE TABLE ai_decisions (id INTEGER PRIMARY KEY, trace_id TEXT, symbol TEXT, timeframe TEXT,
+        closed_bar_time_ms INTEGER, model_id TEXT, prompt_version TEXT, latency_ms INTEGER, prompt_tokens INTEGER,
+        completion_tokens INTEGER, plan_direction TEXT, plan_entry_mid REAL, plan_stop_loss REAL, plan_tp1 REAL,
+        plan_tp2 REAL, ai_action TEXT, ai_confidence REAL, ai_size_multiplier REAL, ai_tp_mode TEXT,
+        ai_risk_flags_json TEXT, ai_reasoning TEXT, final_gate_status TEXT, reject_reason TEXT, label_source TEXT,
+        net_pnl_bps REAL, max_favorable_excursion_bps REAL, max_adverse_excursion_bps REAL, settled_at_ms INTEGER,
+        created_at_ms INTEGER);
+      INSERT INTO runtime_status VALUES (1, 'LIVE', 'https://fapi.binance.com', 'IDLE', 1, 1, 1, NULL, NULL, NULL, NULL);
+      INSERT INTO engine_health VALUES (1, 'HEALTHY', 'CLEAN', 1, 1, NULL, 0, NULL);
+      INSERT INTO risk_daily_state VALUES ('2026-11-30', 221, 0, 0, 0, 0, 0, NULL, 1);
+      INSERT INTO ai_decisions VALUES (1, 'trace-4h', 'ETHUSDT', '4h', 1, 'model', 'p', 0, NULL, NULL, 'LONG', 3500, 3400, 3700, NULL, 'LONG', 1, 1, 'TRAILING_ONLY', '[]', 'reason', 'EXECUTED', NULL, NULL, NULL, NULL, NULL, NULL, 1);
+      INSERT INTO trade_intents VALUES (10, 1, 'ETHUSDT', 'BUY', 'EXIT_PROTECTED');
+      INSERT INTO broker_orders VALUES (1, 10, 'STOP_LOSS', 'tw_ETH_SL', '101', 'CANCELED', 0.04, 3400, 'MARK_PRICE');
+      INSERT INTO broker_orders VALUES (2, 10, 'STOP_LOSS', 'tw_ETH_SLR1', '102', 'NEW', 0.04, 3480, 'MARK_PRICE');
+    `);
+    db.prepare('INSERT INTO last_exchange_snapshot VALUES (1, ?, 1)').run(JSON.stringify({
+      account: { totalEquityUsd: 221, availableUsd: 100, unrealizedPnlUsd: 2 },
+      positions: [{ symbol: 'ETHUSDT', positionAmt: 0.04, entryPrice: 3500, markPrice: 3550, unrealizedPnl: 2, leverage: 1, marginType: 'isolated', positionSide: 'BOTH', updateTimeMs: 1 }],
+      orders: [{ clientOrderId: 'tw_ETH_SLR1', exchangeOrderId: '102', status: 'NEW', origQty: 0.04, stopPrice: 3480, workingType: 'MARK_PRICE' }],
+    }));
+  } finally {
+    db.close();
+  }
+  const snapshot = readOfflineSnapshot(dbPath, {});
+  assert.equal(snapshot.engine.strategy, 'chan_forecast');
+  assert.equal(snapshot.engine.aiPolicy, 'LEGACY');
+  assert.equal(snapshot.engine.decisionPolicy, 'PLAN_FIRST');
+  assert.equal(snapshot.engine.barIntervalMs, 3_600_000);
+  assert.equal(snapshot.positions.length, 1);
+  assert.equal(snapshot.positions[0].protection.tpMode, 'TRAILING_ONLY');
+  assert.equal(snapshot.positions[0].protection.stopLoss.clientOrderId, 'tw_ETH_SLR1');
+  assert.equal(snapshot.positions[0].protection.stopLoss.status, 'NEW');
 });

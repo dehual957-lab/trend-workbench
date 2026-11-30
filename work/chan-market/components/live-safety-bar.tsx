@@ -25,6 +25,13 @@ function ageSeconds(value: number | null): string {
   return `${Math.max(0, Math.round(value / 1000))}s`;
 }
 
+function compactPrice(value: number): string {
+  return value.toLocaleString('en-US', {
+    minimumFractionDigits: value < 1 ? 4 : 2,
+    maximumFractionDigits: value < 1 ? 6 : 2,
+  });
+}
+
 export default function LiveSafetyBar({ snapshot, status, error, busy, onOpen, onPause, onKill }: Props) {
   const { t, locale } = useLanguage();
   const engine = snapshot?.engine;
@@ -35,7 +42,11 @@ export default function LiveSafetyBar({ snapshot, status, error, busy, onOpen, o
   const live = engine?.mode === 'LIVE';
   const stale = status === 'stale' || snapshot?.stale === true;
   const orphan = snapshot?.orphanCount ?? 0;
-  const incomplete = snapshot?.positions.filter((item) => item.managed && item.protection && !item.protection.complete).length ?? 0;
+  const managedPositions = snapshot?.positions.filter((item) => item.managed) ?? [];
+  const incomplete = managedPositions.filter((item) => !item.protection?.complete).length;
+  const trailingStops = managedPositions
+    .filter((item) => item.protection?.tpMode === 'TRAILING_ONLY' && item.protection.complete && item.protection.stopLoss)
+    .map((item) => item.protection!.stopLoss!.stopPrice);
   const paused = engine?.manualPaused === true;
   const killed = engine?.globalKilled === true;
   const remaining = risk ? Math.max(0, risk.dailyLimitUsd - Math.max(0, -risk.dayLossUsd)) : null;
@@ -44,6 +55,26 @@ export default function LiveSafetyBar({ snapshot, status, error, busy, onOpen, o
   const feedTone = engine?.feedStatus === 'HEALTHY' ? 'ok' : 'warn';
   const reconcileTone = engine?.reconcileStatus === 'CLEAN' ? 'ok' : 'warn';
   const orphanTone = orphan > 0 ? 'bad' : incomplete > 0 ? 'warn' : 'ok';
+  const strategyShort = engine?.strategy === 'donchian_trend_4h'
+    ? t('4h 趋势', '4h trend')
+    : engine?.strategy === 'chan_forecast'
+      ? t('缠论 1h', 'Chan 1h')
+      : null;
+  const aiShort = engine?.aiPolicy === 'OFF'
+    ? t('AI关闭', 'AI off')
+    : engine?.aiPolicy === 'GRAY_ZONE'
+      ? t('灰区风控', 'Gray-zone')
+      : engine?.aiPolicy === 'LEGACY'
+        ? t('传统 AI', 'Legacy AI')
+        : null;
+  const strategySummary = [strategyShort, aiShort].filter(Boolean).join(' · ');
+  const positionHealth = orphan > 0
+    ? `${orphan} ${t('未托管', 'unmanaged')}`
+    : incomplete > 0
+      ? `${incomplete} ${t('保护不全', 'unprotected')}`
+      : trailingStops.length > 0
+        ? `${t('正常', 'ok')} · ${t('移动 SL', 'Trailing SL')} ${compactPrice(trailingStops[0]!)}${trailingStops.length > 1 ? ` +${trailingStops.length - 1}` : ''}`
+        : t('正常', 'ok');
   const statusLabel = status === 'connecting'
     ? t('连接引擎', 'Connecting')
     : status === 'offline'
@@ -65,11 +96,19 @@ export default function LiveSafetyBar({ snapshot, status, error, busy, onOpen, o
           <b>{mode === 'LIVE' ? t('实盘 LIVE', 'LIVE') : mode === 'PAPER' ? t('仿真 PAPER', 'PAPER') : t('引擎未连接', 'No engine')}</b>
           {engine?.baseUrlHost && <span>{engine.baseUrlHost}</span>}
         </button>
+        {strategySummary && (
+          <span
+            className="live-strategy-badge"
+            title={`${strategyShort ?? ''}${strategyShort && aiShort ? ' · ' : ''}${aiShort ?? ''}`}
+          >
+            {strategySummary}
+          </span>
+        )}
         <div className="live-lights" aria-label={t('引擎健康灯', 'Engine health lights')}>
           <span className={`live-light ${engineTone}`}><i />{t('引擎', 'Engine')} <small>{statusLabel}</small></span>
           <span className={`live-light ${feedTone}`}><i />{t('行情', 'Feed')} <small>{engine?.feedStatus === 'HEALTHY' ? t('新鲜', 'fresh') : t('熔断', 'halt')}</small></span>
           <span className={`live-light ${reconcileTone}`}><i />{t('对账', 'Reconcile')} <small>{engine?.reconcileStatus ?? '—'}</small></span>
-          <span className={`live-light ${orphanTone}`}><i />{t('持仓', 'Positions')} <small>{orphan > 0 ? `${orphan} ${t('未托管', 'unmanaged')}` : incomplete > 0 ? `${incomplete} ${t('保护不全', 'unprotected')}` : t('正常', 'ok')}</small></span>
+          <span className={`live-light ${orphanTone}`} title={positionHealth}><i />{t('持仓', 'Positions')} <small>{positionHealth}</small></span>
         </div>
         <div className="live-account">
           <span>{t('权益', 'Equity')} <b>{money(account?.equityUsd ?? risk?.equityUsd)}</b> USDT</span>

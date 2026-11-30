@@ -222,3 +222,140 @@ test('Kill：缺少 FLATTEN 确认被拒绝；带确认时落 global_killed 并�
     await h.close();
   }
 });
+
+test('控制面：TRAILING_ONLY 保护完整度不误报，优先选中活跃 _SLR1，且暴露策略元数据与离线复盘接口', async () => {
+  const h = await setup();
+  try {
+    const now = Date.now();
+    const { id: trailingDecisionId } = ledger.insertDecision(h.fixture.db, {
+      symbol: 'ETHUSDT',
+      timeframe: '4h',
+      closedBarTimeMs: 1_764_417_600_000,
+      modelId: 'donchian-4h',
+      promptVersion: 'tw-ai-prompt-v1.2.1',
+      latencyMs: 0,
+      planDirection: 'LONG',
+      planEntryMid: 3500,
+      planStopLoss: 3400,
+      planTp1: 3700,
+      inputSnapshotJson: '{}',
+      aiAction: 'LONG',
+      aiConfidence: 1,
+      aiSizeMultiplier: 1,
+      aiTpMode: 'TRAILING_ONLY',
+      aiRiskFlagsJson: '[]',
+      aiReasoning: 'deterministic',
+      finalGateStatus: 'EXECUTED',
+      createdAtMs: now - 10_000,
+    });
+    const baseClientId = 'tw_ETHUSDT_1764417600_L';
+    const intentId = ledger.insertIntent(h.fixture.db, {
+      decisionId: trailingDecisionId,
+      mode: 'PAPER',
+      clientOrderId: baseClientId,
+      symbol: 'ETHUSDT',
+      side: 'BUY',
+      plannedEntry: 3500,
+      plannedQty: 0.04,
+      plannedStop: 3400,
+      plannedTp1: 3700,
+      riskUsd: 4,
+      state: 'EXIT_PROTECTED',
+      nowMs: now - 10_000,
+    });
+    assert.ok(intentId);
+    // 先插入旧的已撤销 _SL，再插入新的活跃 _SLR1，验证不会误选旧 CANCELED 单
+    ledger.insertBrokerOrder(h.fixture.db, {
+      intentId: intentId!,
+      role: 'STOP_LOSS',
+      clientOrderId: `${baseClientId}_SL`,
+      exchangeOrderId: '10001',
+      orderType: 'STOP_MARKET',
+      side: 'SELL',
+      reduceOnly: true,
+      workingType: 'MARK_PRICE',
+      stopPrice: 3400,
+      qty: 0.04,
+      status: 'CANCELED',
+      nowMs: now - 9_000,
+    });
+    ledger.insertBrokerOrder(h.fixture.db, {
+      intentId: intentId!,
+      role: 'STOP_LOSS',
+      clientOrderId: `${baseClientId}_SLR1`,
+      exchangeOrderId: '10002',
+      orderType: 'STOP_MARKET',
+      side: 'SELL',
+      reduceOnly: true,
+      workingType: 'MARK_PRICE',
+      stopPrice: 3480,
+      qty: 0.04,
+      status: 'NEW',
+      nowMs: now - 5_000,
+    });
+
+    h.state.setExchangeSnapshot(
+      { totalEquityUsd: 221, walletBalanceUsd: 219, availableUsd: 100, unrealizedPnlUsd: 2 },
+      [
+        {
+          symbol: 'ETHUSDT',
+          positionAmt: 0.04,
+          entryPrice: 3500,
+          markPrice: 3550,
+          liquidationPrice: 0,
+          unrealizedPnl: 2,
+          leverage: 1,
+          marginType: 'isolated',
+          positionSide: 'BOTH',
+          updateTimeMs: now,
+        },
+      ],
+      [
+        {
+          exchangeOrderId: '10002',
+          clientOrderId: `${baseClientId}_SLR1`,
+          symbol: 'ETHUSDT',
+          side: 'SELL',
+          type: 'STOP_MARKET',
+          status: 'NEW',
+          origQty: 0.04,
+          executedQty: 0,
+          avgPrice: 0,
+          price: 0,
+          stopPrice: 3480,
+          reduceOnly: true,
+          workingType: 'MARK_PRICE',
+          updateTimeMs: now,
+        },
+      ],
+    );
+
+    const snapshot = await jsonFetch(`${h.base}/api/v1/snapshot`, { headers: headers(h.token) });
+    assert.equal(snapshot.status, 200);
+    assert.equal(snapshot.body.engine.strategy, h.config.live.strategy);
+    assert.equal(snapshot.body.engine.aiPolicy, h.config.live.aiPolicy);
+    assert.equal(snapshot.body.engine.decisionPolicy, h.config.live.decisionPolicy);
+    assert.equal(snapshot.body.engine.barIntervalMs, h.config.live.scheduler.barIntervalMs);
+    assert.equal(snapshot.body.positions.length, 1);
+    const prot = snapshot.body.positions[0].protection;
+    assert.equal(prot.complete, true);
+    assert.equal(prot.tpMode, 'TRAILING_ONLY');
+    assert.equal(prot.takeProfits.length, 0);
+    assert.equal(prot.stopLoss.clientOrderId, `${baseClientId}_SLR1`);
+    assert.equal(prot.stopLoss.status, 'NEW');
+
+    const review = await jsonFetch(`${h.base}/api/v1/review/offline?sinceDays=30`, { headers: headers(h.token) });
+    assert.equal(review.status, 200);
+    assert.ok(review.body.summary);
+    assert.ok(Array.isArray(review.body.bySymbol));
+    assert.ok(Array.isArray(review.body.losingClusters));
+    assert.ok(Array.isArray(review.body.anomalies));
+    assert.ok(review.body.filters.sinceMs !== null);
+
+    const reviewAll = await jsonFetch(`${h.base}/api/v1/review/offline?sinceDays=0`, { headers: headers(h.token) });
+    assert.equal(reviewAll.status, 200);
+    assert.equal(reviewAll.body.filters.sinceMs, null);
+  } finally {
+    await h.close();
+  }
+});

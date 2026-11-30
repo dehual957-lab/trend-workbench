@@ -289,6 +289,10 @@ export class LiveState {
     const engine: EngineHealthView = {
       mode: this.config.mode,
       baseUrlHost: hostOf(this.config.binance.baseUrl),
+      strategy: this.config.live.strategy,
+      aiPolicy: this.config.live.aiPolicy,
+      decisionPolicy: this.config.live.decisionPolicy,
+      barIntervalMs: this.config.live.scheduler.barIntervalMs,
       phase:
         blocked && this.phase === 'IDLE'
           ? 'HALTED'
@@ -460,29 +464,52 @@ export class LiveState {
     nowMs: number,
   ): ProtectionView {
     const locals = ledger.ordersForIntent(this.db, intent.id);
+    const decision = this.db.get<{ ai_tp_mode: string | null }>(
+      'SELECT ai_tp_mode FROM ai_decisions WHERE id = ?',
+      [intent.decision_id],
+    );
+    const tpMode = decision?.ai_tp_mode ?? null;
     const positionQty = Math.abs(position.positionAmt);
+    const direction: 'LONG' | 'SHORT' = position.positionAmt > 0 ? 'LONG' : 'SHORT';
     const exchangeByClientId = new Map(exchangeOrders.map((order) => [order.clientOrderId, order]));
     const views: ProtectionOrderView[] = [];
     for (const role of ['STOP_LOSS', 'TP1', 'TP2'] as const) {
-      const candidates = locals.filter((row) => row.role === role);
-      // 修复后可能同时存在旧 _SL 与新 _SLR；取数量最足、最新的那张。
-      const local =
+      const candidates = locals
+        .filter((row) => row.role === role)
+        .map((local) => {
+          const exchange = exchangeByClientId.get(local.client_order_id);
+          return {
+            id: local.id,
+            view: {
+              role,
+              orderId: exchange?.exchangeOrderId ?? local.exchange_order_id,
+              clientOrderId: local.client_order_id,
+              status: exchange?.status ?? local.status,
+              qty: Number(exchange?.origQty ?? local.qty),
+              stopPrice: Number(exchange?.stopPrice ?? local.stop_price),
+              workingType: exchange?.workingType ?? local.working_type,
+            } satisfies ProtectionOrderView,
+          };
+        });
+      // 处理 _SL 与 _SLR1/_SLR2 共存：优先活跃单 → 覆盖数量最足 → 按方向最紧止损 → 最新 id。
+      const selected =
         candidates.length === 0
           ? undefined
-          : [...candidates].sort((a, b) =>
-              role === 'STOP_LOSS' ? Number(b.qty) - Number(a.qty) || b.id - a.id : b.id - a.id,
-            )[0];
-      if (!local) continue;
-      const exchange = exchangeByClientId.get(local.client_order_id);
-      views.push({
-        role,
-        orderId: exchange?.exchangeOrderId ?? local.exchange_order_id,
-        clientOrderId: local.client_order_id,
-        status: exchange?.status ?? local.status,
-        qty: Number(exchange?.origQty ?? local.qty),
-        stopPrice: Number(exchange?.stopPrice ?? local.stop_price),
-        workingType: exchange?.workingType ?? local.working_type,
-      });
+          : [...candidates].sort((a, b) => {
+              if (role === 'STOP_LOSS') {
+                const aActive = ACTIVE_ORDER_STATES.has(a.view.status) ? 1 : 0;
+                const bActive = ACTIVE_ORDER_STATES.has(b.view.status) ? 1 : 0;
+                if (bActive !== aActive) return bActive - aActive;
+                if (b.view.qty !== a.view.qty) return b.view.qty - a.view.qty;
+                if (b.view.stopPrice !== a.view.stopPrice) {
+                  return direction === 'LONG'
+                    ? b.view.stopPrice - a.view.stopPrice
+                    : a.view.stopPrice - b.view.stopPrice;
+                }
+              }
+              return b.id - a.id;
+            })[0];
+      if (selected) views.push(selected.view);
     }
     const stopLoss = views.find((view) => view.role === 'STOP_LOSS') ?? null;
     const takeProfits = views.filter((view) => view.role !== 'STOP_LOSS');
@@ -495,13 +522,18 @@ export class LiveState {
       );
     const slActive = stopLoss !== null && ACTIVE_ORDER_STATES.has(stopLoss.status);
     const tpsActive = takeProfits.filter((view) => ACTIVE_ORDER_STATES.has(view.status));
+    const trailingOnly = tpMode === 'TRAILING_ONLY';
     const tolerance = toleranceFor(positionQty);
     const slMismatch = stopLoss !== null && Math.abs(stopLoss.qty - positionQty) > tolerance;
     const tpTotal = tpsActive.reduce((sum, view) => sum + view.qty, 0);
     const tpMismatch = tpTotal > positionQty + tolerance;
     const protectionStale = (stopLoss !== null && stopLoss.qty > positionQty + tolerance) || tpMismatch;
     const complete =
-      exchangeConfirmed && slActive && (tpsActive.length > 0 || filledTps > 0) && !slMismatch && !tpMismatch;
+      exchangeConfirmed &&
+      slActive &&
+      (trailingOnly || tpsActive.length > 0 || filledTps > 0) &&
+      !slMismatch &&
+      !tpMismatch;
     if (complete) {
       this.nakedSince.delete(intent.id);
     } else if (!this.nakedSince.has(intent.id)) {
@@ -517,6 +549,7 @@ export class LiveState {
       qtyMismatch: slMismatch || tpMismatch,
       protectionStale,
       exchangeConfirmed,
+      tpMode,
     };
   }
 

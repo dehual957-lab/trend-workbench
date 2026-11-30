@@ -72,7 +72,9 @@ export default function LiveEngineStatus() {
       <span>{t('数量', 'Qty')} {position.qty}</span>
       <span>{t('入场', 'Entry')} {position.entryPrice}</span>
       <span>{t('止损', 'Stop')} {position.stopPrice}</span>
-      <span>{t('止盈', 'TP1')} {position.tp1}</span>
+      {position.tpMode === 'TRAILING_ONLY'
+        ? <span className="mini-tag">{t('移动止损', 'Trailing stop')}</span>
+        : <span>{t('止盈', 'TP1')} {position.tp1}</span>}
     </div>
   );
 

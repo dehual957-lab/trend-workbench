@@ -13,6 +13,7 @@ export interface EnginePosition {
   entryPrice: number;
   stopPrice: number;
   tp1: number;
+  tpMode?: string | null;
   riskUsd: number;
   createdAtMs: number;
   updatedAtMs: number;

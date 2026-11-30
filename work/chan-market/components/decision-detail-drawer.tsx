@@ -7,6 +7,16 @@ import { useLanguage } from '@/lib/language';
 import type { LiveEngineClient } from '@/lib/live-engine-client';
 import type { DecisionDetail } from '@/lib/live-engine-types';
 
+type Translator = (zh: string, en: string) => string;
+
+interface DonchianSnapshot {
+  upper: number | null;
+  lower: number | null;
+  atr14: number | null;
+  htfDirection: string | null;
+  barsUsed: number | null;
+}
+
 function pretty(value: unknown): string {
   if (value === null || value === undefined) return '—';
   try {
@@ -18,6 +28,51 @@ function pretty(value: unknown): string {
 
 function timeText(ms: number, locale: string): string {
   return new Date(ms).toLocaleString(locale, { hour12: false });
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function donchianSnapshot(value: unknown): DonchianSnapshot | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const trend = (value as Record<string, unknown>).donchianTrend;
+  if (trend === null || typeof trend !== 'object' || Array.isArray(trend)) return null;
+  const item = trend as Record<string, unknown>;
+  return {
+    upper: finiteNumber(item.upper),
+    lower: finiteNumber(item.lower),
+    atr14: finiteNumber(item.atr14),
+    htfDirection: typeof item.htfDirection === 'string' ? item.htfDirection : null,
+    barsUsed: finiteNumber(item.barsUsed),
+  };
+}
+
+function sourceLabel(modelId: string, t: Translator): string {
+  if (modelId === 'strategy:donchian_trend_4h') return t('4h 趋势策略内核', '4h trend strategy kernel');
+  if (modelId.startsWith('strategy:')) return t(`策略内核 · ${modelId.slice(9)}`, `Strategy kernel · ${modelId.slice(9)}`);
+  if (modelId.startsWith('gray-zone:')) {
+    const outcome = modelId.slice(10);
+    if (outcome === 'pass') return t('灰区检查通过', 'Gray-zone check passed');
+    if (outcome === 'veto') return t('灰区否决', 'Gray-zone veto');
+    if (outcome === 'fallback') return t('灰区降级', 'Gray-zone fallback');
+    return t(`灰区风控 · ${outcome}`, `Gray-zone · ${outcome}`);
+  }
+  if (modelId.includes('gray-zone')) return t('灰区离散风控', 'Gray-zone risk control');
+  return modelId || '—';
+}
+
+function takeProfitModeLabel(value: string | null, t: Translator): string {
+  if (value === 'TRAILING_ONLY') return t('移动止损跟踪', 'Trailing-stop only');
+  if (value === 'TP1_FULL') return t('固定 TP1 全平', 'Fixed TP1 full exit');
+  if (value === 'SPLIT_50_50') return t('TP1 / TP2 各 50%', 'TP1 / TP2 50-50 split');
+  return value ?? '—';
+}
+
+function eventMeta(kind: string, t: Translator): { label: string; tone: string } {
+  if (kind === 'TRAILING_STOP_UPDATED') return { label: t('移动止损收紧', 'Trailing stop tightened'), tone: 'trailing' };
+  if (kind === 'GRAY_ZONE_CHECKED') return { label: t('灰区检查', 'Gray-zone check'), tone: 'gray-zone' };
+  return { label: kind, tone: '' };
 }
 
 export default function DecisionDetailDrawer({
@@ -56,6 +111,12 @@ export default function DecisionDetailDrawer({
   }, [client, decisionId]);
 
   if (decisionId === null) return null;
+  const donchian = donchianSnapshot(detail?.inputSnapshot);
+  const htfLabel = donchian?.htfDirection === 'long'
+    ? t('多', 'Long')
+    : donchian?.htfDirection === 'short'
+      ? t('空', 'Short')
+      : t('中性', 'Neutral');
 
   async function copy(label: string, text: string) {
     try {
@@ -83,13 +144,30 @@ export default function DecisionDetailDrawer({
         {error && <p className="live-error">{error}</p>}
         {detail && (
           <div className="decision-detail-grid">
+            {donchian && (
+              <section className="donchian-summary" aria-label={t('4h 趋势信号摘要', '4h trend signal summary')}>
+                <div className="decision-section-head">
+                  <h3>{t('4h 趋势信号摘要', '4h trend signal summary')}</h3>
+                  <span className="live-chip ok">Donchian</span>
+                </div>
+                <div className="donchian-summary-grid">
+                  <div><small>{t('上轨', 'Upper band')}</small><b>{donchian.upper?.toFixed(4) ?? '—'}</b></div>
+                  <div><small>{t('下轨', 'Lower band')}</small><b>{donchian.lower?.toFixed(4) ?? '—'}</b></div>
+                  <div><small>ATR14</small><b>{donchian.atr14?.toFixed(4) ?? '—'}</b></div>
+                  <div><small>{t('1d HTF 方向', '1d HTF direction')}</small><b>{htfLabel}</b></div>
+                  <div><small>{t('使用 K 线数', 'Bars used')}</small><b>{donchian.barsUsed?.toLocaleString(locale) ?? '—'}</b></div>
+                </div>
+              </section>
+            )}
             <section>
               <h3>{t('结论', 'Verdict')}</h3>
               <dl className="live-kv">
                 <div><dt>{t('AI 动作', 'AI action')}</dt><dd>{detail.aiAction} ({detail.aiConfidence ?? '—'})</dd></div>
                 <div><dt>{t('门禁', 'Gate')}</dt><dd>{detail.finalGateStatus}</dd></div>
+                <div><dt>{t('止盈模式', 'Take-profit mode')}</dt><dd>{takeProfitModeLabel(detail.aiTpMode, t)}</dd></div>
+                <div><dt>{t('仓位倍率', 'Size multiplier')}</dt><dd>{detail.aiSizeMultiplier === null ? '—' : `${detail.aiSizeMultiplier.toFixed(2)}×`}</dd></div>
+                <div><dt>{t('AI / 策略来源', 'AI / strategy source')}</dt><dd>{sourceLabel(detail.modelId, t)}<small className="decision-source-id">{detail.modelId}</small></dd></div>
                 <div><dt>{t('拒绝原因', 'Reason')}</dt><dd>{detail.rejectReason ?? '—'}</dd></div>
-                <div><dt>{t('模型', 'Model')}</dt><dd>{detail.modelId}</dd></div>
                 <div><dt>{t('耗时', 'Latency')}</dt><dd>{detail.latencyMs}ms</dd></div>
                 <div><dt>{t('Token', 'Tokens')}</dt><dd>{detail.promptTokens ?? '—'} / {detail.completionTokens ?? '—'}</dd></div>
                 <div><dt>{t('K 线', 'Bar')}</dt><dd>{timeText(detail.closedBarTimeMs, locale)}</dd></div>
@@ -161,9 +239,9 @@ export default function DecisionDetailDrawer({
               <h3>{t('事件时间线', 'Event timeline')}</h3>
               <ol className="live-timeline">
                 {detail.events.map((event) => (
-                  <li key={event.id}>
+                  <li key={event.id} className={eventMeta(event.kind, t).tone}>
                     <time>{new Date(event.atMs).toLocaleTimeString(locale, { hour12: false })}</time>
-                    <b>{event.kind}</b>
+                    <b>{eventMeta(event.kind, t).label}<small>{event.kind}</small></b>
                     {event.detail !== null && <span>{pretty(event.detail)}</span>}
                   </li>
                 ))}

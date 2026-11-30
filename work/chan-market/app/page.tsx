@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Search, ArrowUpRight, ArrowDownRight, ChevronDown, ChevronRight, RefreshCw, Star, X, Activity, Globe2, Layers3, Radio, Download, Upload, StepBack, StepForward, Play, Pause, RotateCcw, AlertTriangle, Check, BarChart3, Crosshair, CheckCircle2, Send, Maximize2, Minimize2, Bot } from 'lucide-react';
 import {parseCSV,serializeCSV} from '@/lib/csv';
-import TerminalChart, {priceText, type Layers} from '@/components/terminal-chart';
+import TerminalChart, {priceText, type Layers, type LiveChartPosition} from '@/components/terminal-chart';
 import LinkedTimeframes from '@/components/linked-timeframes';
 import MarketBattle from '@/components/market-battle';
 import type {BattleMode} from '@/components/battle-scenarios';
@@ -108,12 +108,25 @@ function HomeContent(){
   // Gate every quote and analysis in the render itself, before selection effects run.
   const isLocalSnapshot=snapshot?.higher.status==='imported';
   const liveMarkers=useMemo(()=>{
-    if(interval!=='1h'||!liveEngine.snapshot)return [];
+    if(!liveEngine.snapshot)return [];
     return liveEngine.snapshot.recentDecisions
-      .filter(decision=>decision.symbol===selected.symbol)
+      .filter(decision=>decision.symbol===selected.symbol&&decision.timeframe===interval)
       .map(decision=>({timeSec:Math.floor(decision.closedBarTimeMs/1000),action:decision.aiAction,status:decision.finalGateStatus,decisionId:decision.id}))
       .filter(marker=>Number.isFinite(marker.timeSec));
   },[interval,liveEngine.snapshot,selected.symbol]);
+  const livePosition=useMemo<LiveChartPosition|null>(()=>{
+    const position=liveEngine.snapshot?.positions.find(item=>item.managed&&item.symbol===selected.symbol);
+    if(!position)return null;
+    const stop=position.protection?.stopLoss;
+    return {
+      direction:position.direction,
+      entryPrice:position.entryPrice,
+      stopPrice:stop?.stopPrice??null,
+      tpMode:position.protection?.tpMode??null,
+      stopClientOrderId:stop?.clientOrderId??null,
+      unrealizedPnl:position.unrealizedPnl,
+    };
+  },[liveEngine.snapshot,selected.symbol]);
   const data=useMemo(()=>{
     if(!storedData||storedData.instrument.market!==selected.market||storedData.instrument.symbol!==selected.symbol||storedData.interval!==interval||isLocalSnapshot!==imported)return null;
     if(imported)return storedData;
@@ -391,7 +404,7 @@ function HomeContent(){
             {quote.nativeCandle&&!quote.candle&&<span>{interval} · {t('开','O')} {priceText(quote.nativeCandle.open)}　{t('高','H')} {priceText(quote.nativeCandle.high)}　{t('低','L')} {priceText(quote.nativeCandle.low)}　{t('收','C')} {priceText(quote.nativeCandle.close)}</span>}
           </div>}
           {(data||!error)&&<>
-          <TerminalChart key={history.key||`${selected.id}-${interval}-${imported}`} candles={chartSnapshot} liveBar={liveBar} analysisStart={analysisStart} historyPaging={history.paging} penMode={penMode} analysis={analysis} layers={layers} market={market} source={data?.source} symbol={selected.symbol} interval={interval} loading={loading&&!data} forecast={rawForecast??undefined} dataFresh={displayForecast} strokeCenters={strokeCenters} centerLayer={centerLayer} liveMarkers={liveMarkers} onLiveDecision={id=>setLiveDecision(id)}/>
+          <TerminalChart key={history.key||`${selected.id}-${interval}-${imported}`} candles={chartSnapshot} liveBar={liveBar} analysisStart={analysisStart} historyPaging={history.paging} penMode={penMode} analysis={analysis} layers={layers} market={market} source={data?.source} symbol={selected.symbol} interval={interval} loading={loading&&!data} forecast={rawForecast??undefined} dataFresh={displayForecast} strokeCenters={strokeCenters} centerLayer={centerLayer} liveMarkers={liveMarkers} livePosition={livePosition} onLiveDecision={id=>setLiveDecision(id)}/>
           <LinkedTimeframes data={linkedData} higher={cached&&!replayActive?undefined:higherFeed} replayBar={last} replaying={replayActive} asOf={cutoff} imported={imported}/>
           <div className="replay-toolbar"><span><RotateCcw size={13}/>{replay===null?t('历史回放','Replay'):t('正在回放','Replaying')}</span>
             <button aria-label={t("回退一根K线","Previous bar")} disabled={timeline.length<2} onClick={()=>{setPlaying(false);seekReplay(Math.max(1,(replay??timeline.length)-1));}}><StepBack size={14}/></button>
@@ -446,6 +459,7 @@ function HomeContent(){
       onPause={()=>{if(window.confirm(t('确认暂停新开仓？已有仓位与保护单不受影响。','Pause new entries? Existing positions and protection orders stay.')))void liveEngine.sendControl('pause',{reason:'AUTO_TRADE_PANEL'});}}
       onOpenObservation={()=>{setAutoTradeOpen(false);setLiveOpen(true);}}
       onClose={()=>setAutoTradeOpen(false)}
+      onSelectDecision={(id)=>{setAutoTradeOpen(false);setLiveDecision(id);}}
       desktopNotify={desktopNotify}
       onEnableDesktopNotify={()=>void enableDesktopNotify()}
     />}

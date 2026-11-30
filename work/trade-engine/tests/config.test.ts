@@ -233,3 +233,65 @@ test('向后兼容默认 strategy/aiPolicy/donchianTrend 并可加载 ai-paper-t
     ],
   );
 });
+
+test('221U 4h 趋势实盘配置 ai-live-trend-4h.json 受确认门控保护，确认后加载完整参数', () => {
+  const live4hPath = path.resolve(import.meta.dirname, '..', 'config', 'ai-live-trend-4h.json');
+  expectCode(
+    () =>
+      loadConfig({
+        configPath: live4hPath,
+        envPath: null,
+        engineRoot: path.resolve(import.meta.dirname, '..'),
+        env: {},
+      }),
+    'LIVE_NOT_CONFIRMED',
+  );
+
+  const live4h = loadConfig({
+    configPath: live4hPath,
+    envPath: null,
+    engineRoot: path.resolve(import.meta.dirname, '..'),
+    env: {
+      CONFIRM_LIVE_TRADING: LIVE_CONFIRMATION,
+      BINANCE_FUTURES_BASE_URL: `https://${PRODUCTION_HOST}`,
+    },
+  });
+  assert.equal(live4h.mode, 'LIVE');
+  assert.equal(live4h.binance.baseUrl, `https://${PRODUCTION_HOST}`);
+  assert.equal(live4h.live.strategy, 'donchian_trend_4h');
+  assert.equal(live4h.live.aiPolicy, 'OFF');
+  assert.equal(live4h.live.decisionPolicy, 'PLAN_FIRST');
+  assert.equal(live4h.live.accountEquityUsd, 221);
+  assert.equal(live4h.live.equitySource, 'EXCHANGE');
+  assert.equal(live4h.live.leverage, 1);
+  assert.equal(live4h.live.marginType, 'ISOLATED');
+  assert.equal(live4h.live.positionMode, 'ONE_WAY');
+  assert.equal(live4h.live.maxConcurrentPositions, 1);
+  assert.equal(live4h.live.riskPerTradePct, 0.015);
+  assert.equal(live4h.live.maxNotionalPct, 0.85);
+  assert.equal(live4h.live.estimatedRoundTripCostPct, 0.0016);
+  assert.equal(live4h.live.maxDailyLossPct, 0.05);
+  assert.equal(live4h.live.maxTotalDrawdownPct, 0.2);
+  assert.equal(live4h.live.maxConsecutiveLosses, 3);
+  assert.equal(live4h.live.cooldownHours, 4);
+  assert.equal(live4h.live.analysisWindowBars, 400);
+  assert.equal(live4h.live.scheduler.barIntervalMs, 14_400_000);
+  assert.equal(live4h.live.scheduler.entryOffsetMs, 5000);
+  assert.equal(live4h.live.scheduler.catchUpMaxBars, 3);
+  assert.deepEqual(live4h.live.donchianTrend, {
+    donchianN: 55,
+    slAtr: 2.0,
+    trailAtr: 3.0,
+    htfFilter: 'HTF_EMA',
+    cooldownBars: 2,
+    trailingStopEnabled: true,
+  });
+  assert.deepEqual(
+    enabledSymbols(live4h.live).map((s) => ({ symbol: s.symbol, tf: s.timeframe, htf: s.higherTimeframe })),
+    [
+      { symbol: 'BTCUSDT', tf: '4h', htf: '1d' },
+      { symbol: 'ETHUSDT', tf: '4h', htf: '1d' },
+      { symbol: 'SOLUSDT', tf: '4h', htf: '1d' },
+    ],
+  );
+});

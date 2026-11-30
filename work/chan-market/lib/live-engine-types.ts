@@ -5,6 +5,10 @@ export type FeedStatus = 'HEALTHY' | 'HALT_NEW_ENTRIES';
 export type ReconcileStatus = 'CLEAN' | 'DIRTY';
 export type StaleReason = 'BLOCKED_EVENT_LOOP' | 'STALE_TRADING_LOOP' | 'STALE_MARKET' | null;
 export type SnapshotSource = 'live' | 'db-snapshot' | 'last-known';
+export type StrategyView = 'chan_forecast' | 'donchian_trend_4h';
+export type AiPolicyView = 'LEGACY' | 'OFF' | 'GRAY_ZONE';
+export type DecisionPolicyView = 'AI_VETO' | 'PLAN_FIRST';
+export type TakeProfitModeView = 'TRAILING_ONLY' | 'TP1_FULL' | 'SPLIT_50_50';
 
 export interface ProtectionOrderView {
   role: 'STOP_LOSS' | 'TP1' | 'TP2';
@@ -20,6 +24,7 @@ export interface ProtectionView {
   complete: boolean;
   stopLoss: ProtectionOrderView | null;
   takeProfits: ProtectionOrderView[];
+  tpMode?: TakeProfitModeView | null;
   nakedSinceMs: number | null;
   positionQty: number;
   qtyMismatch: boolean;
@@ -67,6 +72,10 @@ export interface RiskView {
 export interface EngineHealthView {
   mode: EngineMode;
   baseUrlHost: string;
+  strategy?: StrategyView;
+  aiPolicy?: AiPolicyView;
+  decisionPolicy?: DecisionPolicyView;
+  barIntervalMs?: number;
   phase: string;
   lastEventLoopTickAt: number | null;
   lastLoopTickAt: number | null;
@@ -299,11 +308,42 @@ export interface PreflightReportView {
   createdAtMs: number;
 }
 
+export interface DonchianTrendConfigDetail {
+  donchianN?: number;
+  slAtr?: number;
+  trailAtr?: number;
+  htfFilter?: 'HTF_EMA' | 'OFF';
+  cooldownBars?: number;
+  trailingStopEnabled?: boolean;
+}
+
+export interface SchedulerConfigDetail {
+  barIntervalMs?: number;
+  entryOffsetMs?: number;
+  catchUpMaxBars?: number;
+}
+
+export interface LiveConfigDetail {
+  configVersion?: string;
+  mode?: EngineMode;
+  strategy?: StrategyView;
+  aiPolicy?: AiPolicyView;
+  decisionPolicy?: DecisionPolicyView;
+  entryMode?: 'market' | 'limit';
+  accountEquityUsd?: number;
+  equitySource?: 'CONFIG' | 'EXCHANGE';
+  leverage?: number;
+  riskPerTradePct?: number;
+  maxNotionalPct?: number;
+  donchianTrend?: DonchianTrendConfigDetail;
+  scheduler?: SchedulerConfigDetail;
+}
+
 export interface RuntimeConfigView {
   mode: EngineMode;
   baseUrlHost: string;
   configPath: string;
-  live: unknown;
+  live: LiveConfigDetail | null;
   ai: {
     model: string;
     baseUrlHost: string;
@@ -318,6 +358,80 @@ export interface RuntimeConfigView {
     feishu: boolean;
     telegram: boolean;
   };
+}
+
+export interface OfflineReviewSliceView {
+  key: string;
+  decisions: number;
+  closedTrades: number;
+  wins: number;
+  winRatePct: number | null;
+  netPnlUsd: number;
+  feesUsd: number;
+  fundingUsd: number;
+  avgNetBps: number | null;
+  counterfactualSettled: number;
+  aiVetoAccuracyPct: number | null;
+  alphaLiftBps: number | null;
+}
+
+export interface OfflineReviewReportView {
+  generatedAtMs: number;
+  filters: { sinceMs: number | null; limit: number | null };
+  summary: {
+    totalDecisions: number;
+    closedTrades: number;
+    unfilledOrVetoedDecisions: number;
+    winningTrades: number;
+    winRatePct: number | null;
+    totalNetPnlUsd: number;
+    totalFeesUsd: number;
+    totalFundingUsd: number;
+    feeToLossRatioPct: number | null;
+    fundingToLossRatioPct: number | null;
+    totalCostToLossRatioPct: number | null;
+    avgNetBps: number | null;
+    counterfactualSettled: number;
+    counterfactualWinRatePct: number | null;
+    counterfactualAvgNetBps: number | null;
+    aiVetoAccuracyPct: number | null;
+    alphaLiftBps: number | null;
+    averageLatencyMs: number;
+    p95LatencyMs: number;
+    fallbackRatePct: number;
+  };
+  bySymbol: OfflineReviewSliceView[];
+  byDirection: OfflineReviewSliceView[];
+  byGateStatus: OfflineReviewSliceView[];
+  byFundingBucket: OfflineReviewSliceView[];
+  byExitReason: OfflineReviewSliceView[];
+  losingClusters: Array<{
+    key: string;
+    symbol: string;
+    direction: 'LONG' | 'SHORT';
+    fundingBucket: string;
+    exitReason: string;
+    tradeCount: number;
+    netPnlUsd: number;
+    feesUsd: number;
+    fundingUsd: number;
+    avgNetBps: number | null;
+    lossSharePct: number;
+  }>;
+  anomalies: Array<{
+    code: string;
+    severity: 'WARN' | 'CRITICAL';
+    message: string;
+    value: number | null;
+    threshold: number | null;
+  }>;
+}
+
+/** 兼容旧版引擎的 unknown 配置：只在对象边界做一次轻量收窄。 */
+export function parseLiveConfigDetail(value: unknown): LiveConfigDetail | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as LiveConfigDetail
+    : null;
 }
 
 export type LiveConnectionState = 'connecting' | 'online' | 'offline' | 'stale';

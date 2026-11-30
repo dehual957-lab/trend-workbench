@@ -4,16 +4,29 @@ import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, OctagonX, PauseCircle, RefreshCw, X, XCircle } from 'lucide-react';
 
 import { useLanguage } from '@/lib/language';
-import type { LiveEngineClient } from '@/lib/live-engine-client';
-import type {
+import { LiveEngineError, type LiveEngineClient } from '@/lib/live-engine-client';
+import {
+  parseLiveConfigDetail,
+  type AiPolicyView,
+  type DecisionSummary,
   EngineSnapshot,
   LedgerSummary,
   LiveConnectionState,
+  OfflineReviewReportView,
+  OfflineReviewSliceView,
   PreflightReportView,
+  ProtectionView,
   RuntimeConfigView,
 } from '@/lib/live-engine-types';
+import {
+  aiPolicyDisplay,
+  formatTrailingRevision,
+  stopDistancePct,
+  strategyDisplay,
+} from '@/lib/live-strategy-format';
 
-type Tab = 'positions' | 'ledger' | 'counterfactual' | 'config';
+type Tab = 'positions' | 'ledger' | 'counterfactual' | 'review' | 'config';
+type ReviewAttribution = 'symbol' | 'direction' | 'funding' | 'exit';
 
 interface Props {
   snapshot: EngineSnapshot | null;
@@ -41,9 +54,55 @@ function pct(value: number | null | undefined): string {
   return `${(value * 100).toFixed(1)}%`;
 }
 
+function pctValue(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+  return `${value.toFixed(1)}%`;
+}
+
+function signedNumber(value: number | null | undefined, digits = 2): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+  return `${value > 0 ? '+' : ''}${value.toFixed(digits)}`;
+}
+
 function timeText(ms: number | null | undefined, locale: string): string {
   if (!ms) return '—';
   return new Date(ms).toLocaleString(locale, { hour12: false });
+}
+
+function decisionModeLabel(
+  decision: DecisionSummary,
+  aiPolicy: AiPolicyView | undefined,
+  t: (zh: string, en: string) => string,
+): string {
+  const multiplier = decision.aiSizeMultiplier ?? 1;
+  const grayZone = decision.modelId.includes('gray-zone')
+    || decision.aiRiskFlags.some((flag) => flag.startsWith('GRAY_ZONE'));
+  if (decision.modelId.startsWith('strategy:') || aiPolicy === 'OFF') {
+    return t('纯策略', 'Pure strategy');
+  }
+  if (grayZone) {
+    const vetoed = decision.finalGateStatus.includes('VETO')
+      || decision.finalGateStatus === 'AI_FALLBACK_HOLD';
+    return vetoed
+      ? t('灰区否决', 'Gray-zone veto')
+      : t(`灰区 ${multiplier.toFixed(1)}×`, `Gray-zone ${multiplier.toFixed(1)}×`);
+  }
+  return t(`AI ${multiplier.toFixed(1)}×`, `AI ${multiplier.toFixed(1)}×`);
+}
+
+function protectionLabel(protection: ProtectionView | null, t: (zh: string, en: string) => string): string {
+  if (!protection) return t('缺失', 'Missing');
+  if (!protection.complete) return t('不完整', 'Incomplete');
+  return protection.tpMode === 'TRAILING_ONLY'
+    ? t('完整 · 移动止损', 'Complete · trailing stop')
+    : t('完整 · SL+TP', 'Complete · SL+TP');
+}
+
+function reviewSlices(report: OfflineReviewReportView, attribution: ReviewAttribution): OfflineReviewSliceView[] {
+  if (attribution === 'direction') return report.byDirection;
+  if (attribution === 'funding') return report.byFundingBucket;
+  if (attribution === 'exit') return report.byExitReason;
+  return report.bySymbol;
 }
 
 function EquityCurve({ points }: { points: LedgerSummary['equityCurve'] }) {
@@ -114,6 +173,14 @@ export default function LiveObservationPanel({
   const [preflight, setPreflight] = useState<PreflightReportView | null>(null);
   const [config, setConfig] = useState<RuntimeConfigView | null>(null);
   const [dataError, setDataError] = useState<string | null>(null);
+  const [review, setReview] = useState<OfflineReviewReportView | null>(null);
+  const [reviewDays, setReviewDays] = useState(30);
+  const [reviewRefreshKey, setReviewRefreshKey] = useState(0);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [reviewUnsupported, setReviewUnsupported] = useState(false);
+  const [reviewAttribution, setReviewAttribution] = useState<ReviewAttribution>('symbol');
+  const [decisionSymbol, setDecisionSymbol] = useState<'ALL' | 'BTC' | 'ETH' | 'SOL'>('ALL');
   const [killOpen, setKillOpen] = useState(false);
   const [killConfirm, setKillConfirm] = useState('');
   const [killReason, setKillReason] = useState('MANUAL_KILL');
@@ -135,7 +202,7 @@ export default function LiveObservationPanel({
   }, [autoPause, onAutoPauseConsumed]);
 
   useEffect(() => {
-    if (tab !== 'ledger' && tab !== 'counterfactual' && tab !== 'config') return;
+    if (tab !== 'ledger' && tab !== 'counterfactual' && tab !== 'review' && tab !== 'config') return;
     const controller = new AbortController();
     setDataError(null);
     const load = async () => {
@@ -143,6 +210,24 @@ export default function LiveObservationPanel({
         if (tab === 'ledger' || tab === 'counterfactual') {
           const summary = await client.fetchLedgerSummary({}, controller.signal);
           if (!controller.signal.aborted) setLedger(summary);
+        } else if (tab === 'review') {
+          setReviewLoading(true);
+          setReviewError(null);
+          setReviewUnsupported(false);
+          try {
+            const report = await client.fetchOfflineReview({ sinceDays: reviewDays }, controller.signal);
+            if (!controller.signal.aborted) setReview(report);
+          } catch (caught) {
+            if (controller.signal.aborted) return;
+            if (caught instanceof LiveEngineError && caught.status === 404) {
+              setReview(null);
+              setReviewUnsupported(true);
+            } else {
+              setReviewError(caught instanceof Error ? caught.message : String(caught));
+            }
+          } finally {
+            if (!controller.signal.aborted) setReviewLoading(false);
+          }
         } else {
           const [nextConfig, report] = await Promise.all([
             client.fetchConfig(controller.signal),
@@ -159,12 +244,30 @@ export default function LiveObservationPanel({
     };
     void load();
     return () => controller.abort();
-  }, [client, tab]);
+  }, [client, reviewDays, reviewRefreshKey, tab]);
 
   const managed = useMemo(() => snapshot?.positions.filter((item) => item.managed) ?? [], [snapshot]);
   const unmanaged = useMemo(() => snapshot?.positions.filter((item) => !item.managed) ?? [], [snapshot]);
   const risk = snapshot?.risk;
   const engine = snapshot?.engine;
+  const liveConfig = useMemo(() => parseLiveConfigDetail(config?.live), [config]);
+  const strategy = liveConfig?.strategy ?? engine?.strategy ?? 'chan_forecast';
+  const aiPolicy = liveConfig?.aiPolicy ?? engine?.aiPolicy;
+  const decisionPolicy = liveConfig?.decisionPolicy ?? engine?.decisionPolicy;
+  const donchian = liveConfig?.donchianTrend;
+  const filteredDecisions = useMemo(
+    () => (snapshot?.recentDecisions ?? []).filter((decision) => (
+      decisionSymbol === 'ALL' || decision.symbol.startsWith(decisionSymbol)
+    )),
+    [decisionSymbol, snapshot?.recentDecisions],
+  );
+  const attributionRows = review ? reviewSlices(review, reviewAttribution) : [];
+  const topLosingClusters = useMemo(
+    () => [...(review?.losingClusters ?? [])]
+      .sort((left, right) => right.lossSharePct - left.lossSharePct)
+      .slice(0, 3),
+    [review],
+  );
 
   async function runControl(action: 'pause' | 'reconcile' | 'kill', payload: Record<string, unknown> = {}) {
     setActionBusy(true);
@@ -211,6 +314,7 @@ export default function LiveObservationPanel({
             ['ledger', t('账本绩效', 'Ledger')],
             ['counterfactual', t('反事实复盘', 'Counterfactual')],
             ['config', t('配置与预检', 'Config & preflight')],
+            ['review', t('复盘归因', 'Review attribution')],
           ] as const).map(([key, label]) => (
             <button type="button" key={key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label}</button>
           ))}
@@ -228,28 +332,39 @@ export default function LiveObservationPanel({
                 <div className="live-table-wrap">
                   <table className="live-table">
                     <thead><tr>
-                      <th>{t('标的', 'Symbol')}</th><th>{t('方向', 'Side')}</th><th>{t('数量', 'Qty')}</th><th>{t('开仓', 'Entry')}</th><th>{t('标记', 'Mark')}</th><th>{t('未实现', 'uPnL')}</th><th>{t('强平', 'Liq.')}</th><th>{t('保护', 'Protection')}</th><th>{t('决策', 'Decision')}</th>
+                      <th>{t('标的', 'Symbol')}</th><th>{t('方向', 'Side')}</th><th>{t('数量', 'Qty')}</th><th>{t('开仓', 'Entry')}</th><th>{t('标记', 'Mark')}</th><th>{t('止损价 / 距离', 'Stop / distance')}</th><th>{t('未实现', 'uPnL')}</th><th>{t('强平', 'Liq.')}</th><th>{t('保护', 'Protection')}</th><th>{t('决策', 'Decision')}</th>
                     </tr></thead>
                     <tbody>
-                      {managed.map((position) => (
-                        <tr key={`${position.symbol}-${position.intentId}`} className={position.protection && !position.protection.complete ? 'warn-row' : ''}>
-                          <td>{position.symbol}</td>
-                          <td className={position.direction === 'LONG' ? 'positive' : 'negative'}>{position.direction}</td>
-                          <td>{Math.abs(position.positionAmt)}</td>
-                          <td>{position.entryPrice}</td>
-                          <td>{position.markPrice}</td>
-                          <td className={position.unrealizedPnl >= 0 ? 'positive' : 'negative'}>{money(position.unrealizedPnl)}</td>
-                          <td>{position.liquidationPrice ?? '—'}</td>
-                          <td>
-                            {position.protection
-                              ? position.protection.complete
-                                ? <span className="live-chip ok">{t('完整', 'complete')}</span>
-                                : <span className="live-chip bad">{position.protection.exchangeConfirmed ? t('不完整', 'incomplete') : t('未确认', 'unconfirmed')}</span>
-                              : <span className="live-chip bad">{t('缺失', 'missing')}</span>}
-                          </td>
-                          <td>{position.decisionId ? <button type="button" className="live-link" onClick={() => onDecision(position.decisionId!)}>#{position.decisionId}</button> : '—'}</td>
-                        </tr>
-                      ))}
+                      {managed.map((position) => {
+                        const stop = position.protection?.stopLoss;
+                        const distance = stop ? stopDistancePct(position.direction, position.markPrice, stop.stopPrice) : null;
+                        return (
+                          <tr key={`${position.symbol}-${position.intentId}`} className={!position.protection?.complete ? 'warn-row' : ''}>
+                            <td>{position.symbol}</td>
+                            <td className={position.direction === 'LONG' ? 'positive' : 'negative'}>{position.direction}</td>
+                            <td>{Math.abs(position.positionAmt)}</td>
+                            <td>{position.entryPrice}</td>
+                            <td>{position.markPrice}</td>
+                            <td className="live-stop-cell">
+                              {stop ? (
+                                <>
+                                  <b>{stop.stopPrice}</b>
+                                  <span>{formatTrailingRevision(stop.clientOrderId, t)}</span>
+                                  <em>{distance === null ? '—' : `${distance > 0 ? '+' : ''}${distance.toFixed(2)}%`}</em>
+                                </>
+                              ) : '—'}
+                            </td>
+                            <td className={position.unrealizedPnl >= 0 ? 'positive' : 'negative'}>{money(position.unrealizedPnl)}</td>
+                            <td>{position.liquidationPrice ?? '—'}</td>
+                            <td>
+                              <span className={`live-chip ${position.protection?.complete ? 'ok' : 'bad'}`}>
+                                {protectionLabel(position.protection, t)}
+                              </span>
+                            </td>
+                            <td>{position.decisionId ? <button type="button" className="live-link" onClick={() => onDecision(position.decisionId!)}>#{position.decisionId}</button> : '—'}</td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -314,26 +429,39 @@ export default function LiveObservationPanel({
             </section>
 
             <section className="live-console-block">
-              <div className="live-block-head"><h3>{t('最近决策', 'Recent decisions')}</h3></div>
+              <div className="live-block-head"><h3>{t('最近决策', 'Recent decisions')}</h3><span>{filteredDecisions.length}</span></div>
               {snapshot?.recentDecisions.length ? (
-                <div className="live-table-wrap">
-                  <table className="live-table">
-                    <thead><tr><th>{t('时间', 'Time')}</th><th>{t('标的', 'Symbol')}</th><th>{t('AI', 'AI')}</th><th>{t('门禁', 'Gate')}</th><th>{t('置信度', 'Conf.')}</th><th>{t('耗时', 'Latency')}</th><th /></tr></thead>
-                    <tbody>
-                      {snapshot.recentDecisions.slice(0, 12).map((decision) => (
-                        <tr key={decision.id}>
-                          <td>{timeText(decision.createdAtMs, locale)}</td>
-                          <td>{decision.symbol}</td>
-                          <td>{decision.aiAction}</td>
-                          <td>{decision.finalGateStatus}</td>
-                          <td>{decision.aiConfidence ?? '—'}</td>
-                          <td>{decision.latencyMs}ms</td>
-                          <td><button type="button" className="live-link" onClick={() => onDecision(decision.id)}>{t('详情', 'Detail')}</button></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <>
+                  <div className="live-decision-filter" role="group" aria-label={t('按标的筛选决策', 'Filter decisions by symbol')}>
+                    {(['ALL', 'BTC', 'ETH', 'SOL'] as const).map((symbol) => (
+                      <button type="button" key={symbol} className={decisionSymbol === symbol ? 'active' : ''} onClick={() => setDecisionSymbol(symbol)}>
+                        {symbol === 'ALL' ? t('全部', 'All') : symbol}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="live-table-wrap">
+                    <table className="live-table">
+                      <thead><tr><th>{t('时间', 'Time')}</th><th>{t('标的', 'Symbol')}</th><th>{t('周期', 'TF')}</th><th>{t('动作', 'Action')}</th><th>{t('模式 / 倍率', 'Mode / size')}</th><th>{t('门禁', 'Gate')}</th><th>{t('风险标记', 'Risk flags')}</th><th>{t('置信度', 'Conf.')}</th><th>{t('耗时', 'Latency')}</th><th /></tr></thead>
+                      <tbody>
+                        {filteredDecisions.length === 0 && <tr><td colSpan={10} className="live-empty">{t('该标的暂无决策记录。', 'No decisions for this symbol.')}</td></tr>}
+                        {filteredDecisions.slice(0, 12).map((decision) => (
+                          <tr key={decision.id}>
+                            <td>{timeText(decision.createdAtMs, locale)}</td>
+                            <td>{decision.symbol}</td>
+                            <td>{decision.timeframe}</td>
+                            <td>{decision.aiAction}</td>
+                            <td>{decisionModeLabel(decision, aiPolicy, t)}</td>
+                            <td>{decision.finalGateStatus}</td>
+                            <td><span className={`live-risk-count ${decision.aiRiskFlags.length ? 'warn' : ''}`}>{decision.aiRiskFlags.length}</span></td>
+                            <td>{decision.aiConfidence ?? '—'}</td>
+                            <td>{decision.latencyMs}ms</td>
+                            <td><button type="button" className="live-link" onClick={() => onDecision(decision.id)}>{t('详情', 'Detail')}</button></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               ) : <p className="live-empty">{t('还没有决策记录。', 'No decisions yet.')}</p>}
             </section>
 
@@ -414,22 +542,203 @@ export default function LiveObservationPanel({
           </div>
         )}
 
+        {tab === 'review' && (
+          <div className="live-console-body">
+            <section className="live-console-block">
+              <div className="review-toolbar">
+                <div>
+                  <h3>{t('离线复盘归因', 'Offline review attribution')}</h3>
+                  <p>{t('确定性汇总决策、成交、成本与反事实结果；不调用 AI。', 'Deterministic review of decisions, fills, costs and counterfactuals; no AI calls.')}</p>
+                </div>
+                <div className="review-controls">
+                  <div className="review-window-switch" role="group" aria-label={t('复盘时间窗口', 'Review window')}>
+                    {([[7, t('7 天', '7d')], [30, t('30 天', '30d')], [0, t('全部', 'All')]] as const).map(([days, label]) => (
+                      <button type="button" key={days} className={reviewDays === days ? 'active' : ''} onClick={() => setReviewDays(days)}>{label}</button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="live-action"
+                    disabled={reviewLoading}
+                    onClick={() => setReviewRefreshKey((value) => value + 1)}
+                  >
+                    <RefreshCw size={14} className={reviewLoading ? 'spin' : ''} />
+                    {t('刷新', 'Refresh')}
+                  </button>
+                </div>
+              </div>
+
+              {reviewUnsupported ? (
+                <p className="live-empty">{t('当前引擎版本未启用离线复盘接口。', 'This engine version does not expose the offline review endpoint.')}</p>
+              ) : reviewLoading && !review ? (
+                <p className="live-empty">{t('正在生成离线复盘…', 'Building offline review…')}</p>
+              ) : reviewError ? (
+                <p className="live-error">{reviewError}</p>
+              ) : review ? (
+                <>
+                  <div className="review-meta">
+                    <span>{t('生成于', 'Generated')} {timeText(review.generatedAtMs, locale)}</span>
+                    <span>{reviewDays === 0 ? t('全量历史', 'All history') : t(`最近 ${reviewDays} 天`, `Last ${reviewDays} days`)}</span>
+                    <span>{t('决策', 'Decisions')} {review.summary.totalDecisions}</span>
+                  </div>
+                  <div className="review-metric-grid">
+                    <div><small>{t('总净盈亏', 'Total net PnL')}</small><b className={review.summary.totalNetPnlUsd >= 0 ? 'positive' : 'negative'}>{signedNumber(review.summary.totalNetPnlUsd)}</b><span>USDT</span></div>
+                    <div><small>{t('已平仓 / 胜率', 'Closed / win rate')}</small><b>{review.summary.closedTrades} · {pctValue(review.summary.winRatePct)}</b><span>{review.summary.winningTrades}W / {Math.max(0, review.summary.closedTrades - review.summary.winningTrades)}L</span></div>
+                    <div><small>{t('手续费 / 亏损', 'Fees / loss')}</small><b>{pctValue(review.summary.feeToLossRatioPct)}</b><span>{money(review.summary.totalFeesUsd)} USDT</span></div>
+                    <div><small>{t('资金费 / 亏损', 'Funding / loss')}</small><b>{pctValue(review.summary.fundingToLossRatioPct)}</b><span>{money(review.summary.totalFundingUsd)} USDT</span></div>
+                    <div><small>{t('AI 否决准确率', 'AI veto accuracy')}</small><b>{pctValue(review.summary.aiVetoAccuracyPct)}</b><span>{t('反事实已结算', 'Counterfactuals settled')} {review.summary.counterfactualSettled}</span></div>
+                    <div><small>Alpha Lift</small><b>{signedNumber(review.summary.alphaLiftBps, 1)}</b><span>bps</span></div>
+                    <div><small>{t('P95 延迟 / Fallback', 'P95 latency / fallback')}</small><b>{Math.round(review.summary.p95LatencyMs)}ms</b><span>{pctValue(review.summary.fallbackRatePct)} · {t('均值', 'avg')} {Math.round(review.summary.averageLatencyMs)}ms</span></div>
+                    <div><small>{t('总成本 / 亏损', 'Total cost / loss')}</small><b>{pctValue(review.summary.totalCostToLossRatioPct)}</b><span>{t('均净', 'Avg net')} {signedNumber(review.summary.avgNetBps, 1)} bps</span></div>
+                  </div>
+                </>
+              ) : (
+                <p className="live-empty">{t('暂无复盘数据。', 'No review data yet.')}</p>
+              )}
+            </section>
+
+            {review && !reviewUnsupported && !reviewError && (
+              <>
+                <section className="live-console-block">
+                  <div className="live-block-head"><h3>{t('异常告警', 'Anomaly alerts')}</h3><span>{review.anomalies.length}</span></div>
+                  {review.anomalies.length ? (
+                    <ul className="review-alert-list">
+                      {review.anomalies.map((item, index) => (
+                        <li key={`${item.code}-${index}`} className={item.severity === 'CRITICAL' ? 'critical' : 'warn'}>
+                          <AlertTriangle size={15} />
+                          <div>
+                            <b>{item.code}</b>
+                            <span>{item.message}</span>
+                          </div>
+                          <small>
+                            {item.value === null ? '—' : item.value}
+                            {item.threshold === null ? '' : ` / ${item.threshold}`}
+                          </small>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : <p className="live-empty">{t('当前窗口没有触发异常阈值。', 'No anomaly threshold was triggered in this window.')}</p>}
+                </section>
+
+                <section className="live-console-block">
+                  <div className="live-block-head"><h3>{t('多维归因', 'Multi-dimensional attribution')}</h3><span>{attributionRows.length}</span></div>
+                  <div className="review-attribution-tabs" role="group" aria-label={t('归因维度', 'Attribution dimension')}>
+                    {([
+                      ['symbol', t('按标的', 'By symbol')],
+                      ['direction', t('按方向', 'By direction')],
+                      ['funding', t('按资金费环境', 'By funding')],
+                      ['exit', t('按退出原因', 'By exit reason')],
+                    ] as const).map(([key, label]) => (
+                      <button type="button" key={key} className={reviewAttribution === key ? 'active' : ''} onClick={() => setReviewAttribution(key)}>{label}</button>
+                    ))}
+                  </div>
+                  {attributionRows.length ? (
+                    <div className="live-table-wrap">
+                      <table className="live-table review-table">
+                        <thead><tr>
+                          <th>{t('分组', 'Group')}</th><th>{t('决策', 'Decisions')}</th><th>{t('平仓', 'Closed')}</th><th>{t('胜率', 'Win rate')}</th><th>{t('净盈亏', 'Net PnL')}</th><th>{t('手续费', 'Fees')}</th><th>{t('资金费', 'Funding')}</th><th>{t('均净 bps', 'Avg net bps')}</th><th>{t('反事实', 'Counterfactual')}</th><th>{t('否决准确率', 'Veto accuracy')}</th><th>Alpha Lift</th>
+                        </tr></thead>
+                        <tbody>
+                          {attributionRows.map((row) => (
+                            <tr key={row.key}>
+                              <td>{row.key}</td>
+                              <td>{row.decisions}</td>
+                              <td>{row.closedTrades}</td>
+                              <td>{pctValue(row.winRatePct)}</td>
+                              <td className={row.netPnlUsd >= 0 ? 'positive' : 'negative'}>{signedNumber(row.netPnlUsd)}</td>
+                              <td>{money(row.feesUsd)}</td>
+                              <td>{money(row.fundingUsd)}</td>
+                              <td>{signedNumber(row.avgNetBps, 1)}</td>
+                              <td>{row.counterfactualSettled}</td>
+                              <td>{pctValue(row.aiVetoAccuracyPct)}</td>
+                              <td>{signedNumber(row.alphaLiftBps, 1)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : <p className="live-empty">{t('当前维度没有可归因样本。', 'No attributable samples in this dimension.')}</p>}
+                </section>
+
+                <section className="live-console-block">
+                  <div className="live-block-head"><h3>{t('Top 3 亏损簇', 'Top 3 losing clusters')}</h3><span>{topLosingClusters.length}</span></div>
+                  {topLosingClusters.length ? (
+                    <div className="review-cluster-list">
+                      {topLosingClusters.map((cluster) => (
+                        <article key={cluster.key} className="review-cluster">
+                          <header>
+                            <b>{cluster.symbol} · {cluster.direction}</b>
+                            <span>{cluster.lossSharePct.toFixed(1)}% {t('亏损占比', 'loss share')}</span>
+                          </header>
+                          <p>{cluster.fundingBucket} · {cluster.exitReason}</p>
+                          <dl>
+                            <div><dt>{t('笔数', 'Trades')}</dt><dd>{cluster.tradeCount}</dd></div>
+                            <div><dt>{t('净盈亏', 'Net')}</dt><dd className="negative">{signedNumber(cluster.netPnlUsd)}</dd></div>
+                            <div><dt>{t('手续费', 'Fees')}</dt><dd>{money(cluster.feesUsd)}</dd></div>
+                            <div><dt>{t('资金费', 'Funding')}</dt><dd>{money(cluster.fundingUsd)}</dd></div>
+                            <div><dt>{t('均净', 'Avg net')}</dt><dd>{signedNumber(cluster.avgNetBps, 1)} bps</dd></div>
+                          </dl>
+                        </article>
+                      ))}
+                    </div>
+                  ) : <p className="live-empty">{t('没有形成亏损簇。', 'No losing clusters formed.')}</p>}
+                </section>
+              </>
+            )}
+          </div>
+        )}
+
         {tab === 'config' && (
           <div className="live-console-body">
             <section className="live-console-block">
               <div className="live-block-head"><h3>{t('当前配置（只读）', 'Current config (read-only)')}</h3></div>
               {config ? (
                 <>
-                  <dl className="live-kv">
+                  <dl className="live-kv live-config-grid">
                     <div><dt>{t('模式', 'Mode')}</dt><dd>{config.mode} · {config.baseUrlHost}</dd></div>
+                    <div><dt>{t('策略内核', 'Strategy kernel')}</dt><dd>{strategy === 'donchian_trend_4h'
+                      ? t(`4h 趋势突破 (Donchian N${donchian?.donchianN ?? 55})`, `4h trend breakout (Donchian N${donchian?.donchianN ?? 55})`)
+                      : strategyDisplay(strategy, t)}</dd></div>
+                    <div><dt>{t('AI 策略', 'AI policy')}</dt><dd>{aiPolicyDisplay(aiPolicy, decisionPolicy, t)}</dd></div>
+                    <div><dt>{t('决策模式', 'Decision policy')}</dt><dd>{decisionPolicy === 'PLAN_FIRST' ? t('计划直驱', 'Plan-first') : t('AI 否决', 'AI veto')}</dd></div>
+                    <div><dt>{t('入场方式', 'Entry mode')}</dt><dd>{liveConfig?.entryMode === 'limit' ? t('限价入场', 'Limit entry') : t('市价入场', 'Market entry')}</dd></div>
+                    <div><dt>{t('账户权益', 'Account equity')}</dt><dd>{money(liveConfig?.accountEquityUsd)} USDT</dd></div>
+                    <div><dt>{t('权益来源', 'Equity source')}</dt><dd>{liveConfig?.equitySource === 'EXCHANGE' ? t('交易所实时权益', 'Exchange equity') : t('配置固定权益', 'Configured equity')}</dd></div>
+                    <div><dt>{t('杠杆', 'Leverage')}</dt><dd>{liveConfig?.leverage ?? '—'}×</dd></div>
+                    <div><dt>{t('单笔风险', 'Risk / trade')}</dt><dd>{pct(liveConfig?.riskPerTradePct)}</dd></div>
+                    <div><dt>{t('名义上限', 'Notional cap')}</dt><dd>{pct(liveConfig?.maxNotionalPct)}</dd></div>
                     <div><dt>{t('配置路径', 'Config path')}</dt><dd><code>{config.configPath}</code></dd></div>
                     <div><dt>{t('AI 模型', 'AI model')}</dt><dd>{config.ai.model} · {config.ai.baseUrlHost}</dd></div>
                     <div><dt>{t('Prompt', 'Prompt')}</dt><dd>{config.ai.promptVersion} · schema {config.ai.schemaVersion}</dd></div>
                     <div><dt>{t('温度 / Token', 'Temp / tokens')}</dt><dd>{config.ai.temperature} · {config.ai.maxTokens}</dd></div>
                   </dl>
                   <p className="live-warning">{t('配置没有热加载；修改文件后需重启引擎，前端不提供编辑入口。', 'Config is not hot-reloaded. Edit the file and restart the engine.')}</p>
+                  {strategy === 'donchian_trend_4h' && (
+                    <div className="donchian-config-card">
+                      <div className="live-block-head"><h3>{t('Donchian 趋势参数', 'Donchian trend parameters')}</h3><span>4h</span></div>
+                      <div className="donchian-config-grid">
+                        <div><small>{t('Donchian N', 'Donchian N')}</small><b>{donchian?.donchianN ?? '—'}</b></div>
+                        <div><small>{t('初始止损 ATR', 'Initial stop ATR')}</small><b>{donchian?.slAtr ?? '—'}×</b></div>
+                        <div><small>{t('移动止损 ATR', 'Trailing stop ATR')}</small><b>{donchian?.trailAtr ?? '—'}×</b></div>
+                        <div><small>{t('HTF 过滤', 'HTF filter')}</small><b>{donchian?.htfFilter === 'OFF' ? t('关闭', 'Off') : t('EMA 趋势过滤', 'EMA trend filter')}</b></div>
+                        <div><small>{t('止损冷却 K 线', 'Stop cooldown bars')}</small><b>{donchian?.cooldownBars ?? '—'}</b></div>
+                        <div><small>{t('移动止损开关', 'Trailing stop switch')}</small><b>{donchian?.trailingStopEnabled === false ? t('关闭', 'Off') : t('开启', 'On')}</b></div>
+                      </div>
+                    </div>
+                  )}
+                  {config.mode === 'LIVE'
+                    && typeof liveConfig?.accountEquityUsd === 'number'
+                    && liveConfig.accountEquityUsd >= 60
+                    && liveConfig.accountEquityUsd <= 300 && (
+                      <p className="live-config-hint">
+                        {t(
+                          `${Math.round(liveConfig.accountEquityUsd)}U 级别资金（1× 逐仓、85% 名义上限、1.5% 单笔风险）已覆盖 BTC/ETH/SOL 全部三标的最小名义门槛；请确认资金已从币安现货账户划转至 U 本位合约账户。`,
+                          `A ${Math.round(liveConfig.accountEquityUsd)}U account (1× isolated, 85% notional cap, 1.5% risk per trade) covers the minimum notional for BTC/ETH/SOL. Confirm the funds were transferred from Binance Spot to the USDⓈ-M Futures account.`,
+                        )}
+                      </p>
+                    )}
                   <div className="live-symbol-list">
-                    {config.symbols.map((symbol) => <span key={symbol.symbol} className={symbol.enabled ? 'ok' : ''}>{symbol.symbol} · {symbol.enabled ? t('启用', 'on') : t('停用', 'off')}</span>)}
+                    {config.symbols.map((symbol) => <span key={symbol.symbol} className={symbol.enabled ? 'ok' : ''}>{symbol.symbol} · {symbol.timeframe}/{symbol.higherTimeframe} · {symbol.enabled ? t('启用', 'on') : t('停用', 'off')}</span>)}
                   </div>
                 </>
               ) : <p className="live-empty">{t('正在读取配置…', 'Loading config…')}</p>}

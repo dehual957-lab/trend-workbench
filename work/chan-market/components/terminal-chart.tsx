@@ -15,6 +15,7 @@ import { chartWindow, endAtTime } from '@/lib/chart-viewport';
 import { buildStrokeCenters, type StrokeCenter } from '@/lib/center-layers';
 import { analyze } from '@/lib/chan';
 import { translateAnalysis } from '@/lib/analysis-i18n';
+import { formatTrailingRevision } from '@/lib/live-strategy-format';
 import type {CenterLayerMode} from './center-layer-selector';
 
 export interface Layers { strokes: boolean; segments: boolean; centers: boolean; signals: boolean; scenarios: boolean; fractals: boolean; setups: boolean; anchoredVwap?:boolean; live?:boolean }
@@ -28,7 +29,15 @@ export interface LiveChartMarker {
   status:string;
   decisionId:number;
 }
-interface Props { candles: Candle[]; liveBar?:Candle; snapshotCandles?:Candle[]; analysis: Analysis | null; layers: Layers; symbol: string; interval: Interval; market?:Market; source?:string; loading?: boolean; forecast?:MarketForecast; dataFresh?:boolean; strokeCenters?:StrokeCenter[]; centerLayer?:CenterLayerMode; historyPaging?:ChartHistoryPaging; analysisStart?:number; penMode?:'new'|'old'; liveMarkers?:LiveChartMarker[]; onLiveDecision?:(id:number)=>void }
+export interface LiveChartPosition {
+  direction:'LONG'|'SHORT';
+  entryPrice:number;
+  stopPrice:number|null;
+  tpMode?:string|null;
+  stopClientOrderId?:string|null;
+  unrealizedPnl?:number;
+}
+interface Props { candles: Candle[]; liveBar?:Candle; snapshotCandles?:Candle[]; analysis: Analysis | null; layers: Layers; symbol: string; interval: Interval; market?:Market; source?:string; loading?: boolean; forecast?:MarketForecast; dataFresh?:boolean; strokeCenters?:StrokeCenter[]; centerLayer?:CenterLayerMode; historyPaging?:ChartHistoryPaging; analysisStart?:number; penMode?:'new'|'old'; liveMarkers?:LiveChartMarker[]; livePosition?:LiveChartPosition|null; onLiveDecision?:(id:number)=>void }
 export function priceText(n: number) { const decimals=n===0?2:Math.min(12,Math.max(2,4-Math.floor(Math.log10(Math.abs(n)))));return Number.isFinite(n) ? n.toLocaleString('en-US', {minimumFractionDigits: Math.min(decimals,n<1?4:2),maximumFractionDigits:decimals}) : '—'; }
 function priceTicks(low:number,high:number,height:number) {
   const rough=(high-low)/Math.max(3,Math.round(height/58));
@@ -67,7 +76,7 @@ function useBreakoutVwap(enabled:boolean,candles:Candle[],end:number,market:Mark
   return completed&&completed.request===request?completed.result:null;
 }
 
-export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=loaded, analysis:currentAnalysis, layers, symbol, interval, market='crypto',source='',loading,forecast,dataFresh=true,strokeCenters:currentCenters=[],centerLayer='all',analysisStart=0,historyPaging,penMode='new',liveMarkers=[],onLiveDecision}: Props) {
+export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=loaded, analysis:currentAnalysis, layers, symbol, interval, market='crypto',source='',loading,forecast,dataFresh=true,strokeCenters:currentCenters=[],centerLayer='all',analysisStart=0,historyPaging,penMode='new',liveMarkers=[],livePosition=null,onLiveDecision}: Props) {
   const {t,locale,language}=useLanguage();
   const centerClipId=useId(),priceClipId=useId();
   const [planSelection,setPlanSelection]=useState<{context:string;side:'long'|'short'}|null>(null);
@@ -121,7 +130,29 @@ export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=
   const selectedPlan=availablePlans.find(p=>p.side===planSide)||availablePlans.find(p=>p.priority==='primary')||availablePlans[0];
   const selectedForecast=forecast&&!unclear?forecast[planSide??(forecast.direction==='neutral'?'long':forecast.direction)]:null;
   const hasPlan=layers.setups&&(selectedForecast?.status==='ready'||!!selectedPlan);
-  const laneWidth=hasPlan?Math.min(208,Math.round(usable*(W<640?.44:.30))):0;
+  const showLivePosition=layers.live!==false&&!!livePosition&&Number.isFinite(livePosition.entryPrice);
+  const trailingStop=livePosition?.tpMode==='TRAILING_ONLY'||/_SLR\d+$/.test(livePosition?.stopClientOrderId??'');
+  const stopRevision=livePosition?.stopClientOrderId?formatTrailingRevision(livePosition.stopClientOrderId,t):null;
+  const liveLevels=showLivePosition?[
+    {
+      id:'live-entry',
+      label:livePosition.direction==='LONG'?t('实盘多均价','Live long avg'):t('实盘空均价','Live short avg'),
+      price:livePosition.entryPrice,
+      text:priceText(livePosition.entryPrice),
+      color:livePosition.direction==='LONG'?'var(--chart-long)':'var(--chart-short)',
+      description:`${livePosition.direction} · ${t('实盘托管均价','Managed live average')} ${priceText(livePosition.entryPrice)}`,
+    },
+    ...(livePosition.stopPrice!==null&&Number.isFinite(livePosition.stopPrice)?[{
+      id:'live-stop',
+      label:trailingStop?t('移动止损','Trailing stop'):t('实盘止损','Live stop'),
+      price:livePosition.stopPrice,
+      text:priceText(livePosition.stopPrice),
+      color:'var(--chart-stop)',
+      description:`${trailingStop?t('移动止损','Trailing stop'):t('实盘止损','Live stop')} · ${priceText(livePosition.stopPrice)}${stopRevision?` · ${stopRevision}`:''}`,
+    }]:[]),
+  ]:[];
+  const hasLiveLevels=liveLevels.length>0;
+  const laneWidth=hasPlan?Math.min(208,Math.round(usable*(W<640?.44:.30))):hasLiveLevels?Math.min(136,Math.round(usable*(W<640?.32:.22))):0;
   const count=Math.max(14,Math.round((usable-laneWidth)/(10*zoom))-4);
   const lastSnapshot=loaded.at(-1);
   const tick=lastSnapshot&&liveBar&&liveBar.time>=lastSnapshot.time?liveBar:undefined;
@@ -185,9 +216,10 @@ export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=
   const x = (index:number) => LEFT+(index-start+.5)*step;
   const scenarioPrices = showScenarios ? analysis?.scenarios.flatMap(s=>s.points.map(p=>p.price))||[] : [];
   const vwapPrices=visibleVwap.map(p=>p.value);
+  const livePrices=liveLevels.map(level=>level.price);
   const planPrices=forecastSide?[forecastSide.zoneLow,forecastSide.zoneHigh,forecastSide.triggerPrice,forecastSide.invalidationPrice,...forecastSide.targets.map(item=>item.price)]
     :plan?[plan.entryLow,plan.entryHigh,plan.triggerPrice,plan.stopLoss,plan.target1,plan.target2]:[];
-  let lo = Math.min(...visible.map(c=>c.low),...scenarioPrices,...vwapPrices,...planPrices), hi=Math.max(...visible.map(c=>c.high),...scenarioPrices,...vwapPrices,...planPrices);
+  let lo = Math.min(...visible.map(c=>c.low),...scenarioPrices,...vwapPrices,...planPrices,...livePrices), hi=Math.max(...visible.map(c=>c.high),...scenarioPrices,...vwapPrices,...planPrices,...livePrices);
   if (!Number.isFinite(lo)||!Number.isFinite(hi)){lo=0;hi=100;}
   const pad=Math.max((hi-lo)*.075,Math.max(Math.abs(hi),Math.abs(lo))*.0001,1e-12);
   lo=market==='commodity'?lo-pad:Math.max(0,lo-pad);
@@ -261,7 +293,7 @@ export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=
   const tagX=plotEnd+12,tagWidth=Math.max(1,calloutLane-16);
   const tagPadding=W<640?5:8,tagTextWidth=tagWidth-2*tagPadding;
   const tagFont=W<640?12:13,rowHeight=PH<190?13:16;
-  const priceTags=calloutLane?placePriceTags(levels.map(level=>{
+  const priceTags=calloutLane?placePriceTags([...levels,...liveLevels].map(level=>{
     const rows=level.id==='entry'&&level.text.length*tagFont*.61>tagTextWidth
       ?level.text.split(' – ').map((value,i)=>value+(i===0?' –':'')):[level.text];
     return {...level,rows,anchorY:y(level.price),height:(1+rows.length)*rowHeight+4};
@@ -386,6 +418,14 @@ export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=
           stroke={level.color} strokeWidth="1" strokeDasharray={level.id==='entry'?'5 4':'2 4'} opacity=".65">
           <title>{level.label} · {level.text}</title></line>)}
       </g>}
+      {liveLevels.length>0&&<g clipPath={`url(#${priceClipId})`} data-testid="chart-live-position-lines">
+        {liveLevels.map(level=><line key={level.id} data-live-level={level.id} x1={LEFT} x2={plotEnd}
+          y1={y(level.price)} y2={y(level.price)} stroke={level.color}
+          strokeWidth={level.id==='live-entry'?'1.35':'1.8'}
+          strokeDasharray={level.id==='live-entry'?'6 4':'3 3'} opacity=".95">
+          <title>{level.description}</title>
+        </line>)}
+      </g>}
       {priceTags.length>0&&<g data-testid="chart-level-callouts" data-side={forecastSide?.side??plan?.side} pointerEvents="none">
         {priceTags.map(tag=>{
           const centerY=tag.boxY+tag.height/2;
@@ -440,7 +480,7 @@ export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=
       {priceText(vwap.points[vwap.points.length-1].value)} · {vwap.crossing.level==='segment'?t('线段中枢','Segment center'):t('笔中枢','Stroke center')} {vwap.crossing.direction==='up'?t('上破','break above'):t('下破','break below')} {priceText(vwap.crossing.boundary)} · {t('起点','Anchor')} {stamp(candles[vwap.anchor].time,true,interval,locale)}
     </>:!vwap?t('正在查找最近一次中枢突破','Finding the latest center breakout'):vwap.status==='no-volume'?t('成交量不足，无法计算','Insufficient trading volume'):vwap.status==='incomplete'?t('连续行情不足，无法核对均价','Insufficient continuous history'):t('这段历史未出现已确认突破','No confirmed breakout in this history')}</span></div>}
     {loading&&<div className="chart-loading"><span className="spinner"/><span>{t('正在连接行情源','Connecting to market data')}</span></div>}
-    <div className="chart-bottom"><span style={{flexWrap:'wrap',whiteSpace:'normal'}}><i className="legend-dot blue"/>{t('笔','Strokes')} <i className="legend-dot gold"/>{t('线段','Segments')} {layers.centers&&<><i style={{width:9,height:9,border:'1px solid var(--chart-pen)',background:'var(--chart-pen-tint)',marginLeft:7}}/>{t('笔中枢（局部）','Stroke centers (local)')}<i style={{width:9,height:9,border:'1px solid var(--chart-segment)',background:'var(--chart-segment-tint)',marginLeft:7}}/>{t('线段中枢','Segment centers')}</>}{!unclear&&<><i className="legend-line"/>{forecast?t('预判参考位','Outlook reference levels'):t('推演路径','Projected path')}</>}</span><span>{back>0&&layers.setups&&!unclear?forecast?t('查看历史中 · 回到最新显示预判','Viewing history · return to latest for outlook'):t('查看历史中 · 回到最新显示交易计划','Viewing history · return to latest for trade plans'):t('本地时间','Local time')}</span></div>
+    <div className="chart-bottom"><span style={{flexWrap:'wrap',whiteSpace:'normal'}}><i className="legend-dot blue"/>{t('笔','Strokes')} <i className="legend-dot gold"/>{t('线段','Segments')} {layers.centers&&<><i style={{width:9,height:9,border:'1px solid var(--chart-pen)',background:'var(--chart-pen-tint)',marginLeft:7}}/>{t('笔中枢（局部）','Stroke centers (local)')}<i style={{width:9,height:9,border:'1px solid var(--chart-segment)',background:'var(--chart-segment-tint)',marginLeft:7}}/>{t('线段中枢','Segment centers')}</>}{hasLiveLevels&&<><i className="legend-line" style={{borderColor:'var(--chart-stop)'}}/>{t('实盘均价 / 止损','Live avg / stop')}</>}{!unclear&&<><i className="legend-line"/>{forecast?t('预判参考位','Outlook reference levels'):t('推演路径','Projected path')}</>}</span><span>{back>0&&layers.setups&&!unclear?forecast?t('查看历史中 · 回到最新显示预判','Viewing history · return to latest for outlook'):t('查看历史中 · 回到最新显示交易计划','Viewing history · return to latest for trade plans'):t('本地时间','Local time')}</span></div>
     {total>0&&<div className="chart-history-nav">
       {historyPaging&&<button type="button" onClick={()=>loadOlder(true)} disabled={historyStatus!=='ready'&&historyStatus!=='error'}>
         {historyStatus==='loading'?t('正在加载…','Loading…'):historyStatus==='end'?t('已到行情源的历史起点','Start of available history'):

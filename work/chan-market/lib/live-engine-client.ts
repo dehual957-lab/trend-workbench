@@ -3,6 +3,7 @@ import type {
   DecisionDetail,
   EngineSnapshot,
   LedgerSummary,
+  OfflineReviewReportView,
   PreflightReportView,
   RuntimeConfigView,
 } from './live-engine-types.ts';
@@ -31,6 +32,7 @@ export interface LiveEngineClient {
   fetchSnapshot(signal?: AbortSignal): Promise<EngineSnapshot>;
   fetchDecision(id: number, signal?: AbortSignal): Promise<DecisionDetail>;
   fetchLedgerSummary(params?: { fromMs?: number; toMs?: number }, signal?: AbortSignal): Promise<LedgerSummary>;
+  fetchOfflineReview(params?: { sinceDays?: number; limit?: number }, signal?: AbortSignal): Promise<OfflineReviewReportView>;
   fetchPreflightLatest(signal?: AbortSignal): Promise<PreflightReportView | null>;
   fetchConfig(signal?: AbortSignal): Promise<RuntimeConfigView>;
   fetchControl(id: number, signal?: AbortSignal): Promise<ControlAuditView>;
@@ -95,6 +97,13 @@ export function createLiveEngineClient(options: LiveEngineClientOptions = {}): L
       if (params.toMs !== undefined) query.set('toMs', String(params.toMs));
       const suffix = query.toString() ? `?${query.toString()}` : '';
       return read<LedgerSummary>(`/ledger/summary${suffix}`, { signal });
+    },
+    fetchOfflineReview: (params = {}, signal) => {
+      const query = new URLSearchParams();
+      if (params.sinceDays !== undefined) query.set('sinceDays', String(params.sinceDays));
+      if (params.limit !== undefined) query.set('limit', String(params.limit));
+      const suffix = query.toString() ? `?${query.toString()}` : '';
+      return read<OfflineReviewReportView>(`/review/offline${suffix}`, { signal });
     },
     fetchPreflightLatest: async (signal) => {
       const body = await read<{ report: PreflightReportView | null }>('/preflight/latest', { signal });

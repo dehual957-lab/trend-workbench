@@ -19,9 +19,12 @@ import type { BrokerAdapter, ExchangeSymbolFilters, Kline } from './brokers/type
 import { DeepSeekClient } from './ai/deepseek-client.ts';
 import type { AiDecision } from './ai/schema.ts';
 import { buildAiFeatureSnapshot } from './scanner/feature-builder.ts';
+import { evaluatePendingPlans, finalizePlan, generatePendingPlan, planToSelection } from './scanner/plan-lifecycle.ts';
+import { isMarkInsideEntryZone } from './scanner/plan-confirmation.ts';
+import { prunePlans, recoverTriggeredPlans, setCooldown, type PendingPlanRow } from './scanner/plan-store.ts';
 import { StaleGuard, expectedLatestClosedBarOpenMs } from './scanner/stale-guard.ts';
 import { fetchTakerFlow } from './scanner/taker-flow.ts';
-import { BarScheduler } from './scanner/scheduler.ts';
+import { BarScheduler, isCatchUpBar } from './scanner/scheduler.ts';
 import { KlineFeed } from './scanner/market-feed.ts';
 import { RiskLedger, evaluateGate, gateLimitsFrom } from './risk/guard.ts';
 import { sizePosition } from './risk/position-sizer.ts';
@@ -95,6 +98,8 @@ export interface ScanResult {
   symbol: string;
   outcome:
     | 'SKIPPED_STALE'
+    | 'SKIPPED_NOT_LATEST'
+    | 'PLAN_GENERATED'
     | 'SKIPPED_NO_TARGET_BAR'
     | 'SKIPPED_NO_PLAN'
     | 'SKIPPED_DUPLICATE'
@@ -126,6 +131,12 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   const db = openDatabase({ filePath: config.dbPath });
   const migration = migrate(db);
   log(`[boot] schema v${migration.version} tables=${migration.tables.join(',')}`);
+  try {
+    const recovered = recoverTriggeredPlans(db, Date.now());
+    if (recovered > 0) log(`[boot] 恢复上次未结算的 TRIGGERED 计划 ${recovered} 条`);
+  } catch (error) {
+    log(`[boot] 计划恢复失败: ${(error as Error).message}`);
+  }
   try {
     pruneAuditRows(db, Date.now());
   } catch (error) {
@@ -166,6 +177,8 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     maxConsecutiveLosses: config.live.maxConsecutiveLosses,
     cooldownHours: config.live.cooldownHours,
   });
+  // 平仓结算拿不到交易所权益时的兜底；绝不再回落到静态 accountEquityUsd。
+  let lastKnownEquityUsd = config.live.accountEquityUsd;
 
   const state = new LiveState({ db, config, logger: log });
   const operationLock = new AsyncMutex();
@@ -193,20 +206,58 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       if (Number(killed?.v ?? 0) === 1) return { ok: false, reason: 'KILL_SWITCH_ACTIVE' };
       return { ok: true };
     },
-    onClosed: (event: ClosedEvent) => {
+    onClosed: async (event: ClosedEvent) => {
       const label = config.mode === 'LIVE' ? 'LIVE_FILL' : 'PAPER_FILL';
-      ledger.settleDecision(db, event.decisionId, {
-        labelSource: label,
-        netPnlBps: event.netPnlBps,
-        mfeBps: null,
-        maeBps: null,
-        settledAtMs: event.nowMs,
-      });
-      riskLedger.recordClosedTrade(
-        { pnlUsd: event.pnlUsd, equityUsd: currentEquityUsd(), reason: event.reason },
-        event.nowMs,
-      );
-      void alert('INFO', `平仓 ${event.symbol}`, `${event.direction} ${event.qty}@${event.exitPrice} net=${event.pnlUsd.toFixed(4)} (${event.netPnlBps.toFixed(1)}bps) ${event.reason}`);
+      try {
+        ledger.settleDecision(db, event.decisionId, {
+          labelSource: label,
+          netPnlBps: event.netPnlBps,
+          mfeBps: null,
+          maeBps: null,
+          settledAtMs: event.nowMs,
+        });
+      } catch (error) {
+        log(`[risk][CRITICAL] settleDecision 失败: ${(error as Error).message}`);
+      }
+      let settledEquityUsd = lastKnownEquityUsd + event.pnlUsd;
+      try {
+        const sizing = await equityForSizing();
+        if (Number.isFinite(sizing.equityUsd) && sizing.equityUsd > 0) {
+          settledEquityUsd = sizing.equityUsd;
+          lastKnownEquityUsd = sizing.equityUsd;
+        }
+      } catch (error) {
+        log(`[risk] 平仓后读取交易所权益失败，使用 lastKnown+pnl: ${(error as Error).message}`);
+      }
+      try {
+        riskLedger.recordClosedTrade(
+          { pnlUsd: event.pnlUsd, equityUsd: settledEquityUsd, reason: event.reason },
+          event.nowMs,
+        );
+      } catch (error) {
+        // onClosed 在 engine.closeIntent 中被 await；抛错会把已成功的平仓标成 ERROR_RECONCILE。
+        log(`[risk][CRITICAL] recordClosedTrade 失败: ${(error as Error).message}`);
+      }
+      if (event.reason === 'STOP_LOSS') {
+        try {
+          const intervalMs = config.live.scheduler.barIntervalMs;
+          const nextBarMs = Math.floor(event.nowMs / intervalMs) * intervalMs + intervalMs;
+          setCooldown(
+            db,
+            `${event.symbol}:${event.direction.toLowerCase()}`,
+            nextBarMs + config.live.stopCooldownBars * intervalMs,
+            'STOP_LOSS',
+            event.nowMs,
+          );
+        } catch (error) {
+          log(`[plan] 写入止损冷却失败: ${(error as Error).message}`);
+        }
+      }
+      try {
+        await alert('INFO', `平仓 ${event.symbol}`, `${event.direction} ${event.qty}@${event.exitPrice} net=${event.pnlUsd.toFixed(4)} (${event.netPnlBps.toFixed(1)}bps) ${event.reason}`);
+      } catch (error) {
+        log(`[alert] 平仓通知失败: ${(error as Error).message}`);
+      }
     },
   });
 
@@ -227,6 +278,39 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     log('[boot] 时钟偏移 > 5s，签名可能被拒');
     if (config.mode === 'LIVE') throw new Error(`时钟偏移 ${offset}ms 超过 5000ms，LIVE 模式拒绝启动`);
   }
+
+  // ── 权益基线：用交易所真实余额播种当日行，并校验首日基线 ────────────
+  try {
+    const account = await broker.getAccount();
+    lastKnownEquityUsd = account.totalEquityUsd;
+    const wallet = Number(account.walletBalanceUsd);
+    const bootEquity = Number.isFinite(wallet) && wallet > 0 ? wallet : account.totalEquityUsd - account.unrealizedPnlUsd;
+    if (Number.isFinite(bootEquity) && bootEquity > 0) {
+      const seeded = riskLedger.ensureDay(Date.now(), bootEquity);
+      log(
+        `[boot] 账户 wallet=${wallet.toFixed(2)} total=${account.totalEquityUsd.toFixed(2)} unrealized=${account.unrealizedPnlUsd.toFixed(4)} ` +
+          `当日 start_equity=${seeded.start_equity_usd.toFixed(2)} initial=${riskLedger.initialEquityUsd().toFixed(2)}`,
+      );
+    }
+    const baseline = riskLedger.assertBaseline(account, config.mode);
+    log(`[boot] ${baseline.ok ? 'OK' : 'CRITICAL'} ${baseline.message}`);
+    if (!baseline.ok && config.mode === 'LIVE') {
+      ledger.updateHealth(
+        db,
+        { manualPause: true, pauseReason: 'BASELINE_MISMATCH', pausedAtMs: Date.now(), lastError: baseline.message },
+        Date.now(),
+      );
+      await alert('CRITICAL', '权益基线不一致，已暂停开新仓', baseline.message);
+    }
+  } catch (error) {
+    log(`[boot] 账户权益读取失败，跳过基线校验: ${(error as Error).message}`);
+  }
+  const initialEquity = riskLedger.initialEquityUsd();
+  log(
+    `[boot] 风控线 initial=${initialEquity.toFixed(2)} ` +
+      `dailyLossLimit=${(initialEquity * config.live.maxDailyLossPct).toFixed(2)} ` +
+      `globalDrawdownLimit=${(initialEquity * config.live.maxTotalDrawdownPct).toFixed(2)}`,
+  );
 
   const symbols = enabledSymbols(config.live);
   const filters = await broker.getSymbolFilters(symbols.map((item) => item.symbol));
@@ -307,6 +391,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   async function equityForSizing(): Promise<{ equityUsd: number; unrealizedPnlUsd: number }> {
     if (config.live.equitySource === 'EXCHANGE') {
       const account = await broker.getAccount();
+      lastKnownEquityUsd = account.totalEquityUsd;
       return { equityUsd: account.totalEquityUsd, unrealizedPnlUsd: account.unrealizedPnlUsd };
     }
     let unrealized = 0;
@@ -316,7 +401,9 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     } catch {
       /* 拿不到未实现盈亏时按 0 计，风控仍以已实现亏损为主要判据 */
     }
-    return { equityUsd: currentEquityUsd(), unrealizedPnlUsd: unrealized };
+    const equityUsd = currentEquityUsd();
+    lastKnownEquityUsd = equityUsd;
+    return { equityUsd, unrealizedPnlUsd: unrealized };
   }
 
   async function scanOnce(barOpenMs: number): Promise<ScanResult[]> {
@@ -350,6 +437,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
 
   async function scanSymbol(symbol: string, barOpenMs: number): Promise<ScanResult> {
     const traceId = traceIdFor(symbol, '1h', barOpenMs);
+    let activePlan: PendingPlanRow | null = null;
     state.setScanStarted(symbol);
     insertEngineEvent(db, {
       atMs: Date.now(),
@@ -378,6 +466,23 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     if (!closedTimes.includes(targetSec)) {
       return { symbol, outcome: 'SKIPPED_NO_TARGET_BAR', decisionId: null, gateStatus: null, detail: `目标 K 线 ${targetSec} 不在已收盘序列中` };
     }
+    const latestClosedSec = closedTimes.at(-1) ?? null;
+    if (latestClosedSec === null || isCatchUpBar(targetSec * 1000, latestClosedSec * 1000)) {
+      insertEngineEvent(db, {
+        atMs: Date.now(),
+        traceId,
+        kind: 'STALE_TARGET_SKIPPED',
+        symbol,
+        detail: { targetSec, latestClosedSec, barOpenMs },
+      });
+      return {
+        symbol,
+        outcome: 'SKIPPED_NOT_LATEST',
+        decisionId: null,
+        gateStatus: null,
+        detail: `目标 K 线 ${targetSec} 不是最新已收盘 K 线（${latestClosedSec}），补跑不执行交易`,
+      };
+    }
 
     const [klines4h, book, premium, takerFlow] = await Promise.all([
       broker.getKlines(symbol, '4h', 200).catch(() => [] as Kline[]),
@@ -396,7 +501,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       reasoningSummary: (row.ai_reasoning ?? row.reject_reason ?? '').slice(0, 80),
     }));
 
-    const feature = buildAiFeatureSnapshot({
+    let feature = buildAiFeatureSnapshot({
       symbol,
       closedBarTimeMs: barOpenMs,
       candles1h: klines1h,
@@ -414,6 +519,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       promptVersion: config.ai.promptVersion,
       analysisWindowBars: windowBars,
       referencePrice,
+      allowUntriggered: config.live.planLifecycle,
     });
 
     log(
@@ -426,17 +532,84 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       symbol,
       detail: feature.diagnostics,
     });
+    if (config.live.planLifecycle) {
+      const intervalMs = config.live.scheduler.barIntervalMs;
+      const targetBarClose = klines1h.find((bar) => bar.time * 1000 === barOpenMs)?.close ?? 0;
+      const lifecycle = evaluatePendingPlans({
+        db,
+        symbol,
+        timeframe: '1h',
+        intervalMs,
+        barOpenMs,
+        klines: klines1h,
+        ttlBars: config.live.planTtlBars,
+        nowMs: Date.now(),
+      });
+      const generated = generatePendingPlan({
+        db,
+        symbol,
+        timeframe: '1h',
+        intervalMs,
+        barOpenMs,
+        barClose: targetBarClose,
+        selection: feature.generationPlan ?? null,
+        ttlBars: config.live.planTtlBars,
+        nowMs: Date.now(),
+      });
+      log(
+        `[plan] ${symbol} evaluated=${lifecycle.evaluated} triggered=${lifecycle.triggered?.id ?? '-'} ` +
+          `generated=${generated?.inserted ? generated.id : '-'}`,
+      );
+      if (!lifecycle.triggered) {
+        return {
+          symbol,
+          outcome: feature.ok ? 'PLAN_GENERATED' : 'SKIPPED_NO_PLAN',
+          decisionId: null,
+          gateStatus: null,
+          detail: feature.ok
+            ? (generated?.inserted ? `生成冻结计划 #${generated.id}` : '无新计划（等待确认或冷却）')
+            : `${feature.code}: ${feature.detail}`,
+        };
+      }
+      if (!feature.snapshot) {
+        finalizePlan(db, lifecycle.triggered.id, { outcome: 'NO_SNAPSHOT' }, Date.now());
+        return { symbol, outcome: 'ERROR', decisionId: null, gateStatus: null, detail: '缺少快照，无法执行冻结计划' };
+      }
+      activePlan = lifecycle.triggered;
+      const frozen = planToSelection(activePlan, barOpenMs, intervalMs);
+      // 当前 forecast 可能没有可执行方向；冻结计划已确认，用现有快照继续走决策与执行。
+      const executionFeature = {
+        ok: true as const,
+        snapshot: feature.snapshot,
+        plan: frozen,
+        generationPlan: feature.generationPlan ?? null,
+        plans: [frozen],
+        diagnostics: feature.diagnostics,
+      };
+      feature = executionFeature;
+      executionFeature.snapshot.workbenchSignals.tradePlan = frozen.plan;
+      executionFeature.snapshot.workbenchSignals.plans = [frozen.plan];
+      executionFeature.snapshot.workbenchSignals.planContext = {
+        planId: frozen.planId,
+        anchorKey: activePlan.anchor_key,
+        generatedBarMs: activePlan.generated_bar_ms,
+        ageBars: frozen.ageBars,
+      };
+    }
+
     if (!feature.ok) {
       return { symbol, outcome: 'SKIPPED_NO_PLAN', decisionId: null, gateStatus: null, detail: `${feature.code}: ${feature.detail}` };
     }
 
     // 契约 §3.2 前置预过滤已通过，才允许花 DeepSeek 的钱
     state.setPhase('DECIDING', symbol);
-    insertEngineEvent(db, { atMs: Date.now(), traceId, kind: 'AI_CALL_STARTED', symbol });
     const advisory = config.live.decisionPolicy === 'PLAN_FIRST';
-    // PLAN_FIRST：AI 并行评估，不阻塞下单；AI_VETO：等待 AI 结果再裁决。
-    const aiPromise = deepseek.decide(feature.snapshot);
-    const aiOutcome = advisory ? null : await aiPromise;
+    // AI_VETO：等待 AI 裁决；PLAN_FIRST：AI 是顾问，等 gate 放行后再调用，避免拒单也烧 token。
+    let aiOutcome: Awaited<ReturnType<typeof deepseek.decide>> | null = null;
+    if (!advisory) {
+      insertEngineEvent(db, { atMs: Date.now(), traceId, kind: 'AI_CALL_STARTED', symbol });
+      aiOutcome = await deepseek.decide(feature.snapshot);
+    }
     if (aiOutcome) {
       insertEngineEvent(db, {
         atMs: Date.now(),
@@ -461,7 +634,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       }
     }
     if (advisory) {
-      log(`[scan] ${symbol} PLAN_FIRST 采用工作台计划 ${plan.direction}/${selection.planId}（status=${selection.status} age=${selection.ageBars}），AI 并行评估`);
+      log(`[scan] ${symbol} PLAN_FIRST 采用工作台计划 ${plan.direction}/${selection.planId}（status=${selection.status} age=${selection.ageBars}），AI 顾问在 gate 放行后调用`);
     }
     const entryMid = (plan.entryLow + plan.entryHigh) / 2;
 
@@ -479,7 +652,18 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     );
     const symbolFilters = filters.get(symbol);
     if (!symbolFilters) {
+      if (activePlan) finalizePlan(db, activePlan.id, { outcome: 'NO_FILTERS' }, Date.now());
       return { symbol, outcome: 'ERROR', decisionId: null, gateStatus: null, detail: '缺少交易所过滤器' };
+    }
+    if (activePlan && !isMarkInsideEntryZone({ zoneLow: plan.entryLow, zoneHigh: plan.entryHigh }, referencePrice, symbolFilters.tickSize)) {
+      finalizePlan(db, activePlan.id, { outcome: 'ENTRY_OUTSIDE_ZONE' }, Date.now());
+      return {
+        symbol,
+        outcome: 'GATE_REJECTED',
+        decisionId: null,
+        gateStatus: 'REJECTED_BY_RISK',
+        detail: `ENTRY_OUTSIDE_ZONE: mark=${referencePrice} zone=[${plan.entryLow},${plan.entryHigh}]`,
+      };
     }
 
     const verdict = evaluateGate({
@@ -539,6 +723,13 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       rejectReason: verdict.reason ? `${verdict.reason}: ${verdict.detail}` : null,
       createdAtMs: Date.now(),
     });
+    if (activePlan && !inserted.duplicate) {
+      db.run('UPDATE ai_decisions SET plan_id = ?, plan_anchor_key = ? WHERE id = ?', [
+        activePlan.id,
+        activePlan.anchor_key,
+        inserted.id,
+      ]);
+    }
 
     if (aiOutcome) {
       log(
@@ -578,13 +769,44 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       Date.now(),
     );
     if (inserted.duplicate) {
+      if (activePlan) {
+        finalizePlan(db, activePlan.id, { outcome: 'DUPLICATE_DECISION', decisionId: inserted.id }, Date.now());
+      }
       return { symbol, outcome: 'SKIPPED_DUPLICATE', decisionId: inserted.id, gateStatus: verdict.status, detail: '同一根 K 线的决策已存在（幂等）' };
+    }
+
+    if (verdict.status !== 'EXECUTED') {
+      if (activePlan) {
+        finalizePlan(db, activePlan.id, { outcome: verdict.reason ?? verdict.status, decisionId: inserted.id }, Date.now());
+      }
+      await alert(
+        verdict.status === 'VETOED_BY_AI' ? 'INFO' : 'WARN',
+        `${symbol} ${verdict.status}`,
+        `${verdict.reason ?? ''} ${verdict.detail} | AI: ${aiOutcome?.decision.reasoning.slice(0, 160) ?? 'PLAN_FIRST（AI 顾问并行）'}`,
+      );
+      return {
+        symbol,
+        outcome: verdict.reason === 'AI_VETO_HOLD' || verdict.status === 'VETOED_BY_AI' ? 'GATE_HOLD' : 'GATE_REJECTED',
+        decisionId: inserted.id,
+        gateStatus: verdict.status,
+        detail: `${verdict.reason}: ${verdict.detail}`,
+      };
+    }
+
+    const sizing = verdict.sizing;
+    if (!sizing || !sizing.ok) {
+      if (activePlan) {
+        finalizePlan(db, activePlan.id, { outcome: 'NO_SIZING', decisionId: inserted.id }, Date.now());
+      }
+      return { symbol, outcome: 'ERROR', decisionId: inserted.id, gateStatus: verdict.status, detail: 'EXECUTED 但缺少算仓结果' };
     }
 
     if (advisory) {
       const decisionId = inserted.id;
-      // AI 只是顾问：先按计划执行，结果回来后回填决策行与审计，不阻塞扫描。
-      void aiPromise
+      insertEngineEvent(db, { atMs: Date.now(), traceId, kind: 'AI_CALL_STARTED', symbol, decisionId });
+      // gate 已放行才调用 AI 顾问；结果异步回填，不阻塞下单。
+      void deepseek
+        .decide(feature.snapshot)
         .then((out) => {
           ledger.updateDecisionAi(db, decisionId, {
             modelId: out.modelId,
@@ -619,26 +841,6 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
         .catch((error) => log(`[scan] ${symbol} AI 顾问回填失败: ${(error as Error).message}`));
     }
 
-    if (verdict.status !== 'EXECUTED') {
-      await alert(
-        verdict.status === 'VETOED_BY_AI' ? 'INFO' : 'WARN',
-        `${symbol} ${verdict.status}`,
-        `${verdict.reason ?? ''} ${verdict.detail} | AI: ${aiOutcome?.decision.reasoning.slice(0, 160) ?? 'PLAN_FIRST（AI 顾问并行）'}`,
-      );
-      return {
-        symbol,
-        outcome: verdict.reason === 'AI_VETO_HOLD' || verdict.status === 'VETOED_BY_AI' ? 'GATE_HOLD' : 'GATE_REJECTED',
-        decisionId: inserted.id,
-        gateStatus: verdict.status,
-        detail: `${verdict.reason}: ${verdict.detail}`,
-      };
-    }
-
-    const sizing = verdict.sizing;
-    if (!sizing || !sizing.ok) {
-      return { symbol, outcome: 'ERROR', decisionId: inserted.id, gateStatus: verdict.status, detail: 'EXECUTED 但缺少算仓结果' };
-    }
-
     state.setPhase('EXECUTING', symbol);
     const outcome = await engine.execute({
       decisionId: inserted.id,
@@ -654,6 +856,21 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       riskUsd: sizing.riskUsd,
       barSec: Math.floor(barOpenMs / 1000),
     });
+    if (activePlan) {
+      if (outcome.intentId) {
+        db.run('UPDATE trade_intents SET plan_id = ? WHERE id = ?', [activePlan.id, outcome.intentId]);
+      }
+      const intentState = outcome.intentId
+        ? db.get<{ state: string }>('SELECT state FROM trade_intents WHERE id = ?', [outcome.intentId])?.state ?? null
+        : null;
+      const consumedIntentId = intentState && intentState !== 'CANCELED' ? outcome.intentId : null;
+      finalizePlan(
+        db,
+        activePlan.id,
+        { outcome: outcome.status, decisionId: inserted.id, intentId: consumedIntentId },
+        Date.now(),
+      );
+    }
 
     log(`[scan] ${symbol} execute=${outcome.status} ${outcome.detail}`);
     insertEngineEvent(db, {
@@ -714,6 +931,13 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     entryOffsetMs: config.live.scheduler.entryOffsetMs,
     catchUpMaxBars: config.live.scheduler.catchUpMaxBars,
     onTick: async (tick) => {
+      const latest = expectedLatestClosedBarOpenMs(Date.now(), config.live.scheduler.barIntervalMs);
+      if (isCatchUpBar(tick.barOpenMs, latest)) {
+        log(
+          `[scheduler] 跳过补跑 bar=${new Date(tick.barOpenMs).toISOString()}（最新已收盘=${new Date(latest).toISOString()}），不执行交易`,
+        );
+        return;
+      }
       log(`[scheduler] 收线扫描 bar=${new Date(tick.barOpenMs).toISOString()} catchUp=${tick.catchUpBars}`);
       await scanOnce(tick.barOpenMs);
     },
@@ -778,6 +1002,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   const auditPruneTimer = setInterval(() => {
     try {
       pruneAuditRows(db, Date.now());
+      prunePlans(db, Date.now() - 90 * 86_400_000);
     } catch (error) {
       log(`[audit] 保留清理失败: ${(error as Error).message}`);
     }

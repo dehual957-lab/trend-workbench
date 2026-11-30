@@ -103,10 +103,14 @@ interface EngineCalls {
   closeIntent: Array<Record<string, unknown>>;
   flattenPosition: Array<Record<string, unknown>>;
   reprotect: Array<Record<string, unknown>>;
+  repairStop: Array<Record<string, unknown>>;
 }
 
-function stubEngine(overrides: { reprotectFails?: boolean } = {}): { engine: ExecutionEngine; calls: EngineCalls } {
-  const calls: EngineCalls = { closeIntent: [], flattenPosition: [], reprotect: [] };
+function stubEngine(overrides: { reprotectFails?: boolean; repairFails?: boolean } = {}): {
+  engine: ExecutionEngine;
+  calls: EngineCalls;
+} {
+  const calls: EngineCalls = { closeIntent: [], flattenPosition: [], reprotect: [], repairStop: [] };
   const engine = {
     async closeIntent(input: Record<string, unknown>) {
       calls.closeIntent.push(input);
@@ -120,6 +124,11 @@ function stubEngine(overrides: { reprotectFails?: boolean } = {}): { engine: Exe
       calls.reprotect.push(input);
       if (overrides.reprotectFails === false) return { stopLossOrderId: 'sl-1', tpOrders: [], errors: [] };
       return { stopLossOrderId: null, tpOrders: [], errors: ['broker down'] };
+    },
+    async repairStop(input: Record<string, unknown>) {
+      calls.repairStop.push(input);
+      if (overrides.repairFails) return { ok: false, stopLossOrderId: null, errors: ['broker down'] };
+      return { ok: true, stopLossOrderId: 'slr-1', errors: [] };
     },
   };
   return { engine: engine as unknown as ExecutionEngine, calls };
@@ -233,9 +242,36 @@ test('补挂失败且裸奔超阈值 → 立即市价平仓', async () => {
   db.close();
 });
 
-test('止损数量小于持仓 → blocking（部分保护）', async () => {
+test('止损数量小于持仓 → 自动补挂足量止损并恢复 CLEAN', async () => {
   const { db } = setup({ filledQty: 5 });
-  const { engine } = stubEngine({ reprotectFails: false });
+  const { engine, calls } = stubEngine();
+  const alerts: Array<{ level: string; title: string }> = [];
+  const reconciler = new Reconciler({
+    db,
+    broker: fakeBroker({
+      positions: [position({ positionAmt: 5, markPrice: 100 })],
+      orders: [order({ origQty: 2 })],
+    }),
+    engine,
+    clock: () => NOW,
+    alert: (level, title) => {
+      alerts.push({ level, title });
+    },
+  });
+  const report = await reconciler.runCycle('periodic');
+  assert.equal(calls.repairStop.length, 1, '必须调用 repairStop');
+  assert.equal(calls.repairStop[0]!.qty, 5, '按实际持仓量全量修复');
+  const issue = report.issues.find((item) => item.kind === 'POSITION_WITHOUT_STOP');
+  assert.ok(issue, '必须记录部分保护');
+  assert.equal(issue!.blocking, false);
+  assert.match(issue!.resolution, /已挂 slr-1/);
+  assert.ok(alerts.some((item) => item.level === 'WARN'));
+  db.close();
+});
+
+test('止损数量小于持仓且修复失败 → blocking 并 CRITICAL 告警', async () => {
+  const { db } = setup({ filledQty: 5 });
+  const { engine } = stubEngine({ repairFails: true });
   const alerts: Array<{ level: string; title: string }> = [];
   const reconciler = new Reconciler({
     db,
@@ -251,10 +287,9 @@ test('止损数量小于持仓 → blocking（部分保护）', async () => {
   });
   const report = await reconciler.runCycle('periodic');
   const issue = report.issues.find((item) => item.kind === 'POSITION_WITHOUT_STOP');
-  assert.ok(issue, '必须记录部分保护');
+  assert.ok(issue);
   assert.equal(issue!.blocking, true);
-  assert.match(issue!.detail, /小于持仓/);
-  assert.ok(alerts.some((item) => item.level === 'WARN'));
+  assert.ok(alerts.some((item) => item.level === 'CRITICAL'));
   db.close();
 });
 

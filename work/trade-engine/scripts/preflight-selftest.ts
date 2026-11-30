@@ -18,10 +18,26 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
-import { MockBinanceServer } from '../tests/support/mock-binance-server.ts';
+import { DEFAULT_SYMBOLS, MockBinanceServer, type MockSymbolConfig } from '../tests/support/mock-binance-server.ts';
 
 const ENGINE_ROOT = path.resolve(import.meta.dirname, '..');
 const OUT_DIR = path.join(ENGINE_ROOT, 'docs', 'gates');
+
+// config/ai-live.json 已启用 BTCUSDT；仿真交易所必须同步返回它的合约规则，
+// 否则 A-clean 场景会因为 exchangeInfo 缺标的而误报 FAIL。
+const PREFLIGHT_SYMBOLS: MockSymbolConfig[] = [
+  ...DEFAULT_SYMBOLS,
+  {
+    symbol: 'BTCUSDT',
+    tickSize: 0.1,
+    stepSize: 0.001,
+    minQty: 0.001,
+    minNotional: 100,
+    pricePrecision: 1,
+    quantityPrecision: 3,
+    basePrice: 96000,
+  },
+];
 
 interface Scenario {
   name: string;
@@ -131,7 +147,7 @@ function runPreflight(env: Record<string, string>, timeoutMs = 60_000): Promise<
 const summary: Array<{ scenario: string; expectation: string; exitCode: number | null; passed: boolean }> = [];
 
 for (const scenario of scenarios) {
-  const mock = new MockBinanceServer({ secret: 'test-secret' });
+  const mock = new MockBinanceServer({ secret: 'test-secret', symbols: PREFLIGHT_SYMBOLS });
   const port = await mock.start();
   scenario.setup(mock);
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `tw-preflight-${scenario.name}-`));

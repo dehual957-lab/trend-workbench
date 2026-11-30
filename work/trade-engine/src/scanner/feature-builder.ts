@@ -112,6 +112,8 @@ export interface AiFeatureSnapshot {
       priceVsCenter: 'ABOVE' | 'INSIDE' | 'BELOW' | 'NONE';
     };
     tradePlan: PlanView | null;
+    /** 执行中的冻结计划上下文（生命周期模式下由 index 覆盖）。 */
+    planContext?: { planId: string; anchorKey: string; generatedBarMs: number; ageBars: number };
     /** 工作台同时给出的多空候选计划（最多各一条），AI 可从中选择执行方向 */
     plans: PlanView[];
     breakoutFlow: {
@@ -155,6 +157,10 @@ export interface PlanSelection {
   status: string;
   priority: string;
   ageBars: number;
+  /** 生成冻结计划所需的锚点指纹（side.id 对 breakout 会随 ATR 漂移）。 */
+  anchorSource?: string;
+  anchorPrice?: number;
+  anchorEstimated?: boolean;
 }
 
 export interface BuildFeatureInput {
@@ -182,6 +188,8 @@ export interface BuildFeatureInput {
   /** 可选：lib/breakout-vwap.ts 的 VWAP 对齐结论 */
   vwapAligned?: boolean | null;
   nowMs?: number;
+  /** PLAN_FIRST 冻结计划：允许返回尚未满足触发条件的候选计划，用于生成 pending plan。 */
+  allowUntriggered?: boolean;
 }
 
 export type FeatureFailureCode =
@@ -210,10 +218,12 @@ export type FeatureResult =
       ok: true;
       snapshot: AiFeatureSnapshot;
       plan: PlanSelection;
+      /** 仅用于生成冻结计划的候选（structure/主方向/非 estimated 锚点）；不要求已触发。 */
+      generationPlan: PlanSelection | null;
       plans: PlanSelection[];
       diagnostics: FeatureDiagnostics;
     }
-  | { ok: false; code: FeatureFailureCode; detail: string; diagnostics: FeatureDiagnostics };
+  | { ok: false; code: FeatureFailureCode; detail: string; diagnostics: FeatureDiagnostics; snapshot?: AiFeatureSnapshot; generationPlan?: PlanSelection | null };
 
 export const MARKET_SOURCE = 'Binance USD-M Futures';
 /** higher-from-primary.ts 的 adjustmentKind() 认得出这个值，'none' 会直接判成不可比 */
@@ -289,6 +299,9 @@ function planFromForecastSide(
     status,
     priority,
     ageBars: 0,
+    anchorSource: side.anchor.source,
+    anchorPrice: side.anchor.price,
+    anchorEstimated: side.anchor.estimated,
     plan: {
       direction,
       entryLow,
@@ -378,6 +391,20 @@ export function selectCandidatePlans(forecast: MarketForecast, candles: Candle[]
     return aPrimary - bPrimary;
   });
   return selections;
+}
+
+/**
+ * 生成冻结计划：不要求当根 K 线已满足触发条件。
+ * 与 Phase 0 的 freezeValidationForecast 对齐：仅主方向、structure 模式、非 estimated 锚点。
+ */
+export function buildPlanFromForecast(forecast: MarketForecast): PlanSelection | null {
+  if (forecast.status !== 'ready' || forecast.mode !== 'structure') return null;
+  const direction = forecast.direction;
+  if (direction !== 'long' && direction !== 'short') return null;
+  const side = direction === 'long' ? forecast.long : forecast.short;
+  if (side.status !== 'ready') return null;
+  if (!side.anchor || side.anchor.estimated) return null;
+  return planFromForecastSide(side, direction, false);
 }
 
 function priceVsCenter(close: number, center: { low: number; high: number } | null): 'ABOVE' | 'INSIDE' | 'BELOW' | 'NONE' {
@@ -519,7 +546,9 @@ export function buildAiFeatureSnapshot(input: BuildFeatureInput): FeatureResult 
   const referencePrice = input.referencePrice && input.referencePrice > 0 ? input.referencePrice : bookMid;
   const higherDirection = higherAnalysis?.decision.biasDirection ?? analysis.confluence?.higher.direction ?? 'neutral';
   const plans = selectCandidatePlans(forecast, window);
-  const plan = selectCandidatePlan(forecast, window);
+  const confirmedPlan = selectCandidatePlan(forecast, window);
+  const generationPlan = buildPlanFromForecast(forecast);
+  const plan = confirmedPlan ?? (input.allowUntriggered ? generationPlan : null);
   const atrFromForecast = typeof forecast.atr === 'number' && forecast.atr > 0 ? forecast.atr : null;
   const atr14 = atrFromForecast ?? atr14Of(window);
   const latestStroke = analysis.strokes.filter((stroke) => stroke.confirmed).at(-1) ?? null;
@@ -659,10 +688,10 @@ export function buildAiFeatureSnapshot(input: BuildFeatureInput): FeatureResult 
           : side && side.status === 'ready'
             ? `forecast ${forecast.direction} 尚未满足 K 线收盘确认（${side.triggerRule} @ ${side.triggerPrice}）`
             : `forecast ${forecast.direction} 该方向价位不可用`;
-    return { ok: false, code: 'NO_DIRECTION', detail, diagnostics };
+    return { ok: false, code: 'NO_DIRECTION', detail, diagnostics, snapshot, generationPlan };
   }
 
-  return { ok: true, snapshot, plan, plans, diagnostics };
+  return { ok: true, snapshot, plan, generationPlan, plans, diagnostics };
 }
 
 function round(value: number, digits: number): number {

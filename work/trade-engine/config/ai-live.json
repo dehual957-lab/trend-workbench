@@ -15,6 +15,10 @@
   "maxTotalDrawdownPct": 0.2,
   "maxConsecutiveLosses": 3,
   "cooldownHours": 4,
+  "planLifecycle": false,
+  "planTtlBars": 12,
+  "stopCooldownBars": 4,
+  "aiTriggerMode": "trigger",
   "entryDeviation": {
     "atrMultiplier": 0.25,
     "stopDistanceMultiplier": 0.25

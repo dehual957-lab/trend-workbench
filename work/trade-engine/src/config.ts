@@ -50,6 +50,12 @@ export const LiveConfigFileSchema = z.object({
   maxTotalDrawdownPct: z.number().gt(0).lt(1),
   maxConsecutiveLosses: z.number().int().min(1),
   cooldownHours: z.number().gt(0),
+  /** 冻结计划生命周期：生成 → 后续收盘确认 → 一次性消费。 */
+  planLifecycle: z.boolean().default(false),
+  planTtlBars: z.number().int().min(1).max(48).default(12),
+  stopCooldownBars: z.number().int().min(0).max(48).default(4),
+  /** 预留：当前实现仅在 gate 放行后调用 AI；'everyBar' 尚未启用。 */
+  aiTriggerMode: z.enum(['trigger', 'everyBar']).default('trigger'),
   entryDeviation: z.object({
     atrMultiplier: z.number().gt(0),
     stopDistanceMultiplier: z.number().gt(0),

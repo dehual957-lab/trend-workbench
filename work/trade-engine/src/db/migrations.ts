@@ -12,7 +12,7 @@
  */
 import type { Db } from './client.ts';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const CORE_TABLES = [
   'ai_decisions',
@@ -20,6 +20,7 @@ export const CORE_TABLES = [
   'broker_orders',
   'risk_daily_state',
   'engine_health',
+  'pending_plans',
 ] as const;
 
 export const AUDIT_TABLES = [
@@ -251,6 +252,50 @@ CREATE TABLE IF NOT EXISTS preflight_reports (
 CREATE INDEX IF NOT EXISTS idx_preflight_created ON preflight_reports (created_at_ms);
 `;
 
+/**
+ * v3：冻结计划生命周期。生成与确认分离，同一锚点只生成一次；
+ * role 仍沿用 STOP_LOSS，不新增 DB CHECK 值。
+ */
+export const SCHEMA_V3_SQL = `
+CREATE TABLE IF NOT EXISTS pending_plans (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  symbol TEXT NOT NULL,
+  timeframe TEXT NOT NULL,
+  direction TEXT NOT NULL CHECK (direction IN ('long','short')),
+  kind TEXT NOT NULL,
+  trigger_rule TEXT NOT NULL,
+  zone_low REAL NOT NULL,
+  zone_high REAL NOT NULL,
+  trigger_price REAL NOT NULL,
+  invalidation_price REAL NOT NULL,
+  tp1 REAL NOT NULL,
+  tp2 REAL,
+  anchor_source TEXT NOT NULL,
+  anchor_price REAL NOT NULL,
+  anchor_key TEXT NOT NULL,
+  generated_bar_ms INTEGER NOT NULL,
+  expires_bar_ms INTEGER NOT NULL,
+  observed_bars INTEGER NOT NULL DEFAULT 0,
+  last_evaluated_bar_ms INTEGER NOT NULL,
+  last_close REAL NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('PENDING','TRIGGERED','CONSUMED','EXPIRED','INVALIDATED','MISSED')),
+  reason TEXT,
+  decision_id INTEGER,
+  intent_id INTEGER,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_plans_anchor ON pending_plans (anchor_key);
+CREATE INDEX IF NOT EXISTS idx_pending_plans_symbol_state ON pending_plans (symbol, state, expires_bar_ms);
+
+CREATE TABLE IF NOT EXISTS plan_cooldowns (
+  key TEXT PRIMARY KEY,
+  until_bar_ms INTEGER NOT NULL,
+  reason TEXT,
+  updated_at_ms INTEGER NOT NULL
+);
+`;
+
 function hasColumn(db: Db, table: string, column: string): boolean {
   return db.all<{ name: string }>(`PRAGMA table_info(${table})`).some((row) => row.name === column);
 }
@@ -277,7 +322,14 @@ export function migrate(db: Db, options: { nowMs?: number } = {}): MigrationRepo
   }
   // v2 全部对象都是 IF NOT EXISTS / 列检查，重复执行安全；这样也能修复半截迁移。
   db.exec(SCHEMA_V2_SQL);
+  db.exec(SCHEMA_V3_SQL);
   addColumnIfMissing(db, 'ai_decisions', 'trace_id', 'trace_id TEXT');
+  addColumnIfMissing(db, 'ai_decisions', 'plan_id', 'plan_id INTEGER');
+  addColumnIfMissing(db, 'ai_decisions', 'plan_anchor_key', 'plan_anchor_key TEXT');
+  addColumnIfMissing(db, 'trade_intents', 'plan_id', 'plan_id INTEGER');
+  addColumnIfMissing(db, 'trade_intents', 'exit_reason', 'exit_reason TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_ai_decisions_plan ON ai_decisions (plan_id);');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_trade_intents_plan ON trade_intents (plan_id);');
   addColumnIfMissing(db, 'engine_health', 'manual_pause', 'manual_pause INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'engine_health', 'pause_reason', 'pause_reason TEXT');
   addColumnIfMissing(db, 'engine_health', 'paused_at_ms', 'paused_at_ms INTEGER');

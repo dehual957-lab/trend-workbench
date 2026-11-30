@@ -13,6 +13,9 @@ import { migrate } from '../src/db/migrations.ts';
 import * as ledger from '../src/db/ledger.ts';
 import { BinanceFuturesBroker } from '../src/brokers/binance-futures.ts';
 import { ExecutionEngine } from '../src/execution/engine.ts';
+import { matchActiveIntent } from '../src/execution/intent-match.ts';
+import { isProtectionClientOrderId } from '../src/execution/order-ids.ts';
+import type { RuntimeConfig } from '../src/config.ts';
 
 interface Args {
   flatten: boolean;
@@ -29,6 +32,27 @@ function parseArgs(argv: string[]): Args {
     else if (token === '--reason') args.reason = argv[++index] ?? 'KILL_SWITCH';
   }
   return args;
+}
+
+async function readWalletEquity(config: RuntimeConfig): Promise<number | null> {
+  try {
+    const broker = new BinanceFuturesBroker({
+      apiKey: config.binance.apiKey,
+      apiSecret: config.binance.apiSecret,
+      baseUrl: config.binance.baseUrl,
+      mode: config.mode,
+      timeoutMs: 3000,
+      logger: () => {},
+    });
+    await broker.syncTime();
+    const account = await broker.getAccount();
+    const wallet = Number(account.walletBalanceUsd);
+    if (Number.isFinite(wallet) && wallet > 0) return wallet;
+    const derived = account.totalEquityUsd - account.unrealizedPnlUsd;
+    return Number.isFinite(derived) && derived > 0 ? derived : null;
+  } catch {
+    return null;
+  }
 }
 
 async function main(): Promise<void> {
@@ -51,11 +75,17 @@ async function main(): Promise<void> {
         [args.reason, nowMs, row.trade_date_utc],
       );
     } else {
+      const walletEquity = await readWalletEquity(config);
+      const seedEquity = walletEquity ?? config.live.accountEquityUsd;
+      const seedNote = walletEquity === null ? `${args.reason}:BASELINE_PLACEHOLDER` : args.reason;
+      if (walletEquity === null) {
+        console.error('[kill-switch][CRITICAL] 无法读取交易所钱包权益，首日基线使用配置值，已标注 BASELINE_PLACEHOLDER');
+      }
       db.run(
         `INSERT INTO risk_daily_state (trade_date_utc, start_equity_usd, peak_equity_usd, realized_pnl_usd, consecutive_losses,
            cooldown_until_ms, daily_tripped, global_killed, trip_reason, updated_at_ms)
          VALUES (?,?,?,0,0,0,1,1,?,?)`,
-        [new Date(nowMs).toISOString().slice(0, 10), config.live.accountEquityUsd, config.live.accountEquityUsd, args.reason, nowMs],
+        [new Date(nowMs).toISOString().slice(0, 10), seedEquity, seedEquity, seedNote, nowMs],
       );
     }
     console.log('[kill-switch] 已锁定：feed_status=HALT_NEW_ENTRIES / reconcile_status=DIRTY / global_killed=1');
@@ -87,7 +117,7 @@ async function main(): Promise<void> {
   const positions = (await broker.getPositions()).filter((position) => Math.abs(position.positionAmt) > 0);
   console.log(`[kill-switch] 交易所持仓 ${positions.length} 个`);
   const entryOrders = (await broker.getOpenOrders()).filter(
-    (order) => order.clientOrderId.startsWith('tw_') && !/_(SL|T1|T2|EM)$/.test(order.clientOrderId),
+    (order) => order.clientOrderId.startsWith('tw_') && !isProtectionClientOrderId(order.clientOrderId),
   );
   for (const order of entryOrders) {
     if (args.dryRun) {
@@ -105,11 +135,9 @@ async function main(): Promise<void> {
 
   for (const position of positions) {
     const direction = position.positionAmt > 0 ? 'LONG' : 'SHORT';
-    const intent = ledger.allIntents(db).find(
-      (candidate) => candidate.symbol === position.symbol && (candidate.side === 'BUY' ? 'LONG' : 'SHORT') === direction,
-    );
+    const intent = matchActiveIntent(open, position);
     if (!intent) {
-      console.log(`[kill-switch] ${position.symbol} 有持仓 ${position.positionAmt} 但本地无对应意图，请人工处理`);
+      console.log(`[kill-switch] ${position.symbol} 有持仓 ${position.positionAmt} 但无本地活跃意图（未托管），跳过，请人工处理`);
       continue;
     }
     if (args.dryRun) {

@@ -19,6 +19,7 @@ export type EngineEventKind =
   | 'BOOT'
   | 'SHUTDOWN'
   | 'SCAN_STARTED'
+  | 'STALE_TARGET_SKIPPED'
   | 'FEATURE_READY'
   | 'AI_CALL_STARTED'
   | 'AI_CALL_FINISHED'
@@ -37,6 +38,7 @@ export const ENGINE_EVENT_KINDS: readonly EngineEventKind[] = [
   'BOOT',
   'SHUTDOWN',
   'SCAN_STARTED',
+  'STALE_TARGET_SKIPPED',
   'FEATURE_READY',
   'AI_CALL_STARTED',
   'AI_CALL_FINISHED',

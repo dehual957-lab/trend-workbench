@@ -46,6 +46,16 @@ export interface Phase0Options {
   /** Rolling window fed to the strategy chain per step (0 = full growing prefix).
    * analyze() is quadratic, so two-year hourly replays need a bounded window. */
   analysisWindow?: number;
+  /** 出场目标：实盘 PLAN_FIRST 固定 TP1_FULL；默认 tp2 保持旧报告口径。 */
+  exitTarget?: 'tp1' | 'tp2';
+  /** 同一结构锚点只交易一次（对应实盘 anchor_key 去重）。 */
+  anchorDedup?: boolean;
+  /** 止损平仓后同方向冷却 bar 数（对应实盘 stopCooldownBars）。 */
+  stopCooldownBars?: number;
+  /** 入场时的净盈亏比下限（对应实盘 net RR 门槛的回测变体）。 */
+  minNetRr?: number;
+  /** 与实盘 buildPlanFromForecast 对齐：跳过 estimated 锚点。 */
+  requireStructuralAnchor?: boolean;
 }
 
 export interface Phase0TradeStats {
@@ -242,10 +252,13 @@ function applyFundingToClosed(outcomes: Phase0Outcome[], options: Phase0Options)
 
 /** Limit entry at the entry-zone mid with strict penetration and a bounded TTL. */
 function simulateLimitEntry(observation: FrozenForecastObservation, data: MarketData, options: Phase0Options, endIndex: number): ForecastValidationOutcome {
-  const trigger = simulateFrozenForecast(observation, data, { feeBps: options.feeBps, slippageBps: 0 }, endIndex);
+  const trigger = simulateFrozenForecast(observation, data, { feeBps: options.feeBps, slippageBps: 0 }, endIndex, undefined, options.exitTarget ?? 'tp2');
   const base: ForecastValidationOutcome = { ...trigger, shadowAccepted: observation.shadowAccepted, duplicateGeometry: observation.duplicateGeometry };
   if (trigger.conditionIndex === undefined) return { ...base, entryPrice: undefined };
   const bars = data.candles, p = observation.forecast, buy = p.side === 'long';
+  const exitTargetIndex = (options.exitTarget ?? 'tp2') === 'tp1' ? 0 : 1;
+  const exitTargetPrice = p.targets[exitTargetIndex].price;
+  const exitLabel: ForecastValidationOutcome['exitReason'] = options.exitTarget === 'tp1' ? 'target1' : 'target2';
   const limit = (p.zoneLow + p.zoneHigh) / 2;
   const ttl = Math.max(1, Math.min(2, options.limitTtlBars ?? 2));
   const span = SPAN[data.interval] ?? 3600;
@@ -279,11 +292,11 @@ function simulateLimitEntry(observation: FrozenForecastObservation, data: Market
     }
     const gapStop = buy ? bar.open <= p.invalidationPrice : bar.open >= p.invalidationPrice;
     const stopped = buy ? bar.low <= p.invalidationPrice : bar.high >= p.invalidationPrice;
-    const targeted = buy ? bar.high >= p.targets[1].price : bar.low <= p.targets[1].price;
+    const targeted = buy ? bar.high >= exitTargetPrice : bar.low <= exitTargetPrice;
     if (!stopped && !targeted) continue;
-    const opensAtTarget = buy ? bar.open >= p.targets[1].price : bar.open <= p.targets[1].price;
-    let exitReason: ForecastValidationOutcome['exitReason'] = gapStop ? 'gap-stop' : opensAtTarget || !stopped ? 'target2' : 'stop';
-    let rawExit = gapStop ? bar.open : exitReason === 'stop' ? p.invalidationPrice : p.targets[1].price;
+    const opensAtTarget = buy ? bar.open >= exitTargetPrice : bar.open <= exitTargetPrice;
+    let exitReason: ForecastValidationOutcome['exitReason'] = gapStop ? 'gap-stop' : opensAtTarget || !stopped ? exitLabel : 'stop';
+    let rawExit = gapStop ? bar.open : exitReason === 'stop' ? p.invalidationPrice : exitTargetPrice;
     let exitAt = candleAvailableAt(bar, data.instrument.market, data.interval, data.source);
     if (stopped && targeted && !gapStop && !opensAtTarget) {
       if (options.pessimisticIntrabar) exitReason = 'stop';
@@ -352,15 +365,97 @@ export function summarizePhase0(outcomes: readonly Phase0Outcome[], minimumCompl
   };
 }
 
+function planAnchorOf(observation: FrozenForecastObservation): string {
+  const p = observation.forecast;
+  return `${p.side}:${p.kind}:${p.anchor.source}:${p.anchor.price.toPrecision(10)}`;
+}
+
+/** 实盘同口径过滤：同一锚点只交易一次 + 止损后 N 根冷却。 */
+function applyAnchorPolicy(
+  outcomes: Phase0Outcome[],
+  observations: readonly Phase0Observation[],
+  options: Phase0Options,
+): Phase0Outcome[] {
+  const dedup = options.anchorDedup ?? false;
+  const cooldownBars = options.stopCooldownBars ?? 0;
+  if (!dedup && cooldownBars <= 0) return outcomes;
+  const byId = new Map(observations.map((entry) => [entry.observation.id, entry.observation]));
+  const consumed = new Set<string>();
+  let cooldownUntil = -1;
+  return outcomes.map((outcome) => {
+    const observation = byId.get(outcome.id);
+    const entering = outcome.status === 'open' || outcome.status === 'closed';
+    if (!observation || !entering) return outcome;
+    const anchor = planAnchorOf(observation);
+    const entryIndex = outcome.conditionIndex ?? outcome.entryIndex;
+    if (cooldownBars > 0 && entryIndex !== undefined && entryIndex <= cooldownUntil) {
+      return {
+        ...outcome,
+        status: 'overlap-rejected',
+        reason: `STOP_COOLDOWN: entry within ${cooldownBars} bars after a stop`,
+        entryPrice: undefined,
+        entryIndex: undefined,
+      };
+    }
+    if (dedup && consumed.has(anchor)) {
+      return {
+        ...outcome,
+        status: 'overlap-rejected',
+        reason: 'DUPLICATE_ANCHOR: same structural anchor already traded',
+        entryPrice: undefined,
+        entryIndex: undefined,
+      };
+    }
+    if (dedup) consumed.add(anchor);
+    if (cooldownBars > 0 && outcome.exitReason === 'stop' && outcome.exitIndex !== undefined) {
+      cooldownUntil = Math.max(cooldownUntil, outcome.exitIndex + cooldownBars);
+    }
+    return outcome;
+  });
+}
+
+/** 净 RR 过滤：只在入场时按冻结止损/目标与往返成本计算。 */
+function filterByNetRr(
+  outcomes: Phase0Outcome[],
+  observations: readonly Phase0Observation[],
+  options: Phase0Options,
+): Phase0Outcome[] {
+  const min = options.minNetRr;
+  if (!min || min <= 0) return outcomes;
+  const byId = new Map(observations.map((entry) => [entry.observation.id, entry.observation]));
+  const cost = (2 * options.feeBps + 2 * options.slippageBps) / 10000;
+  return outcomes.map((outcome) => {
+    if (!(outcome.status === 'open' || outcome.status === 'closed') || outcome.entryPrice === undefined) return outcome;
+    const observation = byId.get(outcome.id);
+    if (!observation) return outcome;
+    const p = observation.forecast;
+    const target = (options.exitTarget ?? 'tp2') === 'tp1' ? p.targets[0].price : p.targets[1].price;
+    const reward = Math.abs(target - outcome.entryPrice);
+    const risk = Math.abs(outcome.entryPrice - p.invalidationPrice);
+    const netRr = risk > 0 ? (reward - outcome.entryPrice * cost) / (risk + outcome.entryPrice * cost) : 0;
+    if (netRr >= min) return outcome;
+    return {
+      ...outcome,
+      status: 'skipped-entry',
+      reason: `LOW_NET_RR: ${netRr.toFixed(3)} < ${min}`,
+      entryPrice: undefined,
+      entryIndex: undefined,
+    };
+  });
+}
+
 function evaluateBlock(
   observations: readonly Phase0Observation[], data: MarketData, options: Phase0Options,
   startIndex: number, endIndex: number, label: 'in-sample' | 'out-of-sample',
 ): Phase0Block {
   const inside = observations.filter(o => o.observation.publicationIndex >= startIndex && o.observation.publicationIndex <= endIndex);
-  const raw = inside.map(entry => {
+  const eligible = options.requireStructuralAnchor
+    ? inside.filter(entry => !entry.observation.forecast.anchor.estimated)
+    : inside;
+  const raw = eligible.map(entry => {
     const outcome = options.entryMode === 'limit_mid'
       ? simulateLimitEntry(entry.observation, data, options, endIndex)
-      : simulateFrozenForecast(entry.observation, data, { feeBps: options.feeBps, slippageBps: options.slippageBps }, endIndex);
+      : simulateFrozenForecast(entry.observation, data, { feeBps: options.feeBps, slippageBps: options.slippageBps }, endIndex, undefined, options.exitTarget ?? 'tp2');
     if (options.chaseLimit && outcome.entryPrice !== undefined) {
       const gate = chaseLimitBreached(entry.observation, entry.atr14, outcome.entryPrice, options.entryMode);
       if (gate.breached) {
@@ -374,7 +469,9 @@ function evaluateBlock(
     return pessimisticResolve(outcome, entry.observation, options);
   });
   const single = enforceSinglePosition(raw as readonly ForecastValidationOutcome[]) as Phase0Outcome[];
-  const funded = applyFundingToClosed(single, options);
+  const rrFiltered = filterByNetRr(single, eligible, options);
+  const policed = applyAnchorPolicy(rrFiltered, eligible, options);
+  const funded = applyFundingToClosed(policed, options);
   const startTime = data.candles[startIndex]?.time ?? 0, endTime = data.candles[endIndex]?.time ?? 0;
   const blockYears = Math.max(0, endTime - startTime) / (365.25 * 86400);
   return {
@@ -449,7 +546,7 @@ function finish(primary: MarketData, options: Phase0Options, prepared: Prepared)
       oosRatio: options.oosRatio, warmupFraction, warmupBars: warmup, splitIndex, analysisWindow,
       fees: { feeBps: options.feeBps, slippageBps: options.slippageBps, fundingBps8h: options.fundingBps8h },
       positionPolicy: 'one open position per instrument per block; earliest publication wins',
-      exit: 'frozen stop or target2; no partial target1 exit',
+      exit: `frozen stop or ${options.exitTarget ?? 'tp2'}; no partial target1 exit`,
       note: 'Observations are frozen from prefix-only analysis. Fees/slippage are per side; funding is charged over holding time. Statistics use one-unit notional without compounding.',
     },
     inSample, outOfSample, gate,

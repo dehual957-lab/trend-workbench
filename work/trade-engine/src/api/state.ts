@@ -463,7 +463,14 @@ export class LiveState {
     const exchangeByClientId = new Map(exchangeOrders.map((order) => [order.clientOrderId, order]));
     const views: ProtectionOrderView[] = [];
     for (const role of ['STOP_LOSS', 'TP1', 'TP2'] as const) {
-      const local = locals.find((row) => row.role === role);
+      const candidates = locals.filter((row) => row.role === role);
+      // 修复后可能同时存在旧 _SL 与新 _SLR；取数量最足、最新的那张。
+      const local =
+        candidates.length === 0
+          ? undefined
+          : [...candidates].sort((a, b) =>
+              role === 'STOP_LOSS' ? Number(b.qty) - Number(a.qty) || b.id - a.id : b.id - a.id,
+            )[0];
       if (!local) continue;
       const exchange = exchangeByClientId.get(local.client_order_id);
       views.push({

@@ -10,6 +10,8 @@ import type { Db } from '../db/client.ts';
 import type { RuntimeConfig } from '../config.ts';
 import type { BrokerAdapter, PositionSnapshot } from '../brokers/types.ts';
 import type { ExecutionEngine } from '../execution/engine.ts';
+import { matchActiveIntent } from '../execution/intent-match.ts';
+import { isProtectionClientOrderId } from '../execution/order-ids.ts';
 import type { Reconciler } from '../execution/reconciler.ts';
 import type { RiskLedger } from '../risk/guard.ts';
 import * as ledger from '../db/ledger.ts';
@@ -168,7 +170,7 @@ async function cancelOpenEntryOrders(deps: ControlDeps): Promise<{ cancelled: st
     const exchangeOrders = await deps.broker.getOpenOrders();
     for (const order of exchangeOrders) {
       if (!order.clientOrderId.startsWith('tw_')) continue;
-      if (/_(SL|T1|T2|EM)$/.test(order.clientOrderId)) continue;
+      if (isProtectionClientOrderId(order.clientOrderId)) continue;
       if (cancelled.includes(order.clientOrderId)) continue;
       try {
         await deps.broker.cancelOrder(order.symbol, order.clientOrderId);
@@ -185,15 +187,7 @@ async function cancelOpenEntryOrders(deps: ControlDeps): Promise<{ cancelled: st
 }
 
 function matchIntent(intents: ledger.IntentRow[], position: PositionSnapshot): ledger.IntentRow | null {
-  const direction = position.positionAmt > 0 ? 'LONG' : 'SHORT';
-  return (
-    intents
-      .filter(
-        (intent) =>
-          intent.symbol === position.symbol && (intent.side === 'BUY' ? 'LONG' : 'SHORT') === direction,
-      )
-      .sort((a, b) => b.id - a.id)[0] ?? null
-  );
+  return matchActiveIntent(intents, position);
 }
 
 export async function killEngine(

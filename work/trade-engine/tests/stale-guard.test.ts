@@ -6,7 +6,7 @@ import {
   evaluateStaleness,
   expectedLatestClosedBarOpenMs,
 } from '../src/scanner/stale-guard.ts';
-import { BarScheduler, nextCloseAlignedMs } from '../src/scanner/scheduler.ts';
+import { BarScheduler, isCatchUpBar, nextCloseAlignedMs } from '../src/scanner/scheduler.ts';
 
 const HOUR = 3_600_000;
 const NOON_OPEN = 1_764_403_200_000; // 任意整点开盘时间（12:00:00Z）
@@ -174,3 +174,9 @@ test('BarScheduler：断点续跑最多补 catchUpMaxBars 根', () => {
 });
 
 
+
+test('isCatchUpBar：只有最新已收盘 bar 允许执行交易', () => {
+  assert.equal(isCatchUpBar(NOON_OPEN, NOON_OPEN), false, '最新一根应执行');
+  assert.equal(isCatchUpBar(NOON_OPEN - HOUR, NOON_OPEN), true, '补跑一根必须跳过');
+  assert.equal(isCatchUpBar(NOON_OPEN - 2 * HOUR, NOON_OPEN), true, '补跑多根必须跳过');
+});

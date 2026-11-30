@@ -32,6 +32,11 @@ export function nextCloseAlignedMs(nowMs: number, barIntervalMs: number, entryOf
   return base > nowMs ? base : base + barIntervalMs;
 }
 
+/** 补跑判定：只有「最新已收盘」那根 bar 允许执行交易，其余只推进状态。 */
+export function isCatchUpBar(targetBarOpenMs: number, latestClosedBarOpenMs: number): boolean {
+  return targetBarOpenMs !== latestClosedBarOpenMs;
+}
+
 export class BarScheduler {
   private readonly options: BarSchedulerOptions;
   private handle: unknown = null;

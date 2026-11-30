@@ -268,6 +268,7 @@ export interface IntentPatch {
   realizedPnlUsd?: number | null;
   realizedFeeUsd?: number | null;
   realizedFundingUsd?: number | null;
+  exitReason?: string | null;
 }
 
 export function updateIntent(db: Db, id: number, patch: IntentPatch, nowMs: number): void {
@@ -283,6 +284,7 @@ export function updateIntent(db: Db, id: number, patch: IntentPatch, nowMs: numb
   if (patch.realizedPnlUsd !== undefined) push('realized_pnl_usd', nz(patch.realizedPnlUsd));
   if (patch.realizedFeeUsd !== undefined) push('realized_fee_usd', nz(patch.realizedFeeUsd));
   if (patch.realizedFundingUsd !== undefined) push('realized_funding_usd', nz(patch.realizedFundingUsd));
+  if (patch.exitReason !== undefined) push('exit_reason', nz(patch.exitReason));
   push('updated_at_ms', nowMs);
   params.push(id);
   db.run(`UPDATE trade_intents SET ${sets.join(', ')} WHERE id = ?`, params);

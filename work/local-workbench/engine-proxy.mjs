@@ -142,7 +142,10 @@ export function readOfflineSnapshot(dbPath, riskConfig) {
               workingType: exchange?.workingType ?? order.working_type ?? null,
             };
           });
-        const stopLoss = protectionOrders.find((order) => order.role === 'STOP_LOSS') ?? null;
+        const stopLoss =
+          protectionOrders
+            .filter((order) => order.role === 'STOP_LOSS')
+            .sort((a, b) => b.qty - a.qty)[0] ?? null;
         const takeProfits = protectionOrders.filter((order) => order.role !== 'STOP_LOSS');
         const positionQty = Math.abs(Number(position.positionAmt));
         const qtyMismatch = stopLoss !== null && Math.abs(stopLoss.qty - positionQty) > Math.max(1e-9, positionQty * 1e-6);

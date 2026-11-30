@@ -35,7 +35,15 @@ import {
 import { floorToIncrement, halfSlicePassesMinNotional, roundStopForSide, roundTargetForSide } from '../risk/position-sizer.ts';
 import type { TpMode } from '../ai/schema.ts';
 
-export const CLIENT_ORDER_ID_MAX = 36;
+import {
+  CLIENT_ORDER_ID_MAX,
+  childClientOrderId,
+  stopLossRepairClientOrderId,
+  type ChildRole,
+} from './order-ids.ts';
+
+export { CLIENT_ORDER_ID_MAX, childClientOrderId } from './order-ids.ts';
+export type { ChildRole } from './order-ids.ts';
 /** 合约单边 Taker 费率假设（契约 §四 4.1：双边 Taker 10 bps） */
 export const TAKER_FEE_BPS = 5;
 
@@ -136,23 +144,6 @@ export function entryClientOrderId(symbol: string, barSec: number, direction: 'L
   const id = `tw_${symbol}_${Math.trunc(barSec)}_${direction === 'LONG' ? 'L' : 'S'}`;
   if (id.length > CLIENT_ORDER_ID_MAX) {
     throw new Error(`clientOrderId 超长(${id.length} > ${CLIENT_ORDER_ID_MAX}): ${id}`);
-  }
-  return id;
-}
-
-export type ChildRole = 'STOP_LOSS' | 'TP1' | 'TP2' | 'EMERGENCY_CLOSE';
-
-const ROLE_SUFFIX: Record<ChildRole, string> = {
-  STOP_LOSS: 'SL',
-  TP1: 'T1',
-  TP2: 'T2',
-  EMERGENCY_CLOSE: 'EM',
-};
-
-export function childClientOrderId(base: string, role: ChildRole): string {
-  const id = `${base}_${ROLE_SUFFIX[role]}`;
-  if (id.length > CLIENT_ORDER_ID_MAX) {
-    throw new Error(`子单 clientOrderId 超长(${id.length} > ${CLIENT_ORDER_ID_MAX}): ${id}`);
   }
   return id;
 }
@@ -757,6 +748,63 @@ export class ExecutionEngine {
     return { ...protection, errors };
   }
 
+  /**
+   * 部分保护修复：先挂一张覆盖实际持仓量的新止损，交易所受理后再撤销旧止损。
+   * 不复用原 _SL 的 clientOrderId（旧单仍在交易所时会撞号）；role 仍记 STOP_LOSS。
+   */
+  async repairStop(input: {
+    intentId: number;
+    symbol: string;
+    direction: 'LONG' | 'SHORT';
+    qty: number;
+    stopPrice: number;
+    filters: ExchangeSymbolFilters;
+    revision: number;
+  }): Promise<{ ok: boolean; stopLossOrderId: string | null; errors: string[] }> {
+    const errors: string[] = [];
+    const intent = getIntent(this.db, input.intentId);
+    if (!intent) return { ok: false, stopLossOrderId: null, errors: ['意图不存在'] };
+    let clientOrderId: string;
+    try {
+      clientOrderId = stopLossRepairClientOrderId(intent.client_order_id, input.revision);
+    } catch (error) {
+      errors.push(describeError(error));
+      return { ok: false, stopLossOrderId: null, errors };
+    }
+    const stopPrice = roundStopForSide(input.direction, input.stopPrice, input.filters.tickSize);
+    let placed: OrderSnapshot | null = null;
+    try {
+      placed = await this.placeChild({
+        intentId: intent.id,
+        role: 'STOP_LOSS',
+        clientOrderId,
+        symbol: input.symbol,
+        side: OPPOSITE(ENTRY_SIDE(input.direction)),
+        type: 'STOP_MARKET',
+        quantity: input.qty,
+        reduceOnly: true,
+        stopPrice,
+        errors,
+      });
+    } catch (error) {
+      errors.push(`修复止损失败: ${describeError(error)}`);
+    }
+    if (!placed) return { ok: false, stopLossOrderId: null, errors };
+
+    // 新单已受理，才撤旧单；撤旧失败留待 reconciler 的 DUPLICATE_STOP 清理。
+    for (const row of ordersForIntent(this.db, intent.id)) {
+      if (row.role !== 'STOP_LOSS' || row.client_order_id === clientOrderId) continue;
+      if (row.status === 'CANCELED' || row.status === 'FILLED') continue;
+      try {
+        await this.broker.cancelOrder(intent.symbol, row.client_order_id);
+        updateBrokerOrderByClientId(this.db, row.client_order_id, { status: 'CANCELED' }, this.clock());
+      } catch (error) {
+        errors.push(`撤旧止损失败 ${row.client_order_id}: ${describeError(error)}`);
+      }
+    }
+    return { ok: true, stopLossOrderId: placed.exchangeOrderId ?? clientOrderId, errors };
+  }
+
   // ── 平仓结算 ─────────────────────────────────────────────────────────
 
   async closeIntent(input: SettleIntentInput): Promise<ClosedEvent | null> {
@@ -800,6 +848,7 @@ export class ExecutionEngine {
         realizedPnlUsd: net,
         realizedFeeUsd: feeUsd,
         realizedFundingUsd: fundingUsd,
+        exitReason: input.reason,
       },
       input.nowMs,
     );

@@ -71,6 +71,19 @@ test('默认配置可加载：PAPER + 200U + BTC/ETH/SOL 全部启用', () => {
   assert.match(config.ai.promptVersion, /^tw-ai-prompt-v\d/);
 });
 
+test('planLifecycle 默认关闭，TTL/冷却/顾问模式有默认值', () => {
+  const config = load((draft) => {
+    delete draft.planLifecycle;
+    delete draft.planTtlBars;
+    delete draft.stopCooldownBars;
+    delete draft.aiTriggerMode;
+  });
+  assert.equal(config.live.planLifecycle, false);
+  assert.equal(config.live.planTtlBars, 12);
+  assert.equal(config.live.stopCooldownBars, 4);
+  assert.equal(config.live.aiTriggerMode, 'trigger');
+});
+
 test('LIVE 未确认 → LIVE_NOT_CONFIRMED（Stage 1 硬禁止）', () => {
   expectCode(() => load((draft) => { draft.mode = 'LIVE'; }), 'LIVE_NOT_CONFIRMED');
   expectCode(

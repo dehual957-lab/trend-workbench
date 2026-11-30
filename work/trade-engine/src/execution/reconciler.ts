@@ -23,7 +23,10 @@ import {
 import type { BrokerAdapter, ExchangeSymbolFilters, OrderSnapshot, PositionSnapshot } from '../brokers/types.ts';
 import type { ExecutionEngine } from './engine.ts';
 import { describeError } from './engine.ts';
+import { baseOfClientOrderId, nextStopLossRepairRevision } from './order-ids.ts';
 import type { TpMode } from '../ai/schema.ts';
+
+export { baseOfClientOrderId } from './order-ids.ts';
 
 export interface ReconcileIssue {
   kind:
@@ -76,10 +79,6 @@ export interface ReconcilerDeps {
 }
 
 export type ReconcileStatus = 'CLEAN' | 'DIRTY';
-
-export function baseOfClientOrderId(clientOrderId: string): string {
-  return clientOrderId.replace(/_(SL|T1|T2|EM)$/, '');
-}
 
 export class Reconciler {
   private readonly db: Db;
@@ -212,7 +211,7 @@ export class Reconciler {
         }
         continue;
       }
-      // 同一意图的重复止损单：只保留最早挂上的那个
+      // 同一意图的重复止损单：保留数量最足且最新的那张，避免把刚挂的足量修复单撤掉。
       if (order.type === 'STOP_MARKET' || order.type === 'STOP') {
         const siblings = exchangeOrders.filter(
           (candidate) =>
@@ -220,18 +219,31 @@ export class Reconciler {
             baseOfClientOrderId(candidate.clientOrderId) === base &&
             (candidate.type === 'STOP_MARKET' || candidate.type === 'STOP'),
         );
-        if (siblings.length > 1 && siblings[0]!.clientOrderId !== order.clientOrderId) {
-          const cancelled = await this.safeCancel(order.symbol, order.clientOrderId, issues);
-          if (cancelled) {
-            cancelledOrphans += 1;
-            issues.push({
-              kind: 'DUPLICATE_STOP',
-              symbol: order.symbol,
-              intentId: intent.id,
-              detail: `意图 ${intent.id} 有 ${siblings.length} 张止损单`,
-              resolution: `保留 ${siblings[0]!.clientOrderId}，撤销 ${order.clientOrderId}`,
-              blocking: false,
-            });
+        if (siblings.length > 1) {
+          const sorted = [...siblings].sort((a, b) => b.origQty - a.origQty || b.updateTimeMs - a.updateTimeMs);
+          const best = sorted[0]!;
+          const position = positions.find(
+            (candidate) =>
+              candidate.symbol === order.symbol &&
+              (candidate.positionAmt > 0 ? 'LONG' : 'SHORT') === (intent.side === 'BUY' ? 'LONG' : 'SHORT'),
+          );
+          const positionQty = position ? Math.abs(position.positionAmt) : 0;
+          const bestCovers = positionQty > 0 && best.origQty >= positionQty - 1e-9;
+          if (order.clientOrderId === best.clientOrderId && bestCovers) {
+            for (const sibling of sorted.slice(1)) {
+              const cancelled = await this.safeCancel(order.symbol, sibling.clientOrderId, issues);
+              if (cancelled) {
+                cancelledOrphans += 1;
+                issues.push({
+                  kind: 'DUPLICATE_STOP',
+                  symbol: order.symbol,
+                  intentId: intent.id,
+                  detail: `意图 ${intent.id} 有 ${siblings.length} 张止损单`,
+                  resolution: `保留足量 ${best.clientOrderId}，撤销 ${sibling.clientOrderId}`,
+                  blocking: false,
+                });
+              }
+            }
           }
         }
       }
@@ -486,19 +498,62 @@ export class Reconciler {
     // 保护单在场但数量与持仓不一致（部分成交后会这样）→ 用交易所持仓数量校正
     const stopQty = Math.max(...stopOrders.map((order) => order.origQty));
     if (stopQty < exchangeQty - 1e-9) {
-      await this.alert(
-        'WARN',
-        '止损数量小于持仓（部分保护）',
-        `${intent.symbol} stopQty=${stopQty} < position=${exchangeQty}，保持 DIRTY 等待补挂`,
-      );
-      issues.push({
-        kind: 'POSITION_WITHOUT_STOP',
-        symbol: intent.symbol,
-        intentId: intent.id,
-        detail: `止损数量 ${stopQty} 小于持仓 ${exchangeQty}（部分保护）`,
-        resolution: '保持 DIRTY，下一轮用 engine.reprotect 补挂到实际持仓量',
-        blocking: true,
-      });
+      const filters = filtersBySymbol.get(intent.symbol);
+      if (!filters) {
+        issues.push({
+          kind: 'REPROTECT_FAILED',
+          symbol: intent.symbol,
+          intentId: intent.id,
+          detail: '拿不到交易所过滤器，无法修复不足量止损',
+          resolution: '保持 DIRTY',
+          blocking: true,
+        });
+      } else {
+        const revision = nextStopLossRepairRevision(
+          ordersForIntent(this.db, intent.id).map((row) => row.client_order_id),
+        );
+        const repair = await this.engine.repairStop({
+          intentId: intent.id,
+          symbol: intent.symbol,
+          direction,
+          qty: exchangeQty,
+          stopPrice: intent.planned_stop,
+          filters,
+          revision,
+        });
+        if (repair.ok) {
+          await this.alert(
+            'WARN',
+            '止损数量已修复',
+            `${intent.symbol} stopQty=${stopQty} → position=${exchangeQty}，新止损 ${repair.stopLossOrderId}` +
+              (repair.errors.length ? `；撤旧单部分失败: ${repair.errors.join(' | ')}` : ''),
+          );
+          issues.push({
+            kind: 'POSITION_WITHOUT_STOP',
+            symbol: intent.symbol,
+            intentId: intent.id,
+            detail: `止损数量 ${stopQty} 小于持仓 ${exchangeQty}（已修复）`,
+            resolution:
+              `已挂 ${repair.stopLossOrderId} 并撤销旧止损` +
+              (repair.errors.length ? `；撤旧单部分失败: ${repair.errors.join(' | ')}` : ''),
+            blocking: repair.errors.length > 0,
+          });
+        } else {
+          await this.alert(
+            'CRITICAL',
+            '止损数量不足且修复失败',
+            `${intent.symbol} stopQty=${stopQty} < position=${exchangeQty}: ${repair.errors.join(' | ')}`,
+          );
+          issues.push({
+            kind: 'POSITION_WITHOUT_STOP',
+            symbol: intent.symbol,
+            intentId: intent.id,
+            detail: `止损数量 ${stopQty} 小于持仓 ${exchangeQty}（部分保护）`,
+            resolution: '修复失败，保持 DIRTY，需人工介入',
+            blocking: true,
+          });
+        }
+      }
     } else if (Math.abs(stopQty - exchangeQty) > 1e-9) {
       issues.push({
         kind: 'POSITION_WITHOUT_STOP',

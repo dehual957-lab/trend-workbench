@@ -383,6 +383,18 @@ export interface ClosedTradeInput {
   reason?: string;
 }
 
+export interface BaselineCheck {
+  ok: boolean;
+  initialEquityUsd: number;
+  realizedPnlUsd: number;
+  realizedFeeUsd: number;
+  expectedUsd: number;
+  actualUsd: number;
+  deviationUsd: number;
+  toleranceUsd: number;
+  message: string;
+}
+
 export function utcDateOf(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
@@ -439,6 +451,53 @@ export class RiskLedger {
 
   initialEquityUsd(): number {
     return this.firstDay()?.start_equity_usd ?? this.options.initialEquityUsd;
+  }
+
+  /**
+   * 启动基线校验：首日权益 + 已实现盈亏 应约等于交易所钱包余额。
+   * 用 walletBalanceUsd（不含未实现盈亏）比对，避免重启时持仓浮盈浮亏误报；
+   * BNB 抵扣手续费会让钱包高于账本，容差里必须计入累计手续费。
+   */
+  assertBaseline(
+    account: { walletBalanceUsd: number; totalEquityUsd: number; unrealizedPnlUsd: number },
+    mode: 'PAPER' | 'LIVE',
+    options: { tolerancePct?: number; minToleranceUsd?: number } = {},
+  ): BaselineCheck {
+    const initial = this.initialEquityUsd();
+    const realized = Number(
+      this.db.get<{ v: number }>('SELECT COALESCE(SUM(realized_pnl_usd),0) AS v FROM trade_intents WHERE mode = ?', [mode])?.v ?? 0,
+    );
+    const fee = Number(
+      this.db.get<{ v: number }>('SELECT COALESCE(SUM(realized_fee_usd),0) AS v FROM trade_intents WHERE mode = ?', [mode])?.v ?? 0,
+    );
+    const expectedUsd = initial + realized;
+    const wallet = Number(account.walletBalanceUsd);
+    const actualUsd =
+      Number.isFinite(wallet) && wallet > 0
+        ? wallet
+        : Number(account.totalEquityUsd) - Number(account.unrealizedPnlUsd);
+    const toleranceUsd = Math.max(
+      options.minToleranceUsd ?? 5,
+      Math.abs(initial) * (options.tolerancePct ?? 0.2),
+      Math.abs(fee) * 2,
+    );
+    const deviationUsd = actualUsd - expectedUsd;
+    const ok = Number.isFinite(deviationUsd) && Math.abs(deviationUsd) <= toleranceUsd;
+    const detail =
+      `initial=${initial.toFixed(2)} realized=${realized.toFixed(4)} fee=${fee.toFixed(4)} ` +
+      `expected=${expectedUsd.toFixed(2)} wallet=${actualUsd.toFixed(2)} ` +
+      `deviation=${deviationUsd.toFixed(2)} tolerance=${toleranceUsd.toFixed(2)}`;
+    return {
+      ok,
+      initialEquityUsd: initial,
+      realizedPnlUsd: realized,
+      realizedFeeUsd: fee,
+      expectedUsd,
+      actualUsd,
+      deviationUsd,
+      toleranceUsd,
+      message: ok ? `权益基线一致（${detail}）` : `权益基线不一致（${detail}）`,
+    };
   }
 
   snapshot(input: LedgerSnapshotInput, nowMs = this.clock()): RiskSnapshot {

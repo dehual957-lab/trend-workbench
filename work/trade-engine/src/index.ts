@@ -285,8 +285,22 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   });
 
   // ── 启动前置校验 ────────────────────────────────────────────────────
-  await broker.ping();
-  const offset = await broker.syncTime();
+  // 交易所网络偶发超时不应让守护进程崩溃：重试 3 次，仍失败才退出交给 systemd。
+  const bootProbe = async (): Promise<number> => {
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        await broker.ping();
+        return await broker.syncTime();
+      } catch (error) {
+        lastError = error;
+        log(`[boot] 交易所连通探针失败 ${attempt}/3: ${(error as Error).message}`);
+        if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 2000));
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  };
+  const offset = await bootProbe();
   log(`[boot] 交易所时钟偏移 ${offset}ms`);
   if (Math.abs(offset) > 5000) {
     log('[boot] 时钟偏移 > 5s，签名可能被拒');

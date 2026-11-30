@@ -805,7 +805,9 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       if (activePlan) finalizePlan(db, activePlan.id, { outcome: 'NO_FILTERS' }, Date.now());
       return { symbol, outcome: 'ERROR', decisionId: null, gateStatus: null, detail: '缺少交易所过滤器' };
     }
-    if (activePlan && !isMarkInsideEntryZone({ zoneLow: plan.entryLow, zoneHigh: plan.entryHigh }, referencePrice, symbolFilters.tickSize)) {
+    // 市价模式才要求「当前价已在入场区内」；限价模式下订单会在触发价等待成交，
+// 现价在区外是正常状态，应由限价单本身完成入场，不能提前作废计划。
+    if (limitEntryPrice === null && activePlan && !isMarkInsideEntryZone({ zoneLow: plan.entryLow, zoneHigh: plan.entryHigh }, referencePrice, symbolFilters.tickSize)) {
       finalizePlan(db, activePlan.id, { outcome: 'ENTRY_OUTSIDE_ZONE' }, Date.now());
       return {
         symbol,

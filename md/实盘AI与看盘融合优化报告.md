@@ -78,6 +78,29 @@
 
 修正：`config/ai-live.json` 调整为 `maxTokens=4096`、`timeoutMs=45000`，并同步配置测试断言。该参数只影响预算与等待上限，不改变任何风控门禁。
 
+第二次实测（00:00 UTC，决策 17–19）：
+
+- SOLUSDT 成功返回真实决策（HOLD/0.40，无 fallback）；
+- BTCUSDT 在 4096 token 仍被截断（`TRUNCATED`）；
+- ETHUSDT 输出完整但 reasoning 超过 400 字，被严格 schema 判为 `SCHEMA_MISMATCH` 降级。
+
+再次修正：
+
+- `maxTokens=8192`、`timeoutMs=90000`，给推理输出留足余量；
+- `parseAiDecision` 对 reasoning 超过 400 字的完整 JSON 做截断后继续校验（reasoning 只是解释字段，不应因此丢掉一次真实决策），其余字段仍严格校验。
+
+第三次实测（01:00 UTC，决策 20–22）：
+
+| 标的 | 动作 | 置信度 | 耗时 | 输出 token | 裁决 |
+| --- | --- | --- | --- | --- | --- |
+| BTCUSDT | HOLD | 0.25 | 20.4s | 2476 | VETOED_BY_AI |
+| ETHUSDT | HOLD | 0.42 | 20.5s | 2478 | VETOED_BY_AI |
+| SOLUSDT | HOLD | 0.38 | 26.9s | 3320 | VETOED_BY_AI |
+
+三标的全部真实返回，无 fallback。ETH 的否决理由明确引用了实时盈亏比（价格已跌破 SHORT 入场区，实时 RR≈1.2）、MACD hist3 扩张、结构偏多 79%、ADX 20.7 与中枢位置，证明新证据已进入决策而非空转。
+
+当前仍无成交（`trade_intents=0`）：三条决策的置信度均低于 0.62 门槛，且证据确实混合。这是判据生效的结果，不是故障；未通过降低门槛或放宽风控来制造交易。
+
 ## 五、BTCUSDT 的现实约束
 
 - BTCUSDT 合约规则：`step=0.001`、`minQty=0.001`、`minNotional=50`；当前价格约 6 万 USDT，最小可下数量 0.001 BTC 的名义价值约 60.6 USDT。

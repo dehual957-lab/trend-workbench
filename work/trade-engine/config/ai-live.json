@@ -15,7 +15,7 @@
   "maxTotalDrawdownPct": 0.2,
   "maxConsecutiveLosses": 3,
   "cooldownHours": 4,
-  "planLifecycle": false,
+  "planLifecycle": true,
   "planTtlBars": 12,
   "stopCooldownBars": 4,
   "aiTriggerMode": "trigger",

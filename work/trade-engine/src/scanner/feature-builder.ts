@@ -564,7 +564,10 @@ export function buildAiFeatureSnapshot(input: BuildFeatureInput): FeatureResult 
   const higherLatestStroke = higherAnalysis?.strokes.filter((stroke) => stroke.confirmed).at(-1) ?? null;
   const higherActiveCenter = higherAnalysis?.centers.filter((center) => center.status === 'active').at(-1) ?? null;
   const confluence = analysis.confluence ?? null;
-  const recentSignals = analysis.signals.filter((signal) => signal.confirmed).slice(-2);
+  const confirmedSignals = analysis.signals.filter((signal) => signal.confirmed).slice(-2);
+  // 当前缠论背驰/类三买信号按设计恒为候选（confirmed=false）。若没有已确认信号，
+  // 保留最近两条候选，由 Prompt 中的 "?" 标记明确提示模型这是待确认证据。
+  const recentSignals = confirmedSignals.length > 0 ? confirmedSignals : analysis.signals.slice(-2);
   const roundPlan = (selection: PlanSelection): PlanView => ({
     ...selection.plan,
     entryLow: round(selection.plan.entryLow, 8),

@@ -54,7 +54,7 @@ export interface DecisionInsert {
   aiAction: AiAction;
   aiConfidence?: number | null;
   aiSizeMultiplier?: number | null;
-  aiTpMode?: TpMode | null;
+  aiTpMode?: TpMode | 'TRAILING_ONLY' | null;
   aiRiskFlagsJson?: string | null;
   aiReasoning?: string | null;
   finalGateStatus: FinalGateStatus;
@@ -265,6 +265,7 @@ export interface IntentPatch {
   state?: IntentState;
   netFilledQty?: number;
   avgEntryPrice?: number | null;
+  plannedStop?: number;
   realizedPnlUsd?: number | null;
   realizedFeeUsd?: number | null;
   realizedFundingUsd?: number | null;
@@ -281,6 +282,7 @@ export function updateIntent(db: Db, id: number, patch: IntentPatch, nowMs: numb
   if (patch.state !== undefined) push('state', patch.state);
   if (patch.netFilledQty !== undefined) push('net_filled_qty', patch.netFilledQty);
   if (patch.avgEntryPrice !== undefined) push('avg_entry_price', nz(patch.avgEntryPrice));
+  if (patch.plannedStop !== undefined) push('planned_stop', patch.plannedStop);
   if (patch.realizedPnlUsd !== undefined) push('realized_pnl_usd', nz(patch.realizedPnlUsd));
   if (patch.realizedFeeUsd !== undefined) push('realized_fee_usd', nz(patch.realizedFeeUsd));
   if (patch.realizedFundingUsd !== undefined) push('realized_funding_usd', nz(patch.realizedFundingUsd));

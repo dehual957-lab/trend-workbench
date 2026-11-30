@@ -21,7 +21,7 @@ import {
   type IntentRow,
 } from '../db/ledger.ts';
 import { BrokerError, type BrokerAdapter, type ExchangeSymbolFilters, type OrderSnapshot, type PositionSnapshot } from '../brokers/types.ts';
-import type { ExecutionEngine } from './engine.ts';
+import type { ExecutionEngine, ExecutionTpMode } from './engine.ts';
 import { describeError } from './engine.ts';
 import { baseOfClientOrderId, nextStopLossRepairRevision } from './order-ids.ts';
 import { findPlanByEntryClientOrderId, markPlanConsumedByClientOrderId, updatePlan } from '../scanner/plan-store.ts';
@@ -232,7 +232,7 @@ export class Reconciler {
         }
         continue;
       }
-      // 同一意图的重复止损单：保留数量最足且最新的那张，避免把刚挂的足量修复单撤掉。
+      // 同一意图的重复止损单：优先保留足量且最紧（最有利）的那张，避免把刚挂的紧止损撤掉。
       if (order.type === 'STOP_MARKET' || order.type === 'STOP') {
         const siblings = exchangeOrders.filter(
           (candidate) =>
@@ -241,16 +241,31 @@ export class Reconciler {
             (candidate.type === 'STOP_MARKET' || candidate.type === 'STOP'),
         );
         if (siblings.length > 1) {
-          const sorted = [...siblings].sort((a, b) => b.origQty - a.origQty || b.updateTimeMs - a.updateTimeMs);
-          const best = sorted[0]!;
+          const direction: 'LONG' | 'SHORT' = intent.side === 'BUY' ? 'LONG' : 'SHORT';
           const position = positions.find(
             (candidate) =>
               candidate.symbol === order.symbol &&
-              (candidate.positionAmt > 0 ? 'LONG' : 'SHORT') === (intent.side === 'BUY' ? 'LONG' : 'SHORT'),
+              (candidate.positionAmt > 0 ? 'LONG' : 'SHORT') === direction,
           );
           const positionQty = position ? Math.abs(position.positionAmt) : 0;
+          const sorted = [...siblings].sort((a, b) => {
+            const coversA = positionQty > 0 && a.origQty >= positionQty - 1e-9 ? 1 : 0;
+            const coversB = positionQty > 0 && b.origQty >= positionQty - 1e-9 ? 1 : 0;
+            if (coversA !== coversB) return coversB - coversA;
+            if (a.stopPrice > 0 && b.stopPrice > 0 && a.stopPrice !== b.stopPrice) {
+              return direction === 'LONG' ? b.stopPrice - a.stopPrice : a.stopPrice - b.stopPrice;
+            }
+            return b.origQty - a.origQty || b.updateTimeMs - a.updateTimeMs;
+          });
+          const best = sorted[0]!;
           const bestCovers = positionQty > 0 && best.origQty >= positionQty - 1e-9;
           if (order.clientOrderId === best.clientOrderId && bestCovers) {
+            if (
+              best.stopPrice > 0 &&
+              (direction === 'LONG' ? best.stopPrice > intent.planned_stop + 1e-9 : best.stopPrice < intent.planned_stop - 1e-9)
+            ) {
+              updateIntent(this.db, intent.id, { plannedStop: best.stopPrice }, this.clock());
+            }
             for (const sibling of sorted.slice(1)) {
               const cancelled = await this.safeCancel(order.symbol, sibling.clientOrderId, issues);
               if (cancelled) {
@@ -260,7 +275,7 @@ export class Reconciler {
                   symbol: order.symbol,
                   intentId: intent.id,
                   detail: `意图 ${intent.id} 有 ${siblings.length} 张止损单`,
-                  resolution: `保留足量 ${best.clientOrderId}，撤销 ${sibling.clientOrderId}`,
+                  resolution: `保留最紧足量 ${best.clientOrderId}(stop=${best.stopPrice})，撤销 ${sibling.clientOrderId}`,
                   blocking: false,
                 });
               }
@@ -739,12 +754,16 @@ export class Reconciler {
     };
   }
 
-  private resolveTpMode(intent: IntentRow): TpMode {
+  private resolveTpMode(intent: IntentRow): ExecutionTpMode {
     const row = this.db.get<{ ai_tp_mode: string | null }>(
       'SELECT ai_tp_mode FROM ai_decisions WHERE id = ?',
       [intent.decision_id],
     );
-    if (row?.ai_tp_mode === 'TP1_FULL' || row?.ai_tp_mode === 'SPLIT_50_50') {
+    if (
+      row?.ai_tp_mode === 'TP1_FULL' ||
+      row?.ai_tp_mode === 'SPLIT_50_50' ||
+      row?.ai_tp_mode === 'TRAILING_ONLY'
+    ) {
       return row.ai_tp_mode;
     }
     return tpModeOf(intent);

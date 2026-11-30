@@ -251,6 +251,57 @@ export class DeepSeekClient {
   }
 
   /**
+   * 轻量文本补全（供灰区风控器等自定义 Prompt 模块复用）。
+   * 沿用单次硬超时、零重试、OpenAI/Anthropic 双协议及 json_object 能力降级；
+   * 遇到 HTTP/网络/解析/截断失败时抛错，由调用方执行确定性安全降级。
+   */
+  async completeText(system: string, user: string): Promise<string> {
+    const input = { system, user };
+    const useJsonMode = this.apiStyle === 'openai' && !this.jsonModeDisabled;
+    const result =
+      this.apiStyle === 'anthropic'
+        ? await this.postAnthropic(input)
+        : await this.postChat(this.body(input, useJsonMode));
+
+    if (result.status !== 200) {
+      if (result.status === 400 && useJsonMode && /response_format|json_object|json mode/i.test(result.text)) {
+        this.jsonModeDisabled = true;
+        this.options.logger('[deepseek] 上游不支持 response_format=json_object，后续调用改为纯文本 + JSON 提取');
+      }
+      throw new Error(`HTTP ${result.status}: ${result.text.slice(0, 400)}`);
+    }
+
+    let json: ChatCompletionResponse | MessagesResponse;
+    try {
+      json = JSON.parse(result.text) as ChatCompletionResponse | MessagesResponse;
+    } catch (error) {
+      throw new Error(`响应不是合法 JSON: ${(error as Error).message}`);
+    }
+
+    let content = '';
+    let finishReason: string | null = null;
+    if (this.apiStyle === 'anthropic') {
+      const response = json as MessagesResponse;
+      if (!Array.isArray(response.content)) throw new Error('响应中没有 content 块');
+      content = response.content.map((block) => block.text ?? '').join('');
+      finishReason = response.stop_reason === 'max_tokens' ? 'length' : (response.stop_reason ?? null);
+    } else {
+      const response = json as ChatCompletionResponse;
+      const choice = response.choices?.[0];
+      if (!choice) throw new Error('响应中没有 choices');
+      content = choice.message?.content ?? '';
+      finishReason = choice.finish_reason ?? null;
+    }
+
+    if (finishReason === 'length') {
+      throw new Error('TRUNCATED: 输出被 max_tokens 截断');
+    }
+    const trimmed = content.trim();
+    if (!trimmed) throw new Error('模型返回空内容');
+    return trimmed;
+  }
+
+  /**
    * 单次决策调用。永不抛异常：任何失败都变成 ok=false + safeHold()。
    */
   async decide(snapshot: AiFeatureSnapshot): Promise<AiCallOutcome> {

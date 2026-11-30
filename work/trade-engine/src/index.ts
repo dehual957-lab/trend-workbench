@@ -10,18 +10,32 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { loadConfig, enabledSymbols, assertAiCredentials, assertBinanceCredentials, type RuntimeConfig } from './config.ts';
+import {
+  loadConfig,
+  enabledSymbols,
+  assertAiCredentials,
+  assertBinanceCredentials,
+  type RuntimeConfig,
+  type SymbolConfig,
+} from './config.ts';
 import { openDatabase, type Db } from './db/client.ts';
 import { migrate } from './db/migrations.ts';
 import * as ledger from './db/ledger.ts';
 import { BinanceFuturesBroker } from './brokers/binance-futures.ts';
 import type { BrokerAdapter, ExchangeSymbolFilters, Kline } from './brokers/types.ts';
 import { DeepSeekClient } from './ai/deepseek-client.ts';
+import {
+  detectGrayZone,
+  evaluateGrayZoneWithAi,
+  type GrayZoneEvaluation,
+  type GrayZoneInput,
+} from './ai/gray-zone.ts';
 import type { AiDecision } from './ai/schema.ts';
-import { buildAiFeatureSnapshot } from './scanner/feature-builder.ts';
+import { buildAiFeatureSnapshot, type AiFeatureSnapshot } from './scanner/feature-builder.ts';
 import { finalizePlan, resolvePlanLifecycleForEntry } from './scanner/plan-lifecycle.ts';
 import { isMarkInsideEntryZone } from './scanner/plan-confirmation.ts';
 import {
+  isCoolingDown,
   markPlanEntryPlaced,
   prunePlans,
   recoverTriggeredPlans,
@@ -33,10 +47,12 @@ import { fetchTakerFlow } from './scanner/taker-flow.ts';
 import { isCounterHigherTrend } from './scanner/counter-trend.ts';
 import { BarScheduler, isCatchUpBar } from './scanner/scheduler.ts';
 import { KlineFeed } from './scanner/market-feed.ts';
-import { RiskLedger, evaluateGate, gateLimitsFrom } from './risk/guard.ts';
+import { RiskLedger, evaluateGate, gateLimitsFrom, netRiskReward } from './risk/guard.ts';
 import { sizePosition } from './risk/position-sizer.ts';
-import { ExecutionEngine, type ClosedEvent } from './execution/engine.ts';
+import { ExecutionEngine, type ClosedEvent, type ExecutionTpMode } from './execution/engine.ts';
 import { Reconciler } from './execution/reconciler.ts';
+import { ratchetTrailingStop } from './execution/trailing-stop.ts';
+import { evaluateDonchianTrendSignal, type DonchianSignalMatch } from './strategy/donchian-trend.ts';
 import { CounterfactualSettler } from './training/counterfactual.ts';
 import { createNotifierFromConfig, type Notifier } from './notify/webhook.ts';
 import { LiveState } from './api/state.ts';
@@ -128,6 +144,193 @@ function latestClosedBarMs(klines: Kline[]): number | null {
   return last ? last.time * 1000 : null;
 }
 
+/** 计算目标已收盘 K 线相对计划方向的不利影线占比（多看上影，空看下影）。 */
+export function adverseWickRatioForBar(bar: Kline | undefined, direction: 'LONG' | 'SHORT'): number | null {
+  if (!bar) return null;
+  const range = bar.high - bar.low;
+  if (!(range > 0)) return 0;
+  const adverseWick =
+    direction === 'LONG'
+      ? bar.high - Math.max(bar.open, bar.close)
+      : Math.min(bar.open, bar.close) - bar.low;
+  return Math.max(0, Math.min(1, adverseWick / range));
+}
+
+export interface GrayZoneGateMapping {
+  decision: AiDecision;
+  gatePolicy: 'AI_VETO' | 'PLAN_FIRST';
+  aiFallback: boolean;
+  failureCode: string | null;
+}
+
+/** 将灰区离散裁决映射为 evaluateGate 与 ai_decisions 所需的统一结构。 */
+export function mapGrayZoneEvaluationToGate(
+  direction: 'LONG' | 'SHORT',
+  evaluation: GrayZoneEvaluation,
+): GrayZoneGateMapping {
+  const { verdict, fallback } = evaluation;
+  const failureCode = fallback ? 'GRAY_ZONE_FALLBACK' : null;
+  if (verdict.decision === 'VETO') {
+    return {
+      decision: {
+        action: 'HOLD',
+        confidence: 0,
+        sizeMultiplier: 1,
+        tpMode: 'TP1_FULL',
+        riskFlags: verdict.riskFlags,
+        reasoning: verdict.reasoning,
+      },
+      gatePolicy: 'AI_VETO',
+      aiFallback: fallback,
+      failureCode,
+    };
+  }
+  return {
+    decision: {
+      action: direction,
+      confidence: 1,
+      sizeMultiplier: verdict.decision === 'HALF_SIZE' ? 0.5 : 1,
+      tpMode: 'TP1_FULL',
+      riskFlags: verdict.riskFlags,
+      reasoning: verdict.reasoning,
+    },
+    gatePolicy: 'PLAN_FIRST',
+    aiFallback: false,
+    failureCode,
+  };
+}
+
+function buildDonchianSnapshot(input: {
+  symbolConfig: SymbolConfig;
+  closedBarTimeMs: number;
+  candles: Kline[];
+  signal: DonchianSignalMatch;
+  bestBid: number;
+  bestAsk: number;
+  fundingRate8h: number;
+  promptVersion: string;
+  equityUsd: number;
+  hasOpenPosition: boolean;
+  dailyRealizedPnlUsd: number;
+  consecutiveLosses: number;
+  recentDecisions5: AiFeatureSnapshot['accountContext']['recentDecisions5'];
+}): AiFeatureSnapshot & { donchianTrend: Record<string, unknown> } {
+  const { symbolConfig, closedBarTimeMs, signal, bestBid, bestAsk, fundingRate8h } = input;
+  const closed = input.candles.filter((bar) => bar.closed && bar.time * 1000 <= closedBarTimeMs);
+  const tail20 = closed.slice(-20);
+  const avgVol =
+    tail20.length > 0 ? tail20.reduce((sum, bar) => sum + bar.volume, 0) / tail20.length : 0;
+  const recentBars20 = tail20.map((bar, idx) => {
+    const prevClose = idx > 0 ? tail20[idx - 1]!.close : bar.open;
+    const range = Math.max(bar.high - bar.low, 1e-12);
+    const body = Math.abs(bar.close - bar.open);
+    const upperWick = bar.high - Math.max(bar.open, bar.close);
+    const lowerWick = Math.min(bar.open, bar.close) - bar.low;
+    return {
+      t: bar.time,
+      retPct: prevClose > 0 ? Number((((bar.close - prevClose) / prevClose) * 100).toFixed(4)) : 0,
+      bodyRatio: Number((body / range).toFixed(4)),
+      upperWickRatio: Number((upperWick / range).toFixed(4)),
+      lowerWickRatio: Number((lowerWick / range).toFixed(4)),
+      volRatioToMa20: avgVol > 0 ? Number((bar.volume / avgVol).toFixed(4)) : 1,
+    };
+  });
+  const spreadBps =
+    bestBid > 0 && bestAsk > 0 ? Number((((bestAsk - bestBid) / ((bestAsk + bestBid) / 2)) * 10_000).toFixed(4)) : 0;
+  const rrTp1 =
+    Math.abs(signal.entryMid - signal.stopLoss) > 0
+      ? Number((Math.abs(signal.tp1 - signal.entryMid) / Math.abs(signal.entryMid - signal.stopLoss)).toFixed(4))
+      : 0;
+
+  return {
+    schemaVersion: 'v1',
+    promptVersion: input.promptVersion,
+    symbol: symbolConfig.symbol,
+    timeframe: symbolConfig.timeframe as '1h',
+    higherTimeframe: symbolConfig.higherTimeframe as '4h',
+    closedBarTimeMs,
+    marketMicrostructure: {
+      bestBid,
+      bestAsk,
+      spreadBps,
+      fundingRate8h,
+      atr14: Number(signal.atr14.toFixed(8)),
+      atrPct: signal.entryMid > 0 ? Number(((signal.atr14 / signal.entryMid) * 100).toFixed(4)) : 0,
+      entryDeviationPct: 0,
+    },
+    workbenchSignals: {
+      regime: 'TREND_BREAKOUT',
+      higherDirection: signal.htfDirection,
+      primaryDirection: signal.direction.toLowerCase(),
+      structureBiasLongPct: signal.direction === 'LONG' ? 100 : 0,
+      structureBiasShortPct: signal.direction === 'SHORT' ? 100 : 0,
+      toolDecision: {
+        direction: signal.direction.toLowerCase(),
+        state: 'TRIGGERED',
+        biasLabel: `donchian_trend_4h:${signal.direction}`,
+      },
+      marketState: {
+        adx: null,
+        volatilityPercentile: null,
+        direction: signal.htfDirection,
+      },
+      higherContext: null,
+      macd: { dif: 0, dea: 0, hist: 0, hist3: [0, 0, 0] },
+      confluence: null,
+      signals: [
+        {
+          side: signal.direction.toLowerCase(),
+          type: 'DONCHIAN_BREAKOUT',
+          price: signal.entryMid,
+          confirmed: true,
+        },
+      ],
+      chanContext: {
+        latestStrokeDirection: 'neutral',
+        strokeConfirmLagBars: 0,
+        activeCenterHigh: signal.upper,
+        activeCenterLow: signal.lower,
+        priceVsCenter: signal.direction === 'LONG' ? 'ABOVE' : 'BELOW',
+      },
+      tradePlan: {
+        direction: signal.direction,
+        entryLow: signal.entryMid,
+        entryHigh: signal.entryMid,
+        triggerPrice: signal.entryMid,
+        triggerRule: 'DONCHIAN_CLOSE_BREAKOUT',
+        stopLoss: signal.stopLoss,
+        tp1: signal.tp1,
+        tp2: null,
+        rrTp1,
+        setupType: 'DONCHIAN_TREND_4H',
+        status: 'TRIGGERED',
+        priority: 'PRIMARY',
+        ageBars: 0,
+      },
+      plans: [],
+      breakoutFlow: { activeBuyRatio: null, vwapAligned: null },
+    },
+    recentBars20,
+    accountContext: {
+      equityUsd: input.equityUsd,
+      hasOpenPosition: input.hasOpenPosition,
+      dailyRealizedPnlUsd: input.dailyRealizedPnlUsd,
+      consecutiveLosses: input.consecutiveLosses,
+      recentDecisions5: input.recentDecisions5,
+    },
+    donchianTrend: {
+      strategy: 'donchian_trend_4h',
+      timeframe: symbolConfig.timeframe,
+      higherTimeframe: symbolConfig.higherTimeframe,
+      upper: signal.upper,
+      lower: signal.lower,
+      htfDirection: signal.htfDirection,
+      atr14: signal.atr14,
+      barsUsed: signal.barsUsed,
+    },
+  };
+}
+
 export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?: boolean } = {}): Promise<RuntimeHandle> {
   const config = options.config ?? loadConfig();
   const log = createLogger(config.logDir, { stdout: options.stdoutLog ?? true });
@@ -153,7 +356,9 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   }
 
   assertBinanceCredentials(config);
-  assertAiCredentials(config);
+  if (config.live.aiPolicy !== 'OFF') {
+    assertAiCredentials(config);
+  }
 
   const broker: BrokerAdapter = new BinanceFuturesBroker({
     apiKey: config.binance.apiKey,
@@ -251,10 +456,14 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
         try {
           const intervalMs = config.live.scheduler.barIntervalMs;
           const nextBarMs = Math.floor(event.nowMs / intervalMs) * intervalMs + intervalMs;
+          const cooldownBars =
+            config.live.strategy === 'donchian_trend_4h'
+              ? config.live.donchianTrend.cooldownBars
+              : config.live.stopCooldownBars;
           setCooldown(
             db,
             `${event.symbol}:${event.direction.toLowerCase()}`,
-            nextBarMs + config.live.stopCooldownBars * intervalMs,
+            nextBarMs + cooldownBars * intervalMs,
             'STOP_LOSS',
             event.nowMs,
           );
@@ -384,10 +593,14 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     log,
   );
 
+  const schedulerInterval: '1h' | '4h' = config.live.scheduler.barIntervalMs === 14_400_000 ? '4h' : '1h';
+  const probeInterval: '1h' | '4h' =
+    config.live.scheduler.barIntervalMs === 14_400_000 ? '4h' : symbols[0]!.timeframe;
+
   // 启动探针：连续 2 个健康周期才放行开新仓（契约：连续 2 周期恢复后解除）
   for (let probe = 0; probe < config.live.staleGuard.recoveryCycles; probe += 1) {
     try {
-      const probeKlines = await broker.getKlines(symbols[0]!.symbol, '1h', 3);
+      const probeKlines = await broker.getKlines(symbols[0]!.symbol, probeInterval, 3);
       guard.recordSuccess(latestClosedBarMs(probeKlines), Date.now(), { skipDelayCheck: true });
       state.touchMarket();
     } catch (error) {
@@ -400,7 +613,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   const feed = new KlineFeed({
     wsBaseUrl: config.binance.wsUrl,
     symbols: symbols.map((item) => item.symbol),
-    interval: config.live.scheduler.barIntervalMs === 14_400_000 ? '4h' : '1h',
+    interval: schedulerInterval,
     stallMs: config.wsStallMs ?? undefined,
     mode: config.binance.wsMode,
     wsApiUrl: config.binance.wsApiUrl,
@@ -451,14 +664,14 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     const results: ScanResult[] = [];
     for (const item of symbols) {
       try {
-        results.push(await scanSymbol(item.symbol, barOpenMs));
+        results.push(await scanSymbol(item, barOpenMs));
       } catch (error) {
         const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
         log(`[scan] ${item.symbol} 异常: ${message}`);
         state.setError(message);
         insertEngineEvent(db, {
           atMs: Date.now(),
-          traceId: traceIdFor(item.symbol, '1h', barOpenMs),
+          traceId: traceIdFor(item.symbol, item.timeframe, barOpenMs),
           kind: 'ERROR',
           symbol: item.symbol,
           detail: { message },
@@ -472,8 +685,73 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     return results;
   }
 
-  async function scanSymbol(symbol: string, barOpenMs: number): Promise<ScanResult> {
-    const traceId = traceIdFor(symbol, '1h', barOpenMs);
+  async function runGrayZoneGuard(
+    input: GrayZoneInput,
+    traceId: string,
+  ): Promise<{
+    evaluation: GrayZoneEvaluation;
+    mapped: GrayZoneGateMapping;
+    latencyMs: number;
+    modelId: string;
+    rawText: string | null;
+  }> {
+    const check = detectGrayZone(input);
+    insertEngineEvent(db, {
+      atMs: Date.now(),
+      traceId,
+      kind: 'GRAY_ZONE_CHECKED',
+      symbol: input.symbol,
+      detail: {
+        isGrayZone: check.isGrayZone,
+        triggers: check.triggers,
+        summary: check.summary,
+      },
+    });
+    let rawText: string | null = null;
+    const startedMs = Date.now();
+    if (check.isGrayZone) {
+      insertEngineEvent(db, {
+        atMs: startedMs,
+        traceId,
+        kind: 'AI_CALL_STARTED',
+        symbol: input.symbol,
+        detail: { grayZone: true, triggers: check.triggers },
+      });
+    }
+    const evaluation = await evaluateGrayZoneWithAi(input, check, async (system, user) => {
+      rawText = await deepseek.completeText(system, user);
+      return rawText;
+    });
+    const latencyMs = evaluation.aiCalled ? Date.now() - startedMs : 0;
+    const mapped = mapGrayZoneEvaluationToGate(input.direction, evaluation);
+    if (evaluation.aiCalled) {
+      insertEngineEvent(db, {
+        atMs: Date.now(),
+        traceId,
+        kind: 'AI_CALL_FINISHED',
+        symbol: input.symbol,
+        detail: {
+          ok: !evaluation.fallback,
+          usedFallback: evaluation.fallback,
+          failureCode: mapped.failureCode,
+          latencyMs,
+          grayZone: true,
+          grayZoneDecision: evaluation.verdict.decision,
+          triggers: check.triggers,
+        },
+      });
+    }
+    const modelId = evaluation.aiCalled ? deepseek.modelId : 'gray-zone:pass';
+    return { evaluation, mapped, latencyMs, modelId, rawText };
+  }
+
+  async function scanSymbol(symbolConfig: SymbolConfig, barOpenMs: number): Promise<ScanResult> {
+    if (config.live.strategy === 'donchian_trend_4h') {
+      return scanDonchianTrendSymbol(symbolConfig, barOpenMs);
+    }
+    const symbol = symbolConfig.symbol;
+    const timeframe = symbolConfig.timeframe;
+    const traceId = traceIdFor(symbol, timeframe, barOpenMs);
     let activePlan: PendingPlanRow | null = null;
     state.setScanStarted(symbol);
     insertEngineEvent(db, {
@@ -481,12 +759,12 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       traceId,
       kind: 'SCAN_STARTED',
       symbol,
-      detail: { barOpenMs },
+      detail: { barOpenMs, timeframe },
     });
     const windowBars = config.live.analysisWindowBars;
     let klines1h: Kline[];
     try {
-      klines1h = await broker.getKlines(symbol, '1h', windowBars + 20);
+      klines1h = await broker.getKlines(symbol, timeframe, windowBars + 20);
     } catch (error) {
       guard.recordError(`getKlines(${symbol}) 失败: ${(error as Error).message}`);
       return { symbol, outcome: 'SKIPPED_STALE', decisionId: null, gateStatus: null, detail: `行情拉取失败: ${(error as Error).message}` };
@@ -574,7 +852,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       const lifecycleOutcome = await resolvePlanLifecycleForEntry({
         db,
         symbol,
-        timeframe: '1h',
+        timeframe,
         intervalMs: config.live.scheduler.barIntervalMs,
         barOpenMs,
         klines: klines1h,
@@ -642,10 +920,46 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
 
     // 契约 §3.2 前置预过滤已通过，才允许花 DeepSeek 的钱
     state.setPhase('DECIDING', symbol);
-    const advisory = config.live.decisionPolicy === 'PLAN_FIRST';
-    // AI_VETO：等待 AI 裁决；PLAN_FIRST：AI 是顾问，等 gate 放行后再调用，避免拒单也烧 token。
+    const aiPolicy = config.live.aiPolicy;
+    const aiOff = aiPolicy === 'OFF';
+    const aiGrayZone = aiPolicy === 'GRAY_ZONE';
+    // 仅 LEGACY + PLAN_FIRST 保留历史异步顾问回填；OFF 与 GRAY_ZONE 均禁止事后白烧 token。
+    const advisory = aiPolicy === 'LEGACY' && config.live.decisionPolicy === 'PLAN_FIRST';
+    const selection = feature.plan;
+    const plan = selection.plan;
+    const entryMid = (plan.entryLow + plan.entryHigh) / 2;
+
     let aiOutcome: Awaited<ReturnType<typeof deepseek.decide>> | null = null;
-    if (!advisory) {
+    let grayZoneRun: Awaited<ReturnType<typeof runGrayZoneGuard>> | null = null;
+    if (aiGrayZone) {
+      const targetBar = klines1h.find((bar) => bar.closed && bar.time === targetSec);
+      const plannedEntryForRr = limitEntryPrice ?? referencePrice;
+      const computedNetRr = netRiskReward(
+        plannedEntryForRr,
+        plan.stopLoss,
+        plan.tp1,
+        config.live.estimatedRoundTripCostPct,
+      );
+      grayZoneRun = await runGrayZoneGuard(
+        {
+          symbol,
+          direction: plan.direction,
+          entryPrice: plannedEntryForRr,
+          stopLoss: plan.stopLoss,
+          tp1: plan.tp1,
+          netRr: computedNetRr,
+          fundingRate8h: feature.snapshot.marketMicrostructure.fundingRate8h,
+          regime: feature.snapshot.workbenchSignals.regime,
+          volatilityPercentile: feature.snapshot.workbenchSignals.marketState.volatilityPercentile,
+          priceVsCenter: feature.snapshot.workbenchSignals.chanContext.priceVsCenter,
+          adverseWickRatio: adverseWickRatioForBar(targetBar, plan.direction),
+          hasDivergenceCandidate: feature.snapshot.workbenchSignals.signals.some((sig) =>
+            /diverg/i.test(sig.type),
+          ),
+        },
+        traceId,
+      );
+    } else if (!aiOff && !advisory) {
       insertEngineEvent(db, { atMs: Date.now(), traceId, kind: 'AI_CALL_STARTED', symbol });
       aiOutcome = await deepseek.decide(feature.snapshot);
     }
@@ -664,8 +978,6 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       });
     }
     // 工作台决定方向：执行计划固定为工具当前方向对应的计划；AI 只能在该计划上执行/缩放/否决。
-    const selection = feature.plan;
-    const plan = selection.plan;
     if (aiOutcome && aiOutcome.decision.action !== 'HOLD') {
       const aiDirection = aiOutcome.decision.action === 'LONG' ? 'LONG' : 'SHORT';
       if (aiDirection !== plan.direction) {
@@ -675,7 +987,6 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     if (advisory) {
       log(`[scan] ${symbol} PLAN_FIRST 采用工作台计划 ${plan.direction}/${selection.planId}（status=${selection.status} age=${selection.ageBars}），AI 顾问在 gate 放行后调用`);
     }
-    const entryMid = (plan.entryLow + plan.entryHigh) / 2;
 
     const health = ledger.getHealth(db);
     let openPositions = 0;
@@ -707,6 +1018,23 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       };
     }
 
+    const aiForGate: AiDecision = grayZoneRun
+      ? grayZoneRun.mapped.decision
+      : (aiOutcome?.decision ??
+        (aiOff
+          ? { ...ADVISORY_STUB, action: plan.direction, confidence: 1, reasoning: 'aiPolicy=OFF' }
+          : ADVISORY_STUB));
+    const gatePolicy = grayZoneRun
+      ? grayZoneRun.mapped.gatePolicy
+      : aiOff
+        ? 'PLAN_FIRST'
+        : config.live.decisionPolicy;
+    const effectiveSizeMultiplier = grayZoneRun
+      ? grayZoneRun.mapped.decision.sizeMultiplier
+      : advisory
+        ? 1
+        : (aiOutcome?.decision.sizeMultiplier ?? 1);
+
     const verdict = evaluateGate({
       nowMs: Date.now(),
       planDirection: plan.direction,
@@ -720,9 +1048,9 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       roundTripCostPct: config.live.estimatedRoundTripCostPct,
       tickSize: symbolFilters.tickSize,
       atr14: feature.snapshot.marketMicrostructure.atr14,
-      ai: aiOutcome?.decision ?? ADVISORY_STUB,
-      aiFallback: aiOutcome?.usedFallback ?? false,
-      policy: config.live.decisionPolicy,
+      ai: aiForGate,
+      aiFallback: grayZoneRun ? grayZoneRun.mapped.aiFallback : (aiOutcome?.usedFallback ?? false),
+      policy: gatePolicy,
       manualPause: Number(health.manual_pause) === 1,
       health: { feedStatus: health.feedStatus, reconcileStatus: health.reconcileStatus },
       risk,
@@ -733,7 +1061,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
           riskPerTradePct: config.live.riskPerTradePct,
           maxNotionalPct: config.live.maxNotionalPct,
           roundTripCostPct: config.live.estimatedRoundTripCostPct,
-          sizeMultiplier: advisory ? 1 : (aiOutcome?.decision.sizeMultiplier ?? 1),
+          sizeMultiplier: effectiveSizeMultiplier,
           markPrice: limitEntryPrice ?? referencePrice,
           stopPrice,
           filters: symbolFilters,
@@ -743,11 +1071,19 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     const inserted = ledger.insertDecision(db, {
       traceId,
       symbol,
-      timeframe: '1h',
+      timeframe,
       closedBarTimeMs: barOpenMs,
-      modelId: aiOutcome?.modelId ?? deepseek.modelId,
+      modelId: grayZoneRun
+        ? grayZoneRun.modelId
+        : aiOff
+          ? 'strategy:chan_forecast'
+          : (aiOutcome?.modelId ?? deepseek.modelId),
       promptVersion: config.ai.promptVersion,
-      latencyMs: aiOutcome ? Math.round(aiOutcome.latencyMs) : 0,
+      latencyMs: grayZoneRun
+        ? Math.round(grayZoneRun.latencyMs)
+        : aiOutcome
+          ? Math.round(aiOutcome.latencyMs)
+          : 0,
       promptTokens: aiOutcome?.promptTokens ?? null,
       completionTokens: aiOutcome?.completionTokens ?? null,
       planDirection: plan.direction,
@@ -756,13 +1092,33 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       planTp1: plan.tp1,
       planTp2: plan.tp2,
       inputSnapshotJson: JSON.stringify(feature.snapshot),
-      rawResponseText: aiOutcome?.rawText ?? null,
-      aiAction: aiOutcome?.decision.action ?? 'HOLD',
-      aiConfidence: aiOutcome?.decision.confidence ?? 0,
-      aiSizeMultiplier: aiOutcome?.decision.sizeMultiplier ?? 1,
-      aiTpMode: aiOutcome?.decision.tpMode ?? 'TP1_FULL',
-      aiRiskFlagsJson: JSON.stringify(aiOutcome?.decision.riskFlags ?? []),
-      aiReasoning: aiOutcome?.decision.reasoning ?? 'PLAN_FIRST：AI 顾问并行评估中',
+      rawResponseText: grayZoneRun ? grayZoneRun.rawText : (aiOutcome?.rawText ?? null),
+      aiAction: grayZoneRun
+        ? grayZoneRun.mapped.decision.action
+        : aiOff
+          ? plan.direction
+          : (aiOutcome?.decision.action ?? 'HOLD'),
+      aiConfidence: grayZoneRun
+        ? grayZoneRun.mapped.decision.confidence
+        : aiOff
+          ? 1
+          : (aiOutcome?.decision.confidence ?? 0),
+      aiSizeMultiplier: grayZoneRun
+        ? grayZoneRun.mapped.decision.sizeMultiplier
+        : aiOff
+          ? 1
+          : (aiOutcome?.decision.sizeMultiplier ?? 1),
+      aiTpMode: grayZoneRun
+        ? grayZoneRun.mapped.decision.tpMode
+        : (aiOutcome?.decision.tpMode ?? 'TP1_FULL'),
+      aiRiskFlagsJson: JSON.stringify(
+        grayZoneRun ? grayZoneRun.mapped.decision.riskFlags : (aiOutcome?.decision.riskFlags ?? []),
+      ),
+      aiReasoning: grayZoneRun
+        ? grayZoneRun.mapped.decision.reasoning
+        : aiOff
+          ? 'aiPolicy=OFF'
+          : (aiOutcome?.decision.reasoning ?? 'PLAN_FIRST：AI 顾问并行评估中'),
       finalGateStatus: verdict.status,
       rejectReason: verdict.reason ? `${verdict.reason}: ${verdict.detail}` : null,
       createdAtMs: Date.now(),
@@ -775,7 +1131,11 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       ]);
     }
 
-    if (aiOutcome) {
+    if (grayZoneRun) {
+      log(
+        `[scan] ${symbol} gray-zone=${grayZoneRun.evaluation.verdict.decision} called=${grayZoneRun.evaluation.aiCalled} triggers=${grayZoneRun.evaluation.check.triggers.join(',') || 'none'} gate=${verdict.status}${verdict.reason ? `(${verdict.reason})` : ''} decisionId=${inserted.id}`,
+      );
+    } else if (aiOutcome) {
       log(
         `[scan] ${symbol} ai=${aiOutcome.decision.action}/${aiOutcome.decision.confidence} latencyMs=${Math.round(aiOutcome.latencyMs)} fallback=${aiOutcome.usedFallback} gate=${verdict.status}${verdict.reason ? `(${verdict.reason})` : ''} decisionId=${inserted.id}`,
       );
@@ -808,7 +1168,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
           codes: verdict.codes,
           stopPrice: verdict.stopPrice,
         }),
-        aiFailureCode: aiOutcome?.failureCode ?? null,
+        aiFailureCode: grayZoneRun ? grayZoneRun.mapped.failureCode : (aiOutcome?.failureCode ?? null),
       },
       Date.now(),
     );
@@ -823,10 +1183,15 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       if (activePlan) {
         finalizePlan(db, activePlan.id, { outcome: verdict.reason ?? verdict.status, decisionId: inserted.id }, Date.now());
       }
+      const alertAiSummary = (
+        grayZoneRun?.mapped.decision.reasoning ??
+        aiOutcome?.decision.reasoning ??
+        (aiOff ? 'aiPolicy=OFF' : 'PLAN_FIRST（AI 顾问并行）')
+      ).slice(0, 160);
       await alert(
         verdict.status === 'VETOED_BY_AI' ? 'INFO' : 'WARN',
         `${symbol} ${verdict.status}`,
-        `${verdict.reason ?? ''} ${verdict.detail} | AI: ${aiOutcome?.decision.reasoning.slice(0, 160) ?? 'PLAN_FIRST（AI 顾问并行）'}`,
+        `${verdict.reason ?? ''} ${verdict.detail} | AI: ${alertAiSummary}`,
       );
       return {
         symbol,
@@ -1065,6 +1430,537 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     };
   }
 
+  async function scanDonchianTrendSymbol(symbolConfig: SymbolConfig, barOpenMs: number): Promise<ScanResult> {
+    const symbol = symbolConfig.symbol;
+    const timeframe = symbolConfig.timeframe;
+    const traceId = traceIdFor(symbol, timeframe, barOpenMs);
+    state.setScanStarted(symbol);
+    insertEngineEvent(db, {
+      atMs: Date.now(),
+      traceId,
+      kind: 'SCAN_STARTED',
+      symbol,
+      detail: { barOpenMs, timeframe, strategy: 'donchian_trend_4h' },
+    });
+
+    const fetchLimit = Math.max(400, config.live.analysisWindowBars);
+    let klines: Kline[];
+    try {
+      klines = await broker.getKlines(symbol, timeframe, fetchLimit);
+    } catch (error) {
+      guard.recordError(`getKlines(${symbol}) 失败: ${(error as Error).message}`);
+      return {
+        symbol,
+        outcome: 'SKIPPED_STALE',
+        decisionId: null,
+        gateStatus: null,
+        detail: `行情拉取失败: ${(error as Error).message}`,
+      };
+    }
+    guard.recordSuccess(latestClosedBarMs(klines), Date.now());
+    state.touchMarket();
+    ledger.updateHealth(db, { feedStatus: guard.state().status }, Date.now());
+    if (!guard.isHealthy) {
+      return { symbol, outcome: 'SKIPPED_STALE', decisionId: null, gateStatus: null, detail: guard.state().detail };
+    }
+
+    const targetSec = Math.floor(barOpenMs / 1000);
+    const closedTimes = klines.filter((bar) => bar.closed).map((bar) => bar.time);
+    if (!closedTimes.includes(targetSec)) {
+      return {
+        symbol,
+        outcome: 'SKIPPED_NO_TARGET_BAR',
+        decisionId: null,
+        gateStatus: null,
+        detail: `目标 K 线 ${targetSec} 不在已收盘序列中`,
+      };
+    }
+    const latestClosedSec = closedTimes.at(-1) ?? null;
+    if (latestClosedSec === null || isCatchUpBar(targetSec * 1000, latestClosedSec * 1000)) {
+      insertEngineEvent(db, {
+        atMs: Date.now(),
+        traceId,
+        kind: 'STALE_TARGET_SKIPPED',
+        symbol,
+        detail: { targetSec, latestClosedSec, barOpenMs },
+      });
+      return {
+        symbol,
+        outcome: 'SKIPPED_NOT_LATEST',
+        decisionId: null,
+        gateStatus: null,
+        detail: `目标 K 线 ${targetSec} 不是最新已收盘 K 线（${latestClosedSec}），补跑不执行交易`,
+      };
+    }
+
+    const symbolFilters = filters.get(symbol);
+    if (!symbolFilters) {
+      return { symbol, outcome: 'ERROR', decisionId: null, gateStatus: null, detail: '缺少交易所过滤器' };
+    }
+
+    // 若该标的已有活跃意图：优先在 EXIT_PROTECTED 且开启移动止损时收紧止损；有持仓时不新开仓
+    const symbolOpenIntents = ledger.openIntents(db).filter((intent) => intent.symbol === symbol);
+    if (symbolOpenIntents.length > 0) {
+      const protectedIntent = symbolOpenIntents.find((intent) => intent.state === 'EXIT_PROTECTED');
+      if (protectedIntent && config.live.donchianTrend.trailingStopEnabled) {
+        const direction: 'LONG' | 'SHORT' = protectedIntent.side === 'BUY' ? 'LONG' : 'SHORT';
+        try {
+          const [positions, premium] = await Promise.all([
+            broker.getPositions(symbol),
+            broker.getPremiumIndex(symbol).catch(() => null),
+          ]);
+          const pos = positions.find(
+            (candidate) =>
+              candidate.symbol === symbol &&
+              Math.abs(candidate.positionAmt) > 0 &&
+              (candidate.positionAmt > 0 ? 'LONG' : 'SHORT') === direction,
+          );
+          if (pos) {
+            const markPrice = pos.markPrice > 0 ? pos.markPrice : (premium?.markPrice ?? 0);
+            const intervalMs = config.live.scheduler.barIntervalMs;
+            const entryTimeMs = Math.floor(protectedIntent.created_at_ms / intervalMs) * intervalMs;
+            const ratchet = await ratchetTrailingStop({
+              db,
+              broker,
+              intent: protectedIntent,
+              candles4h: klines,
+              entryTimeMs,
+              closedBarTimeMs: barOpenMs,
+              trailAtr: config.live.donchianTrend.trailAtr,
+              markPrice,
+              positionQty: Math.abs(pos.positionAmt),
+              filters: symbolFilters,
+              workingType: config.live.protection.workingType,
+              traceId,
+              nowMs: Date.now(),
+              logger: log,
+              alert,
+            });
+            if (ratchet.status === 'UPDATED') {
+              await state.refreshExchange(broker);
+            }
+          }
+        } catch (error) {
+          log(`[trailing] ${symbol} 移动止损检查异常: ${(error as Error).message}`);
+        }
+      }
+      return {
+        symbol,
+        outcome: 'SKIPPED_NO_PLAN',
+        decisionId: null,
+        gateStatus: null,
+        detail: `已有活跃意图(${symbolOpenIntents.map((item) => item.state).join(',')})，跳过开仓`,
+      };
+    }
+
+    const [book, premium] = await Promise.all([
+      broker.getBookTicker(symbol),
+      broker.getPremiumIndex(symbol),
+    ]);
+    const referencePrice =
+      book.bidPrice > 0 && book.askPrice > 0 ? (book.bidPrice + book.askPrice) / 2 : premium.markPrice;
+
+    const signal = evaluateDonchianTrendSignal({
+      symbol,
+      closedBarTimeMs: barOpenMs,
+      candles4h: klines,
+      referencePrice,
+      params: {
+        donchianN: config.live.donchianTrend.donchianN,
+        slAtr: config.live.donchianTrend.slAtr,
+        trailAtr: config.live.donchianTrend.trailAtr,
+        htfFilter: config.live.donchianTrend.htfFilter,
+      },
+    });
+
+    if (!signal.hasSignal) {
+      return {
+        symbol,
+        outcome: 'SKIPPED_NO_PLAN',
+        decisionId: null,
+        gateStatus: null,
+        detail: `DONCHIAN_${signal.reason}(htf=${signal.htfDirection},bars=${signal.barsUsed})`,
+      };
+    }
+
+    if (isCoolingDown(db, `${symbol}:${signal.direction.toLowerCase()}`, barOpenMs)) {
+      return {
+        symbol,
+        outcome: 'SKIPPED_NO_PLAN',
+        decisionId: null,
+        gateStatus: null,
+        detail: `STOP_COOLDOWN(${signal.direction})`,
+      };
+    }
+
+    const account = await equityForSizing();
+    const todayRow = riskLedger.ensureDay(Date.now(), account.equityUsd);
+    const recent = ledger.recentDecisions(db, 5).map((row) => ({
+      symbol: row.symbol,
+      action: row.ai_action,
+      realizedOrCfPnlBps: row.net_pnl_bps,
+      reasoningSummary: (row.ai_reasoning ?? row.reject_reason ?? '').slice(0, 80),
+    }));
+
+    const snapshot = buildDonchianSnapshot({
+      symbolConfig,
+      closedBarTimeMs: barOpenMs,
+      candles: klines,
+      signal,
+      bestBid: book.bidPrice,
+      bestAsk: book.askPrice,
+      fundingRate8h: premium.fundingRate8h,
+      promptVersion: config.ai.promptVersion,
+      equityUsd: account.equityUsd,
+      hasOpenPosition: ledger.countOpenPositions(db) > 0,
+      dailyRealizedPnlUsd: todayRow.realized_pnl_usd,
+      consecutiveLosses: todayRow.consecutive_losses,
+      recentDecisions5: recent,
+    });
+
+    insertEngineEvent(db, {
+      atMs: Date.now(),
+      traceId,
+      kind: 'FEATURE_READY',
+      symbol,
+      detail: {
+        strategy: 'donchian_trend_4h',
+        direction: signal.direction,
+        upper: signal.upper,
+        lower: signal.lower,
+        htfDirection: signal.htfDirection,
+        atr14: signal.atr14,
+        barsUsed: signal.barsUsed,
+      },
+    });
+
+    state.setPhase('DECIDING', symbol);
+    const aiPolicy = config.live.aiPolicy;
+    const aiOff = aiPolicy === 'OFF';
+    const aiGrayZone = aiPolicy === 'GRAY_ZONE';
+    // 仅 LEGACY + PLAN_FIRST 保留历史异步顾问回填；OFF 与 GRAY_ZONE 均禁止事后白烧 token。
+    const advisory = aiPolicy === 'LEGACY' && config.live.decisionPolicy === 'PLAN_FIRST';
+    let aiOutcome: Awaited<ReturnType<typeof deepseek.decide>> | null = null;
+    let grayZoneRun: Awaited<ReturnType<typeof runGrayZoneGuard>> | null = null;
+    if (aiGrayZone) {
+      const targetBar = klines.find((bar) => bar.closed && bar.time === targetSec);
+      grayZoneRun = await runGrayZoneGuard(
+        {
+          symbol,
+          direction: signal.direction,
+          entryPrice: referencePrice,
+          stopLoss: signal.stopLoss,
+          tp1: null,
+          netRr: null,
+          fundingRate8h: premium.fundingRate8h,
+          regime: snapshot.workbenchSignals.regime,
+          volatilityPercentile: snapshot.workbenchSignals.marketState.volatilityPercentile,
+          priceVsCenter: snapshot.workbenchSignals.chanContext.priceVsCenter,
+          adverseWickRatio: adverseWickRatioForBar(targetBar, signal.direction),
+          hasDivergenceCandidate: false,
+        },
+        traceId,
+      );
+    } else if (!aiOff && !advisory) {
+      insertEngineEvent(db, { atMs: Date.now(), traceId, kind: 'AI_CALL_STARTED', symbol });
+      aiOutcome = await deepseek.decide(snapshot);
+      insertEngineEvent(db, {
+        atMs: Date.now(),
+        traceId,
+        kind: 'AI_CALL_FINISHED',
+        symbol,
+        detail: {
+          ok: aiOutcome.ok,
+          usedFallback: aiOutcome.usedFallback,
+          failureCode: aiOutcome.failureCode,
+          latencyMs: Math.round(aiOutcome.latencyMs),
+        },
+      });
+    }
+
+    const health = ledger.getHealth(db);
+    let openPositions = 0;
+    try {
+      const positions = await broker.getPositions();
+      openPositions = positions.filter((position) => Math.abs(position.positionAmt) > 0).length;
+    } catch {
+      openPositions = ledger.countOpenPositions(db);
+    }
+    const risk = riskLedger.snapshot(
+      { equityUsd: account.equityUsd, unrealizedPnlUsd: account.unrealizedPnlUsd, openPositions },
+      Date.now(),
+    );
+
+    const aiStubForGate: AiDecision = {
+      action: signal.direction,
+      confidence: 1,
+      sizeMultiplier: 1,
+      tpMode: 'TP1_FULL',
+      riskFlags: [],
+      reasoning: aiOff ? 'donchian_trend_4h (aiPolicy=OFF)' : 'PLAN_FIRST：AI 顾问并行评估中',
+    };
+    const aiForGate = grayZoneRun ? grayZoneRun.mapped.decision : (aiOutcome?.decision ?? aiStubForGate);
+    const gatePolicy = grayZoneRun
+      ? grayZoneRun.mapped.gatePolicy
+      : aiOff
+        ? 'PLAN_FIRST'
+        : config.live.decisionPolicy;
+    const effectiveSizeMultiplier = grayZoneRun
+      ? grayZoneRun.mapped.decision.sizeMultiplier
+      : aiOff || advisory
+        ? 1
+        : (aiOutcome?.decision.sizeMultiplier ?? 1);
+
+    const verdict = evaluateGate({
+      nowMs: Date.now(),
+      planDirection: signal.direction,
+      planEntryMid: signal.entryMid,
+      planEntryLow: signal.entryMid,
+      planEntryHigh: signal.entryMid,
+      planStopLoss: signal.stopLoss,
+      planTp1: signal.tp1,
+      markPrice: referencePrice,
+      roundTripCostPct: config.live.estimatedRoundTripCostPct,
+      tickSize: symbolFilters.tickSize,
+      atr14: signal.atr14,
+      ai: aiForGate,
+      aiFallback: grayZoneRun ? grayZoneRun.mapped.aiFallback : (aiOutcome?.usedFallback ?? false),
+      policy: gatePolicy,
+      manualPause: Number(health.manual_pause) === 1,
+      health: { feedStatus: health.feedStatus, reconcileStatus: health.reconcileStatus },
+      risk,
+      limits: gateLimitsFrom(config.live),
+      size: (stopPrice) =>
+        sizePosition({
+          equityUsd: account.equityUsd,
+          riskPerTradePct: config.live.riskPerTradePct,
+          maxNotionalPct: config.live.maxNotionalPct,
+          roundTripCostPct: config.live.estimatedRoundTripCostPct,
+          sizeMultiplier: effectiveSizeMultiplier,
+          markPrice: referencePrice,
+          stopPrice,
+          filters: symbolFilters,
+        }),
+    });
+
+    const tpMode: ExecutionTpMode = 'TRAILING_ONLY';
+    const inserted = ledger.insertDecision(db, {
+      traceId,
+      symbol,
+      timeframe,
+      closedBarTimeMs: barOpenMs,
+      modelId: grayZoneRun
+        ? grayZoneRun.modelId
+        : aiOff
+          ? 'strategy:donchian_trend_4h'
+          : (aiOutcome?.modelId ?? deepseek.modelId),
+      promptVersion: config.ai.promptVersion,
+      latencyMs: grayZoneRun
+        ? Math.round(grayZoneRun.latencyMs)
+        : aiOutcome
+          ? Math.round(aiOutcome.latencyMs)
+          : 0,
+      promptTokens: aiOutcome?.promptTokens ?? null,
+      completionTokens: aiOutcome?.completionTokens ?? null,
+      planDirection: signal.direction,
+      planEntryMid: signal.entryMid,
+      planStopLoss: signal.stopLoss,
+      planTp1: signal.tp1,
+      planTp2: null,
+      inputSnapshotJson: JSON.stringify(snapshot),
+      rawResponseText: grayZoneRun ? grayZoneRun.rawText : (aiOutcome?.rawText ?? null),
+      aiAction: grayZoneRun
+        ? grayZoneRun.mapped.decision.action
+        : aiOff
+          ? signal.direction
+          : (aiOutcome?.decision.action ?? 'HOLD'),
+      aiConfidence: grayZoneRun
+        ? grayZoneRun.mapped.decision.confidence
+        : aiOff
+          ? 1
+          : (aiOutcome?.decision.confidence ?? 0),
+      aiSizeMultiplier: grayZoneRun
+        ? grayZoneRun.mapped.decision.sizeMultiplier
+        : aiOff
+          ? 1
+          : (aiOutcome?.decision.sizeMultiplier ?? 1),
+      aiTpMode: tpMode,
+      aiRiskFlagsJson: JSON.stringify(
+        grayZoneRun ? grayZoneRun.mapped.decision.riskFlags : (aiOutcome?.decision.riskFlags ?? []),
+      ),
+      aiReasoning: grayZoneRun
+        ? grayZoneRun.mapped.decision.reasoning
+        : aiOff
+          ? `donchian_trend_4h(N=${config.live.donchianTrend.donchianN}, htf=${signal.htfDirection})`
+          : (aiOutcome?.decision.reasoning ?? 'PLAN_FIRST：AI 顾问并行评估中'),
+      finalGateStatus: verdict.status,
+      rejectReason: verdict.reason ? `${verdict.reason}: ${verdict.detail}` : null,
+      createdAtMs: Date.now(),
+    });
+
+    if (grayZoneRun) {
+      log(
+        `[scan] ${symbol} donchian gray-zone=${grayZoneRun.evaluation.verdict.decision} called=${grayZoneRun.evaluation.aiCalled} triggers=${grayZoneRun.evaluation.check.triggers.join(',') || 'none'} gate=${verdict.status}${verdict.reason ? `(${verdict.reason})` : ''} decisionId=${inserted.id}`,
+      );
+    }
+
+    insertEngineEvent(db, {
+      atMs: Date.now(),
+      traceId,
+      kind: 'GATE_VERDICT',
+      symbol,
+      decisionId: inserted.id,
+      detail: {
+        status: verdict.status,
+        reason: verdict.reason,
+        codes: verdict.codes,
+        stopPrice: verdict.stopPrice,
+      },
+    });
+    upsertDecisionAudit(
+      db,
+      {
+        decisionId: inserted.id,
+        traceId,
+        sizingJson: verdict.sizing ? JSON.stringify(verdict.sizing) : null,
+        gateJson: JSON.stringify({
+          status: verdict.status,
+          reason: verdict.reason,
+          detail: verdict.detail,
+          codes: verdict.codes,
+          stopPrice: verdict.stopPrice,
+        }),
+        aiFailureCode: grayZoneRun ? grayZoneRun.mapped.failureCode : (aiOutcome?.failureCode ?? null),
+      },
+      Date.now(),
+    );
+
+    if (inserted.duplicate) {
+      return {
+        symbol,
+        outcome: 'SKIPPED_DUPLICATE',
+        decisionId: inserted.id,
+        gateStatus: verdict.status,
+        detail: '同一根 K 线的决策已存在（幂等）',
+      };
+    }
+
+    if (verdict.status !== 'EXECUTED') {
+      await alert(
+        verdict.status === 'VETOED_BY_AI' ? 'INFO' : 'WARN',
+        `${symbol} ${verdict.status}`,
+        `${verdict.reason ?? ''} ${verdict.detail}`,
+      );
+      return {
+        symbol,
+        outcome: verdict.reason === 'AI_VETO_HOLD' || verdict.status === 'VETOED_BY_AI' ? 'GATE_HOLD' : 'GATE_REJECTED',
+        decisionId: inserted.id,
+        gateStatus: verdict.status,
+        detail: `${verdict.reason}: ${verdict.detail}`,
+      };
+    }
+
+    const sizing = verdict.sizing;
+    if (!sizing || !sizing.ok) {
+      return { symbol, outcome: 'ERROR', decisionId: inserted.id, gateStatus: verdict.status, detail: 'EXECUTED 但缺少算仓结果' };
+    }
+
+    if (advisory) {
+      const decisionId = inserted.id;
+      insertEngineEvent(db, { atMs: Date.now(), traceId, kind: 'AI_CALL_STARTED', symbol, decisionId });
+      void deepseek
+        .decide(snapshot)
+        .then((out) => {
+          ledger.updateDecisionAi(db, decisionId, {
+            modelId: out.modelId,
+            latencyMs: Math.round(out.latencyMs),
+            promptTokens: out.promptTokens,
+            completionTokens: out.completionTokens,
+            rawResponseText: out.rawText,
+            aiAction: out.decision.action,
+            aiConfidence: out.decision.confidence,
+            aiSizeMultiplier: out.decision.sizeMultiplier,
+            aiTpMode: out.decision.tpMode,
+            aiRiskFlagsJson: JSON.stringify(out.decision.riskFlags),
+            aiReasoning: out.decision.reasoning,
+          });
+          // 保留 TRAILING_ONLY 口径，防止重启对账时误补挂 TP1/TP2
+          db.run('UPDATE ai_decisions SET ai_tp_mode = ? WHERE id = ?', ['TRAILING_ONLY', decisionId]);
+          upsertDecisionAudit(db, { decisionId, traceId, aiFailureCode: out.failureCode }, Date.now());
+        })
+        .catch((error) => log(`[scan] ${symbol} AI 顾问回填失败: ${(error as Error).message}`));
+    }
+
+    state.setPhase('EXECUTING', symbol);
+    const stopPrice = verdict.stopPrice ?? signal.stopLoss;
+    const outcome = await engine.execute({
+      decisionId: inserted.id,
+      symbol,
+      direction: signal.direction,
+      markPrice: referencePrice,
+      qty: sizing.qty,
+      stopPrice,
+      tp1: signal.tp1,
+      tp2: null,
+      tpMode,
+      filters: symbolFilters,
+      riskUsd: sizing.riskUsd,
+      barSec: Math.floor(barOpenMs / 1000),
+    });
+
+    log(`[scan] ${symbol} donchian execute=${outcome.status} ${outcome.detail}`);
+    insertEngineEvent(db, {
+      atMs: Date.now(),
+      traceId,
+      kind: outcome.status === 'PROTECTED' ? 'ORDER_SUBMITTED' : 'EXECUTION_FINISHED',
+      symbol,
+      decisionId: inserted.id,
+      intentId: outcome.intentId,
+      detail: {
+        status: outcome.status,
+        filledQty: outcome.filledQty,
+        avgEntryPrice: outcome.avgEntryPrice,
+        stopLossOrderId: outcome.stopLossOrderId,
+        tpOrders: outcome.tpOrders,
+        nakedMs: outcome.nakedMs,
+        errors: outcome.errors,
+      },
+    });
+    upsertDecisionAudit(
+      db,
+      {
+        decisionId: inserted.id,
+        traceId,
+        executionJson: JSON.stringify({
+          status: outcome.status,
+          intentId: outcome.intentId,
+          clientOrderId: outcome.clientOrderId,
+          filledQty: outcome.filledQty,
+          avgEntryPrice: outcome.avgEntryPrice,
+          stopLossOrderId: outcome.stopLossOrderId,
+          tpOrders: outcome.tpOrders,
+          nakedMs: outcome.nakedMs,
+          errors: outcome.errors,
+          detail: outcome.detail,
+        }),
+      },
+      Date.now(),
+    );
+    await state.refreshExchange(broker);
+    await alert(
+      outcome.status === 'PROTECTED' ? 'INFO' : 'CRITICAL',
+      `Donchian 下单 ${symbol} ${signal.direction}`,
+      `${outcome.status} | qty=${outcome.filledQty} 入场=${outcome.avgEntryPrice} 止损=${stopPrice} SL单=${outcome.stopLossOrderId ?? '—'} mode=TRAILING_ONLY`,
+    );
+    return {
+      symbol,
+      outcome: outcome.status === 'PROTECTED' ? 'EXECUTED' : 'EXEC_FAILED',
+      decisionId: inserted.id,
+      gateStatus: verdict.status,
+      detail: `${outcome.status}: ${outcome.detail}`,
+    };
+  }
+
   // ── 调度 ────────────────────────────────────────────────────────────
   const scheduler = new BarScheduler({
     barIntervalMs: config.live.scheduler.barIntervalMs,
@@ -1109,7 +2005,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
         } else {
           try {
             await broker.ping();
-            const probe = await broker.getKlines(symbols[0]!.symbol, '1h', 3);
+            const probe = await broker.getKlines(symbols[0]!.symbol, probeInterval, 3);
             guard.recordSuccess(latestClosedBarMs(probe), Date.now());
             state.touchMarket();
           } catch (error) {

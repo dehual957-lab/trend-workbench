@@ -25,13 +25,24 @@ export type EngineMode = 'PAPER' | 'LIVE';
 const SymbolConfigSchema = z.object({
   symbol: z.string().min(3).regex(/^[A-Z0-9]+USDT$/),
   enabled: z.boolean().default(true),
-  timeframe: z.literal('1h').default('1h'),
-  higherTimeframe: z.literal('4h').default('4h'),
+  timeframe: z.enum(['1h', '4h']).default('1h'),
+  higherTimeframe: z.enum(['4h', '1d']).default('4h'),
+});
+
+export const DonchianTrendConfigSchema = z.object({
+  donchianN: z.number().int().min(10).max(200).default(55),
+  slAtr: z.number().positive().max(20).default(2.0),
+  trailAtr: z.number().positive().max(20).default(3.0),
+  htfFilter: z.enum(['HTF_EMA', 'OFF']).default('HTF_EMA'),
+  cooldownBars: z.number().int().min(0).max(48).default(2),
+  trailingStopEnabled: z.boolean().default(true),
 });
 
 export const LiveConfigFileSchema = z.object({
   configVersion: z.string().min(1),
   mode: z.enum(['PAPER', 'LIVE']).default('PAPER'),
+  strategy: z.enum(['chan_forecast', 'donchian_trend_4h']).default('chan_forecast'),
+  aiPolicy: z.enum(['LEGACY', 'OFF', 'GRAY_ZONE']).default('LEGACY'),
   /**
    * AI_VETO：AI 拥有最终否决权（默认，安全模式）。
    * PLAN_FIRST：工作台计划触发即按风控下单，AI 并行评估并回填记录，不阻塞、不否决。
@@ -63,6 +74,14 @@ export const LiveConfigFileSchema = z.object({
   entryDeviation: z.object({
     atrMultiplier: z.number().gt(0),
     stopDistanceMultiplier: z.number().gt(0),
+  }),
+  donchianTrend: DonchianTrendConfigSchema.default({
+    donchianN: 55,
+    slAtr: 2.0,
+    trailAtr: 3.0,
+    htfFilter: 'HTF_EMA',
+    cooldownBars: 2,
+    trailingStopEnabled: true,
   }),
   minConfidence: z.number().min(0).max(1),
   symbols: z.array(SymbolConfigSchema).min(1),

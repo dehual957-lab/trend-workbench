@@ -195,3 +195,41 @@ test('WS 活性信号：默认 stream，env 可切 wsapi 并覆盖 API 地址', 
   assert.equal(custom.binance.wsMode, 'wsapi');
   assert.equal(custom.binance.wsApiUrl, 'wss://example.test/ws');
 });
+
+test('向后兼容默认 strategy/aiPolicy/donchianTrend 并可加载 ai-paper-trend-4h.json', () => {
+  const legacy = load(() => {});
+  assert.equal(legacy.live.strategy, 'chan_forecast');
+  assert.equal(legacy.live.aiPolicy, 'LEGACY');
+  assert.equal(legacy.live.donchianTrend.donchianN, 55);
+  assert.equal(legacy.live.donchianTrend.slAtr, 2.0);
+  assert.equal(legacy.live.donchianTrend.trailAtr, 3.0);
+  assert.equal(legacy.live.donchianTrend.htfFilter, 'HTF_EMA');
+  assert.equal(legacy.live.donchianTrend.cooldownBars, 2);
+  assert.equal(legacy.live.donchianTrend.trailingStopEnabled, true);
+
+  const paper4hPath = path.resolve(import.meta.dirname, '..', 'config', 'ai-paper-trend-4h.json');
+  const paper4h = loadConfig({
+    configPath: paper4hPath,
+    envPath: null,
+    engineRoot: path.resolve(import.meta.dirname, '..'),
+    env: {},
+  });
+  assert.equal(paper4h.mode, 'PAPER');
+  assert.equal(paper4h.live.strategy, 'donchian_trend_4h');
+  assert.equal(paper4h.live.aiPolicy, 'OFF');
+  assert.equal(paper4h.live.entryMode, 'market');
+  assert.equal(paper4h.live.leverage, 1);
+  assert.equal(paper4h.live.accountEquityUsd, 200);
+  assert.equal(paper4h.live.maxConcurrentPositions, 1);
+  assert.equal(paper4h.live.riskPerTradePct, 0.015);
+  assert.equal(paper4h.live.maxNotionalPct, 0.85);
+  assert.equal(paper4h.live.scheduler.barIntervalMs, 14_400_000);
+  assert.deepEqual(
+    enabledSymbols(paper4h.live).map((s) => ({ symbol: s.symbol, tf: s.timeframe, htf: s.higherTimeframe })),
+    [
+      { symbol: 'BTCUSDT', tf: '4h', htf: '1d' },
+      { symbol: 'ETHUSDT', tf: '4h', htf: '1d' },
+      { symbol: 'SOLUSDT', tf: '4h', htf: '1d' },
+    ],
+  );
+});

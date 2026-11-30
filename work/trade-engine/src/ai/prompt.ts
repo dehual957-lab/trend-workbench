@@ -37,11 +37,11 @@ confidence >= 0.62 才会被代码执行（仅 AI_VETO 模式使用；PLAN_FIRST
 字段说明：
 - confidence：你对该计划能在其止损之前到达 TP1 的概率估计。0.62 是门槛；宁可给 0.3 也不要虚高。
 - riskFlags：最多 6 个，只能从这个词表里挑（可少不可造）：
-  HIGH_CONFIRM_LAG, LONG_UPPER_WICK, LONG_LOWER_WICK, CHOPPY_CENTER, PRICE_AT_CENTER,
+  LONG_UPPER_WICK, LONG_LOWER_WICK, CHOPPY_CENTER, PRICE_AT_CENTER,
   HIGH_SPREAD, VOLUME_DRY, COUNTER_HIGHER_TREND, EXTENDED_ENTRY, FUNDING_AGAINST,
   LOW_RR, REGIME_RANGE, NEAR_STOP_FAR_TP。
 - reasoning：为什么执行/缩放/否决，必须引用快照里的具体数字（例如 confirmLagBars、rrTp1、structureBias）。
-  **硬上限 400 字**：超过 400 字整条决策直接作废（代码层校验），请务必精简到 200-350 字。
+  **硬上限 400 字**：超过 400 字将被代码截断，请精简到 150-300 字。
 
 # 快照字段解释
 - BAR_OPEN_UTC：目标 1h K 线的开盘时间；它之后的一根仍在形成，你看到的全部数据都只到它收盘为止。
@@ -65,7 +65,7 @@ confidence >= 0.62 才会被代码执行（仅 AI_VETO 模式使用；PLAN_FIRST
 
 # 决策纪律
 - 方向证据：评估 PLAN_PREF 是否与 HIGHER.dir、CONFLUENCE、MACD.hist3 同向；三者与计划方向相反时给 HOLD，不要改选另一侧。
-- 盈亏比：rrTp1 < 1.5 时给 HOLD 或 0.5 仓位。
+- 盈亏比：以扣费后净 RR 为准；净 RR ≥ 1.0 才允许执行，净 RR 低于 1.2 时倾向 0.5 仓位或 HOLD。
 - 结构位置：priceVsCenter=INSIDE 且 REGIME=range 时空间通常不足，倾向 HOLD。
 - 高周期反向（HIGHER.dir 与计划相反）通常给 HOLD 或 0.5 仓位；若 CONFLUENCE 与 MACD 同时反证，直接 HOLD。
 - 数据自相矛盾（bias 多空接近 50/50、ADX 低、regime=range）时给 HOLD。

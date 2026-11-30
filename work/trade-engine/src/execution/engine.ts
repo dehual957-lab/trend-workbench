@@ -35,6 +35,8 @@ import {
 import { floorToIncrement, halfSlicePassesMinNotional, roundStopForSide, roundTargetForSide } from '../risk/position-sizer.ts';
 import type { TpMode } from '../ai/schema.ts';
 
+export type ExecutionTpMode = TpMode | 'TRAILING_ONLY';
+
 import {
   CLIENT_ORDER_ID_MAX,
   childClientOrderId,
@@ -98,7 +100,7 @@ export interface ExecuteRequest {
   stopPrice: number;
   tp1: number;
   tp2: number | null;
-  tpMode: TpMode;
+  tpMode: ExecutionTpMode;
   filters: ExchangeSymbolFilters;
   riskUsd: number;
   /** 该 1h K 线的开盘秒（clientOrderId 的确定性组成部分） */
@@ -662,25 +664,27 @@ export class ExecutionEngine {
 
     const tpOrders: string[] = [];
     if (stopLossOrderId) {
-      const tp1Price = roundTargetForSide(direction, request.tp1, filters.tickSize);
-      const split = request.tpMode === 'SPLIT_50_50' && request.tp2 !== null;
-      const halfQty = floorToIncrement(filledQty / 2, filters.stepSize);
-      const canSplit =
-        split && halfQty > 0 && halfQty < filledQty && halfSlicePassesMinNotional(halfQty, tp1Price, filters);
+      if (request.tpMode !== 'TRAILING_ONLY') {
+        const tp1Price = roundTargetForSide(direction, request.tp1, filters.tickSize);
+        const split = request.tpMode === 'SPLIT_50_50' && request.tp2 !== null;
+        const halfQty = floorToIncrement(filledQty / 2, filters.stepSize);
+        const canSplit =
+          split && halfQty > 0 && halfQty < filledQty && halfSlicePassesMinNotional(halfQty, tp1Price, filters);
 
-      if (canSplit && request.tp2 !== null) {
-        const tp2Price = roundTargetForSide(direction, request.tp2, filters.tickSize);
-        const secondQty = floorToIncrement(filledQty - halfQty, filters.stepSize);
-        if (secondQty >= filters.minQty && secondQty * tp2Price >= filters.minNotional) {
-          const first = await this.tryPlaceTp(intentId, cidBase, 'TP1', symbol, exitSide, halfQty, tp1Price, errors);
-          const second = await this.tryPlaceTp(intentId, cidBase, 'TP2', symbol, exitSide, secondQty, tp2Price, errors);
-          if (first) tpOrders.push(first);
-          if (second) tpOrders.push(second);
+        if (canSplit && request.tp2 !== null) {
+          const tp2Price = roundTargetForSide(direction, request.tp2, filters.tickSize);
+          const secondQty = floorToIncrement(filledQty - halfQty, filters.stepSize);
+          if (secondQty >= filters.minQty && secondQty * tp2Price >= filters.minNotional) {
+            const first = await this.tryPlaceTp(intentId, cidBase, 'TP1', symbol, exitSide, halfQty, tp1Price, errors);
+            const second = await this.tryPlaceTp(intentId, cidBase, 'TP2', symbol, exitSide, secondQty, tp2Price, errors);
+            if (first) tpOrders.push(first);
+            if (second) tpOrders.push(second);
+          }
         }
-      }
-      if (tpOrders.length === 0) {
-        const single = await this.tryPlaceTp(intentId, cidBase, 'TP1', symbol, exitSide, filledQty, tp1Price, errors);
-        if (single) tpOrders.push(single);
+        if (tpOrders.length === 0) {
+          const single = await this.tryPlaceTp(intentId, cidBase, 'TP1', symbol, exitSide, filledQty, tp1Price, errors);
+          if (single) tpOrders.push(single);
+        }
       }
     } else {
       errors.push(`STOP_LOSS 全部失败: ${lastStopError ?? 'unknown'}`);
@@ -894,7 +898,7 @@ export class ExecutionEngine {
     stopPrice: number;
     tp1: number;
     tp2: number | null;
-    tpMode: TpMode;
+    tpMode: ExecutionTpMode;
     filters: ExchangeSymbolFilters;
   }): Promise<{ stopLossOrderId: string | null; tpOrders: string[]; errors: string[] }> {
     const errors: string[] = [];

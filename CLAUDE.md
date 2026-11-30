@@ -9,6 +9,7 @@
 | `work/chan-market/` | 主工作台：React 19 + Tailwind 4 前端、缠论分析、行情适配、测试。品牌署名规则见 `work/chan-market/AGENTS.md` |
 | `work/local-workbench/` | 双平台打包与校验脚本（Windows/macOS ZIP，内置 Node 运行时） |
 | `work/trade-engine/` | 微资金 AI 实盘 MVP：DeepSeek 决策 → 风控 → Binance 合约。独立于主工作台部署 |
+| `scripts/` | 生成 `gemini_review/` 审查包；`install-git-hooks.mjs` 装单仓库钩子，`install-global-git-hooks.mjs` 装全局钩子 |
 | `md/` | 全部项目文档：架构指南、实施验收契约、部署说明；本项目产生的 Markdown 一律放这里 |
 | `dist/`、`outputs/`、`.build/` | 构建产物与缓存，不手工修改，不入库 |
 
@@ -41,6 +42,7 @@ npm run preflight --prefix work/trade-engine # 启动前自检
 - 顶栏「趋势判断工作台 / Trend Workbench」名称与开发者链接由 `lib/workbench-brand.ts` 维护，发布前跑官方署名检查，未经项目所有者要求不得改动。
 - 本项目产生的所有 Markdown 文档（方案、契约、说明、报告等）统一写到仓库根目录 `md/` 下，用中文文件名，不要散落在子项目或临时目录；代码自带的 `CLAUDE.md`、`AGENTS.md`、`README`、`BUILD.md` 等既有文件保持原位。
 - 提交前至少跑对应子项目的 `typecheck` 和 `test`。
+- 已安装全局 git 钩子（`node scripts/install-global-git-hooks.mjs`）：所有仓库提交后自动在仓库根目录 `gemini_review/` 生成带目录索引的纯文本审查包，默认排除依赖、构建产物、日志、证据包、锁文件、二进制、密钥（含 `.env`）和测试文件。仓库原有钩子会先被转发执行；产物只写入 `.git/info/exclude`，不改各仓库 `.gitignore`。临时关闭用 `GEMINI_REVIEW_DISABLE=1` 或仓库根目录放 `.gemini-review-off`；卸载用 `node scripts/install-global-git-hooks.mjs --uninstall`。
 - 主工作台只读行情，不下单；涉及交易的代码只在 `work/trade-engine/`。
 
 ## 安全红线

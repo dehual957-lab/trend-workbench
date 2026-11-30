@@ -19,3 +19,5 @@ signing-tools/
 work/trade-engine/.env
 work/trade-engine/data/
 work/trade-engine/logs/
+# Gemini 审查包：每次提交后自动生成，本地产物不入库
+gemini_review/

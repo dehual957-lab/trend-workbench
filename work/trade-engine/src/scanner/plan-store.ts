@@ -124,12 +124,12 @@ export function getPlan(db: Db, id: number): PendingPlanRow | undefined {
 export function listOpenPlans(db: Db, symbol: string | null, cutoffBarMs: number): PendingPlanRow[] {
   if (symbol) {
     return db.all<PendingPlanRow>(
-      "SELECT * FROM pending_plans WHERE state = 'PENDING' AND symbol = ? AND expires_bar_ms >= ? ORDER BY generated_bar_ms ASC, id ASC",
+      "SELECT * FROM pending_plans WHERE state = 'PENDING' AND entry_client_order_id IS NULL AND symbol = ? AND expires_bar_ms >= ? ORDER BY generated_bar_ms ASC, id ASC",
       [symbol, cutoffBarMs],
     );
   }
   return db.all<PendingPlanRow>(
-    "SELECT * FROM pending_plans WHERE state = 'PENDING' AND expires_bar_ms >= ? ORDER BY generated_bar_ms ASC, id ASC",
+    "SELECT * FROM pending_plans WHERE state = 'PENDING' AND entry_client_order_id IS NULL AND expires_bar_ms >= ? ORDER BY generated_bar_ms ASC, id ASC",
     [cutoffBarMs],
   );
 }
@@ -145,7 +145,7 @@ export function getPlanById(db: Db, id: number): PendingPlanRow | undefined {
 /** 已挂出限价单、等待成交的计划（不受 TTL 过滤，便于撤单/收尾）。 */
 export function listRestingPlans(db: Db, symbol: string): PendingPlanRow[] {
   return db.all<PendingPlanRow>(
-    "SELECT * FROM pending_plans WHERE symbol = ? AND state = 'PENDING' AND entry_client_order_id IS NOT NULL ORDER BY id ASC",
+    "SELECT * FROM pending_plans WHERE symbol = ? AND state IN ('PENDING','TRIGGERED') AND entry_client_order_id IS NOT NULL ORDER BY id ASC",
     [symbol],
   );
 }
@@ -167,7 +167,7 @@ export function markPlanEntryPlaced(
 /** 限价单成交后把计划置 CONSUMED（对账器采纳成交时调用）。 */
 export function markPlanConsumedByClientOrderId(db: Db, clientOrderId: string, nowMs: number): void {
   db.run(
-    "UPDATE pending_plans SET state = 'CONSUMED', updated_at_ms = ? WHERE entry_client_order_id = ? AND state = 'PENDING'",
+    "UPDATE pending_plans SET state = 'CONSUMED', updated_at_ms = ? WHERE entry_client_order_id = ? AND state IN ('PENDING','TRIGGERED')",
     [nowMs, clientOrderId],
   );
 }
@@ -217,10 +217,10 @@ export function updatePlan(db: Db, id: number, patch: PlanPatch, nowMs: number):
   db.run(`UPDATE pending_plans SET ${sets.join(', ')} WHERE id = ?`, params);
 }
 
-/** 安全网：超过 TTL 仍 PENDING 的计划统一置 EXPIRED。截止用目标 bar，不用墙钟。 */
+/** 安全网：超过 TTL 仍 PENDING 且未挂单的计划统一置 EXPIRED。截止用目标 bar，不用墙钟。 */
 export function expireStalePlans(db: Db, cutoffBarMs: number, nowMs: number): number {
   const result = db.run(
-    "UPDATE pending_plans SET state = 'EXPIRED', reason = 'TTL', updated_at_ms = ? WHERE state = 'PENDING' AND expires_bar_ms < ?",
+    "UPDATE pending_plans SET state = 'EXPIRED', reason = 'TTL', updated_at_ms = ? WHERE state = 'PENDING' AND entry_client_order_id IS NULL AND expires_bar_ms < ?",
     [nowMs, cutoffBarMs],
   );
   return Number(result.changes ?? 0);
@@ -231,7 +231,7 @@ export function expireStalePlans(db: Db, cutoffBarMs: number, nowMs: number): nu
  * 有已成交/持仓意图 → CONSUMED；只有决策 → MISSED；两者都没有 → 崩溃前未落决策。
  */
 export function recoverTriggeredPlans(db: Db, nowMs: number): number {
-  const rows = db.all<PendingPlanRow>("SELECT * FROM pending_plans WHERE state = 'TRIGGERED'");
+  const rows = db.all<PendingPlanRow>("SELECT * FROM pending_plans WHERE state = 'TRIGGERED' AND entry_client_order_id IS NULL");
   for (const plan of rows) {
     const intent = db.get<{ id: number }>(
       `SELECT i.id FROM trade_intents i

@@ -9,6 +9,7 @@ import {
   entryZoneDeviation,
   evaluateGate,
   liveRiskReward,
+  netRiskReward,
   type GateInput,
   type RiskSnapshot,
 } from '../src/risk/guard.ts';
@@ -234,6 +235,66 @@ test('算仓失败（minNotional）→ REJECTED_BY_RISK 且 reason 为 sizer 的
   assert.equal(verdict.status, 'REJECTED_BY_RISK');
   assert.equal(verdict.reason, 'BELOW_MIN_NOTIONAL');
   assert.ok(verdict.codes.includes('BELOW_MIN_NOTIONAL'));
+});
+
+test('net-rr-gate：毛 RR 1.094、往返成本 16 bps（净 RR < 1.0）被 LOW_RR_LIVE 拒绝，且限价模式下 markPrice 穿止损被 INVALID_STOP_ANCHOR 拒绝', () => {
+  // 毛 RR = 1.094 / 1.0 = 1.094；扣 16 bps 后净 RR ≈ 0.805 < 1.0
+  const rr = netRiskReward(100, 99, 101.094, 0.0016);
+  assert.ok(rr < 1.0 && rr > 0.75, `期望净 RR 在 0.75~1.0 之间，实际 ${rr}`);
+
+  const solLike = evaluateGate(
+    gate({
+      planEntryMid: 100,
+      planEntryLow: 99.5,
+      planEntryHigh: 100.5,
+      planStopLoss: 99,
+      planTp1: 101.094,
+      markPrice: 100,
+      atr14: 1.5,
+      roundTripCostPct: 0.0016,
+      tickSize: 0.01,
+      size: (stopPrice) => sizing({ markPrice: 100, stopPrice }),
+    }),
+  );
+  assert.equal(solLike.status, 'REJECTED_BY_RISK');
+  assert.equal(solLike.reason, 'LOW_RR_LIVE');
+
+  // 限价模式下，即使 plannedEntryPrice 在止损上方，若真实盘口 markPrice 已低于止损，必须被 INVALID_STOP_ANCHOR 拦截
+  const brokenMark = evaluateGate(
+    gate({
+      planDirection: 'LONG',
+      planEntryMid: 100,
+      planEntryLow: 99.5,
+      planEntryHigh: 100.5,
+      planStopLoss: 99,
+      planTp1: 105,
+      markPrice: 98.5,
+      plannedEntryPrice: 100,
+      roundTripCostPct: 0.0016,
+      tickSize: 0.01,
+    }),
+  );
+  assert.equal(brokenMark.status, 'REJECTED_BY_RISK');
+  assert.equal(brokenMark.reason, 'INVALID_STOP_ANCHOR');
+
+  // 限价模式下，若真实盘口 markPrice 在入场区上方等待回踩且止损/净 RR 均合法，应当放行
+  const validLimit = evaluateGate(
+    gate({
+      planDirection: 'LONG',
+      planEntryMid: 100,
+      planEntryLow: 99.5,
+      planEntryHigh: 100.5,
+      planStopLoss: 96,
+      planTp1: 106,
+      markPrice: 105,
+      plannedEntryPrice: 100,
+      atr14: 2,
+      roundTripCostPct: 0.0016,
+      tickSize: 0.01,
+      size: (stopPrice) => sizing({ markPrice: 100, stopPrice }),
+    }),
+  );
+  assert.equal(validLimit.status, 'EXECUTED', validLimit.detail);
 });
 
 test('RiskLedger：当日亏损达 5% 即熔断，连亏 3 笔进冷静期', () => {

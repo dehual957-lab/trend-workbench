@@ -64,6 +64,8 @@ test('默认配置可加载：PAPER + 200U + BTC/ETH/SOL 全部启用', () => {
   assert.equal(config.live.positionMode, 'ONE_WAY');
   assert.equal(config.live.reconcileIntervalMs, 60000);
   assert.equal(config.live.entryDelayMs, 5000);
+  assert.equal(config.live.entryMode, 'market');
+  assert.equal(config.live.staleGuard.closeDelayToleranceMs, 10000);
   assert.equal(config.live.ai.timeoutMs, 90000);
   assert.equal(config.live.ai.promptVersion, 'tw-ai-prompt-v1.2.1');
   assert.equal(config.binance.baseUrl, `https://${TESTNET_HOST}`);

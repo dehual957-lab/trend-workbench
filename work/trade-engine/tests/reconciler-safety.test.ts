@@ -78,6 +78,7 @@ function fakeBroker(input: {
   positions?: PositionSnapshot[];
   orders?: OrderSnapshot[];
   queries?: Record<string, OrderSnapshot | null>;
+  filtersError?: Error | null;
 }): BrokerAdapter {
   return {
     name: 'fake',
@@ -89,6 +90,7 @@ function fakeBroker(input: {
       return input.orders ?? [];
     },
     async getSymbolFilters() {
+      if (input.filtersError) throw input.filtersError;
       return new Map([[SYMBOL, FILTERS]]);
     },
     async queryOrder(_symbol: string, clientOrderId: string) {
@@ -345,4 +347,64 @@ test('SPLIT_50_50 两腿都成交 → 合并总量与加权均价后一次结算
   assert.equal(getBrokerOrder(db, tp2Cid)!.filled_qty, 0.6);
   assert.ok(report.issues.some((item) => item.kind === 'EXIT_DETECTED'));
   db.close();
+});
+
+test('exchangeInfo-failure-flatten：getSymbolFilters 失败且无缓存时裸奔超阈值必须强制平仓；有缓存则正常补挂止损', async () => {
+  // 1) 无缓存 + 裸奔超阈值 → 紧急平仓 + CRITICAL 告警
+  {
+    const { db, intentId } = setup({ state: 'ENTRY_FILLED', ageMs: 60_000 });
+    const { engine, calls } = stubEngine({ reprotectFails: false });
+    const alerts: Array<{ level: string; title: string }> = [];
+    const reconciler = new Reconciler({
+      db,
+      broker: fakeBroker({
+        positions: [position({ positionAmt: 1 })],
+        orders: [],
+        filtersError: new Error('exchangeInfo timeout'),
+      }),
+      engine,
+      clock: () => NOW,
+      sleep: async () => {},
+      filterRetryDelayMs: 0,
+      nakedPositionMaxMs: 5_000,
+      alert: (level, title) => {
+        alerts.push({ level, title });
+      },
+    });
+    const report = await reconciler.runCycle('periodic');
+    assert.equal(calls.flattenPosition.length, 1, '无 filters 缓存且裸奔超时必须紧急平仓');
+    assert.equal(calls.flattenPosition[0]!.intentId, intentId);
+    assert.equal(calls.reprotect.length, 0);
+    assert.equal(report.flattened, 1);
+    assert.ok(alerts.some((item) => item.level === 'CRITICAL'));
+    db.close();
+  }
+
+  // 2) 有内存缓存 → getSymbolFilters 失败也能回退缓存并正常补挂止损（同时尊重原 tpMode）
+  {
+    const { db } = setup({ state: 'ENTRY_FILLED', ageMs: 60_000 });
+    db.run("UPDATE ai_decisions SET ai_tp_mode = 'SPLIT_50_50'");
+    const { engine, calls } = stubEngine({ reprotectFails: false });
+    const reconciler = new Reconciler({
+      db,
+      broker: fakeBroker({
+        positions: [position({ positionAmt: 1 })],
+        orders: [],
+        filtersError: new Error('exchangeInfo timeout'),
+      }),
+      engine,
+      clock: () => NOW,
+      sleep: async () => {},
+      filterRetryDelayMs: 0,
+      initialFilters: new Map([[SYMBOL, FILTERS]]),
+      nakedPositionMaxMs: 5_000,
+    });
+    const report = await reconciler.runCycle('periodic');
+    assert.equal(calls.flattenPosition.length, 0);
+    assert.equal(calls.reprotect.length, 1, '命中缓存必须正常补挂止损');
+    assert.equal(calls.reprotect[0]!.tpMode, 'SPLIT_50_50', '补保护单必须尊重原 ai_tp_mode');
+    assert.equal(report.reattachedStops, 1);
+    assert.equal(report.clean, true, JSON.stringify(report.issues));
+    db.close();
+  }
 });

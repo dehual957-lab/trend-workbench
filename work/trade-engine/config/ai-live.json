@@ -19,7 +19,7 @@
   "planTtlBars": 12,
   "stopCooldownBars": 4,
   "aiTriggerMode": "trigger",
-  "entryMode": "limit",
+  "entryMode": "market",
   "counterTrendGuard": true,
   "entryDeviation": {
     "atrMultiplier": 0.25,
@@ -34,7 +34,7 @@
   "analysisWindowBars": 800,
   "entryDelayMs": 5000,
   "staleGuard": {
-    "closeDelayToleranceMs": 3000,
+    "closeDelayToleranceMs": 10000,
     "consecutiveErrorsToHalt": 2,
     "recoveryCycles": 2
   },

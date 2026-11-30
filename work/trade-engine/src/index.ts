@@ -19,18 +19,13 @@ import type { BrokerAdapter, ExchangeSymbolFilters, Kline } from './brokers/type
 import { DeepSeekClient } from './ai/deepseek-client.ts';
 import type { AiDecision } from './ai/schema.ts';
 import { buildAiFeatureSnapshot } from './scanner/feature-builder.ts';
-import { evaluatePendingPlans, finalizePlan, generatePendingPlan, planToSelection } from './scanner/plan-lifecycle.ts';
+import { finalizePlan, resolvePlanLifecycleForEntry } from './scanner/plan-lifecycle.ts';
 import { isMarkInsideEntryZone } from './scanner/plan-confirmation.ts';
 import {
-  expireStalePlans,
-  getPlanById,
-  listOpenPlans,
-  listRestingPlans,
   markPlanEntryPlaced,
   prunePlans,
   recoverTriggeredPlans,
   setCooldown,
-  updatePlan,
   type PendingPlanRow,
 } from './scanner/plan-store.ts';
 import { StaleGuard, expectedLatestClosedBarOpenMs } from './scanner/stale-guard.ts';
@@ -360,6 +355,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       `[boot] ${symbol} tick=${filter.tickSize} step=${filter.stepSize} minQty=${filter.minQty} minNotional=${filter.minNotional} status=${filter.status}`,
     );
   }
+  reconciler.seedFilters(filters);
   const positionMode = await broker.ensurePositionModeOneWay();
   log(`[boot] 持仓模式 ONE_WAY（changed=${positionMode.changed}）`);
   for (const item of symbols) {
@@ -574,168 +570,48 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       detail: feature.diagnostics,
     });
     let limitEntryPrice: number | null = null;
-    if (config.live.planLifecycle && config.live.entryMode === 'limit') {
-      const intervalMs = config.live.scheduler.barIntervalMs;
-      const nowMs = Date.now();
-      const targetBar = klines1h.find((bar) => bar.time * 1000 === barOpenMs) ?? null;
-
-      // 1) 已挂限价单：TTL 到期或收盘越过失效价 → 撤单
-      for (const plan of listRestingPlans(db, symbol)) {
-        const expired = barOpenMs + intervalMs > plan.expires_bar_ms;
-        const invalidated = Boolean(
-          targetBar &&
-            (plan.direction === 'long'
-              ? targetBar.close <= plan.invalidation_price
-              : targetBar.close >= plan.invalidation_price),
-        );
-        if (!expired && !invalidated) continue;
-        if (plan.entry_intent_id && plan.entry_client_order_id) {
-          await engine.cancelEntry(
-            plan.entry_intent_id,
-            plan.symbol,
-            plan.entry_client_order_id,
-            expired ? 'TTL' : 'INVALIDATED',
-          );
-        }
-        updatePlan(db, plan.id, {
-          state: expired ? 'EXPIRED' : 'INVALIDATED',
-          reason: expired ? 'TTL' : 'INVALIDATED_BEFORE_FILL',
-        }, nowMs);
-        insertEngineEvent(db, {
-          atMs: nowMs,
-          traceId,
-          kind: 'LIMIT_CANCELED',
-          symbol,
-          detail: { planId: plan.id, reason: expired ? 'TTL' : 'INVALIDATED' },
-        });
-      }
-      const resting = listRestingPlans(db, symbol);
-      if (resting.length > 0) {
-        return {
-          symbol,
-          outcome: 'PLAN_PENDING_LIMIT',
-          decisionId: null,
-          gateStatus: null,
-          detail: `限价单等待成交（计划 #${resting[0]!.id}）`,
-        };
-      }
-      if (ledger.countOpenPositions(db) > 0) {
-        return { symbol, outcome: 'SKIPPED_NO_PLAN', decisionId: null, gateStatus: null, detail: '已有持仓，暂不挂新限价单' };
-      }
-
-      // 2) 生成计划：只有回踩/反弹类适合在入场区挂限价
-      expireStalePlans(db, barOpenMs, nowMs);
-      const generated = generatePendingPlan({
+    if (config.live.planLifecycle) {
+      const lifecycleOutcome = await resolvePlanLifecycleForEntry({
         db,
         symbol,
         timeframe: '1h',
-        intervalMs,
-        barOpenMs,
-        barClose: targetBar?.close ?? 0,
-        selection: feature.generationPlan ?? null,
-        ttlBars: config.live.planTtlBars,
-        nowMs,
-      });
-      // 同一锚点已存在时复用旧计划（它尚未挂单），避免锚点去重把可执行计划挡掉
-      const reusable = listOpenPlans(db, symbol, barOpenMs).filter((plan) => !plan.entry_client_order_id);
-      const planRow = generated?.inserted ? getPlanById(db, generated.id) : reusable.at(-1);
-      if (!planRow) {
-        return { symbol, outcome: 'PLAN_GENERATED', decisionId: null, gateStatus: null, detail: '无新计划（等待确认或冷却）' };
-      }
-      if (planRow.kind !== 'pullback' && planRow.kind !== 'rebound') {
-        updatePlan(db, planRow.id, { state: 'MISSED', reason: 'LIMIT_UNSUPPORTED_KIND' }, nowMs);
-        return { symbol, outcome: 'PLAN_GENERATED', decisionId: null, gateStatus: null, detail: `跳过非回踩类计划 ${planRow.kind}` };
-      }
-      const snapshot = feature.snapshot;
-      if (!snapshot) {
-        updatePlan(db, planRow.id, { state: 'MISSED', reason: 'NO_SNAPSHOT' }, nowMs);
-        return { symbol, outcome: 'ERROR', decisionId: null, gateStatus: null, detail: '缺少快照，无法挂限价单' };
-      }
-      activePlan = planRow;
-      const frozen = planToSelection(planRow, barOpenMs, intervalMs);
-      limitEntryPrice = frozen.plan.triggerPrice;
-      feature = {
-        ok: true as const,
-        snapshot,
-        plan: frozen,
-        generationPlan: feature.generationPlan ?? null,
-        plans: [frozen],
-        diagnostics: feature.diagnostics,
-      };
-      snapshot.workbenchSignals.tradePlan = frozen.plan;
-      snapshot.workbenchSignals.plans = [frozen.plan];
-      snapshot.workbenchSignals.planContext = {
-        planId: frozen.planId,
-        anchorKey: planRow.anchor_key,
-        generatedBarMs: planRow.generated_bar_ms,
-        ageBars: frozen.ageBars,
-      };
-      log(
-        `[plan] ${symbol} LIMIT 候选 #${planRow.id} ${frozen.plan.direction} trigger=${limitEntryPrice} zone=[${planRow.zone_low},${planRow.zone_high}]`,
-      );
-    } else if (config.live.planLifecycle) {
-      const intervalMs = config.live.scheduler.barIntervalMs;
-      const targetBarClose = klines1h.find((bar) => bar.time * 1000 === barOpenMs)?.close ?? 0;
-      const lifecycle = evaluatePendingPlans({
-        db,
-        symbol,
-        timeframe: '1h',
-        intervalMs,
+        intervalMs: config.live.scheduler.barIntervalMs,
         barOpenMs,
         klines: klines1h,
         ttlBars: config.live.planTtlBars,
+        entryMode: config.live.entryMode,
+        feature,
+        openPositionsCount: ledger.countOpenPositions(db),
+        cancelRestingEntry: async (plan, reason) => {
+          if (plan.entry_intent_id && plan.entry_client_order_id) {
+            return engine.cancelEntry(plan.entry_intent_id, plan.symbol, plan.entry_client_order_id, reason);
+          }
+          return true;
+        },
+        onLimitCanceled: (plan, reason) => {
+          insertEngineEvent(db, {
+            atMs: Date.now(),
+            traceId,
+            kind: 'LIMIT_CANCELED',
+            symbol,
+            detail: { planId: plan.id, reason },
+          });
+        },
         nowMs: Date.now(),
+        log,
       });
-      const generated = generatePendingPlan({
-        db,
-        symbol,
-        timeframe: '1h',
-        intervalMs,
-        barOpenMs,
-        barClose: targetBarClose,
-        selection: feature.generationPlan ?? null,
-        ttlBars: config.live.planTtlBars,
-        nowMs: Date.now(),
-      });
-      log(
-        `[plan] ${symbol} evaluated=${lifecycle.evaluated} triggered=${lifecycle.triggered?.id ?? '-'} ` +
-          `generated=${generated?.inserted ? generated.id : '-'}`,
-      );
-      if (!lifecycle.triggered) {
+      if (lifecycleOutcome.status === 'SKIP') {
         return {
           symbol,
-          outcome: feature.ok ? 'PLAN_GENERATED' : 'SKIPPED_NO_PLAN',
+          outcome: lifecycleOutcome.outcome,
           decisionId: null,
           gateStatus: null,
-          detail: feature.ok
-            ? (generated?.inserted ? `生成冻结计划 #${generated.id}` : '无新计划（等待确认或冷却）')
-            : `${feature.code}: ${feature.detail}`,
+          detail: lifecycleOutcome.detail,
         };
       }
-      if (!feature.snapshot) {
-        finalizePlan(db, lifecycle.triggered.id, { outcome: 'NO_SNAPSHOT' }, Date.now());
-        return { symbol, outcome: 'ERROR', decisionId: null, gateStatus: null, detail: '缺少快照，无法执行冻结计划' };
-      }
-      activePlan = lifecycle.triggered;
-      const frozen = planToSelection(activePlan, barOpenMs, intervalMs);
-      // 当前 forecast 可能没有可执行方向；冻结计划已确认，用现有快照继续走决策与执行。
-      const executionFeature = {
-        ok: true as const,
-        snapshot: feature.snapshot,
-        plan: frozen,
-        generationPlan: feature.generationPlan ?? null,
-        plans: [frozen],
-        diagnostics: feature.diagnostics,
-      };
-      feature = executionFeature;
-      executionFeature.snapshot.workbenchSignals.tradePlan = frozen.plan;
-      executionFeature.snapshot.workbenchSignals.plans = [frozen.plan];
-      executionFeature.snapshot.workbenchSignals.planContext = {
-        planId: frozen.planId,
-        anchorKey: activePlan.anchor_key,
-        generatedBarMs: activePlan.generated_bar_ms,
-        ageBars: frozen.ageBars,
-      };
+      activePlan = lifecycleOutcome.activePlan;
+      limitEntryPrice = lifecycleOutcome.limitEntryPrice;
+      feature = lifecycleOutcome.feature;
     }
 
     if (!feature.ok) {
@@ -839,7 +715,10 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       planEntryHigh: plan.entryHigh,
       planStopLoss: plan.stopLoss,
       planTp1: plan.tp1,
-      markPrice: limitEntryPrice ?? referencePrice,
+      markPrice: referencePrice,
+      plannedEntryPrice: limitEntryPrice ?? undefined,
+      roundTripCostPct: config.live.estimatedRoundTripCostPct,
+      tickSize: symbolFilters.tickSize,
       atr14: feature.snapshot.marketMicrostructure.atr14,
       ai: aiOutcome?.decision ?? ADVISORY_STUB,
       aiFallback: aiOutcome?.usedFallback ?? false,
@@ -1028,10 +907,16 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       if (activePlan) {
         if (limit.intentId) {
           db.run('UPDATE trade_intents SET plan_id = ? WHERE id = ?', [activePlan.id, limit.intentId]);
-          markPlanEntryPlaced(db, activePlan.id, limit.clientOrderId, limit.intentId, Date.now());
+          if (limit.status === 'ENTRY_PENDING') {
+            markPlanEntryPlaced(db, activePlan.id, limit.clientOrderId, limit.intentId, Date.now());
+          }
         }
-        if (limit.status !== 'ENTRY_PENDING' && limit.status !== 'ENTRY_FILLED_PROTECTED') {
-          finalizePlan(db, activePlan.id, { outcome: limit.status, decisionId: inserted.id, intentId: limit.intentId }, Date.now());
+        if (limit.status !== 'ENTRY_PENDING') {
+          const intentState = limit.intentId
+            ? db.get<{ state: string }>('SELECT state FROM trade_intents WHERE id = ?', [limit.intentId])?.state ?? null
+            : null;
+          const consumedIntentId = intentState && intentState !== 'CANCELED' ? limit.intentId : null;
+          finalizePlan(db, activePlan.id, { outcome: limit.status, decisionId: inserted.id, intentId: consumedIntentId }, Date.now());
         }
       }
       upsertDecisionAudit(

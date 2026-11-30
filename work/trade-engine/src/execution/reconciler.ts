@@ -20,7 +20,7 @@ import {
   updateIntent,
   type IntentRow,
 } from '../db/ledger.ts';
-import type { BrokerAdapter, ExchangeSymbolFilters, OrderSnapshot, PositionSnapshot } from '../brokers/types.ts';
+import { BrokerError, type BrokerAdapter, type ExchangeSymbolFilters, type OrderSnapshot, type PositionSnapshot } from '../brokers/types.ts';
 import type { ExecutionEngine } from './engine.ts';
 import { describeError } from './engine.ts';
 import { baseOfClientOrderId, nextStopLossRepairRevision } from './order-ids.ts';
@@ -75,6 +75,9 @@ export interface ReconcilerDeps {
   broker: BrokerAdapter;
   engine: ExecutionEngine;
   clock?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  filterRetryDelayMs?: number;
+  initialFilters?: Map<string, ExchangeSymbolFilters>;
   logger?: (line: string) => void;
   alert?: (level: 'INFO' | 'WARN' | 'CRITICAL', title: string, detail: string) => void | Promise<void>;
   nakedPositionMaxMs?: number;
@@ -89,6 +92,9 @@ export class Reconciler {
   private readonly broker: BrokerAdapter;
   private readonly engine: ExecutionEngine;
   private readonly clock: () => number;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly filterRetryDelayMs: number;
+  private readonly filterCache = new Map<string, ExchangeSymbolFilters>();
   private readonly log: (line: string) => void;
   private readonly alert: (level: 'INFO' | 'WARN' | 'CRITICAL', title: string, detail: string) => void | Promise<void>;
   private readonly nakedPositionMaxMs: number;
@@ -100,10 +106,21 @@ export class Reconciler {
     this.broker = deps.broker;
     this.engine = deps.engine;
     this.clock = deps.clock ?? (() => Date.now());
+    this.sleep = deps.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.filterRetryDelayMs = deps.filterRetryDelayMs ?? 300;
+    if (deps.initialFilters) {
+      this.seedFilters(deps.initialFilters);
+    }
     this.log = deps.logger ?? (() => {});
     this.alert = deps.alert ?? (() => {});
     this.nakedPositionMaxMs = deps.nakedPositionMaxMs ?? 5000;
     this.cancelOrphanOrders = deps.cancelOrphanOrders ?? true;
+  }
+
+  seedFilters(filters: Map<string, ExchangeSymbolFilters>): void {
+    for (const [symbol, filter] of filters) {
+      this.filterCache.set(symbol, filter);
+    }
   }
 
   get report(): ReconcileReport | null {
@@ -311,19 +328,30 @@ export class Reconciler {
           const health = getHealth(this.db);
           const killed =
             Number(this.db.get<{ v: number }>('SELECT COALESCE(MAX(global_killed),0) AS v FROM risk_daily_state')?.v ?? 0) === 1;
-          if (Number(health.manual_pause) === 1 || killed) {
+          const feedUnhealthy = health.feedStatus !== 'HEALTHY';
+          if (Number(health.manual_pause) === 1 || killed || feedUnhealthy) {
             const cancelled = await this.safeCancel(intent.symbol, intent.client_order_id, issues);
             if (cancelled) {
+              const feedOnly = feedUnhealthy && Number(health.manual_pause) !== 1 && !killed;
               updateIntent(this.db, intent.id, { state: 'CANCELED' }, this.clock());
               updateBrokerOrderByClientId(this.db, intent.client_order_id, { status: 'CANCELED' }, this.clock());
               const plan = findPlanByEntryClientOrderId(this.db, intent.client_order_id);
-              if (plan) updatePlan(this.db, plan.id, { state: 'MISSED', reason: 'PAUSED_OR_KILLED' }, this.clock());
+              if (plan) {
+                updatePlan(
+                  this.db,
+                  plan.id,
+                  { state: 'MISSED', reason: feedOnly ? 'FEED_STALE' : 'PAUSED_OR_KILLED' },
+                  this.clock(),
+                );
+              }
               issues.push({
                 kind: 'ENTRY_CANCELLED_PAUSED',
                 symbol: intent.symbol,
                 intentId: intent.id,
-                detail: `暂停/熔断后撤销未成交限价单 ${intent.client_order_id}`,
-                resolution: '已撤销，等待人工恢复',
+                detail: feedOnly
+                  ? `行情异常(${health.feedStatus})撤销未成交限价单 ${intent.client_order_id}`
+                  : `暂停/熔断后撤销未成交限价单 ${intent.client_order_id}`,
+                resolution: '已撤销，等待恢复',
                 blocking: false,
               });
             }
@@ -362,6 +390,9 @@ export class Reconciler {
         { exchangeOrderId: order.exchangeOrderId, status: order.status, filledQty: order.executedQty, avgFillPrice: avg },
         this.clock(),
       );
+      if (order.type === 'LIMIT' && (order.status === 'PARTIALLY_FILLED' || order.origQty > order.executedQty + 1e-9)) {
+        await this.safeCancel(intent.symbol, intent.client_order_id, issues);
+      }
       counters.onAdopted();
       markPlanConsumedByClientOrderId(this.db, intent.client_order_id, this.clock());
       insertEngineEvent(this.db, {
@@ -476,6 +507,31 @@ export class Reconciler {
 
       const filters = filtersBySymbol.get(intent.symbol);
       if (!filters) {
+        if (nakedMs > this.nakedPositionMaxMs) {
+          const okFlatten = await this.engine.flattenPosition({
+            intentId: intent.id,
+            symbol: intent.symbol,
+            direction,
+            qty: exchangeQty,
+            reason: 'EMERGENCY_CLOSE',
+            nowMs: this.clock(),
+          });
+          counters.onFlattened();
+          await this.alert(
+            'CRITICAL',
+            okFlatten ? '拿不到过滤器且裸奔超阈值，已紧急平仓' : '拿不到过滤器、裸奔超阈值且平仓失败',
+            `${intent.symbol} ${direction} nakedMs=${nakedMs} > ${this.nakedPositionMaxMs} qty=${exchangeQty}`,
+          );
+          issues.push({
+            kind: 'REPROTECT_FAILED',
+            symbol: intent.symbol,
+            intentId: intent.id,
+            detail: `拿不到交易所过滤器且裸奔 ${nakedMs}ms 超阈值`,
+            resolution: okFlatten ? '已市价 reduceOnly 紧急平仓' : '平仓失败，需人工介入',
+            blocking: !okFlatten,
+          });
+          return;
+        }
         issues.push({
           kind: 'REPROTECT_FAILED',
           symbol: intent.symbol,
@@ -494,7 +550,7 @@ export class Reconciler {
         stopPrice,
         tp1: intent.planned_tp1,
         tp2: intent.planned_tp2,
-        tpMode: 'TP1_FULL',
+        tpMode: this.resolveTpMode(intent),
         filters,
       });
       if (repair.stopLossOrderId) {
@@ -683,21 +739,46 @@ export class Reconciler {
     };
   }
 
-  private async loadFilters(symbols: string[], issues: ReconcileIssue[]): Promise<Map<string, ExchangeSymbolFilters>> {
-    if (symbols.length === 0) return new Map();
-    try {
-      return await this.broker.getSymbolFilters(symbols);
-    } catch (error) {
-      issues.push({
-        kind: 'REPROTECT_FAILED',
-        symbol: symbols.join(','),
-        intentId: null,
-        detail: `拉取 exchangeInfo 失败: ${describeError(error)}`,
-        resolution: '保持 DIRTY',
-        blocking: true,
-      });
-      return new Map();
+  private resolveTpMode(intent: IntentRow): TpMode {
+    const row = this.db.get<{ ai_tp_mode: string | null }>(
+      'SELECT ai_tp_mode FROM ai_decisions WHERE id = ?',
+      [intent.decision_id],
+    );
+    if (row?.ai_tp_mode === 'TP1_FULL' || row?.ai_tp_mode === 'SPLIT_50_50') {
+      return row.ai_tp_mode;
     }
+    return tpModeOf(intent);
+  }
+
+  private async loadFilters(symbols: string[], issues: ReconcileIssue[]): Promise<Map<string, ExchangeSymbolFilters>> {
+    void issues;
+    if (symbols.length === 0) return new Map();
+    let lastError: unknown = null;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        const fetched = await this.broker.getSymbolFilters(symbols);
+        this.seedFilters(fetched);
+        return fetched;
+      } catch (error) {
+        lastError = error;
+        if (attempt < 3 && this.filterRetryDelayMs > 0) {
+          await this.sleep(this.filterRetryDelayMs);
+        }
+      }
+    }
+    const fallback = new Map<string, ExchangeSymbolFilters>();
+    const missing: string[] = [];
+    for (const symbol of symbols) {
+      const cached = this.filterCache.get(symbol);
+      if (cached) fallback.set(symbol, cached);
+      else missing.push(symbol);
+    }
+    this.log(
+      `[reconcile] 拉取 exchangeInfo 重试 3 次失败（${describeError(lastError)}）` +
+        (fallback.size > 0 ? `，回退缓存 [${[...fallback.keys()].join(',')}]` : '') +
+        (missing.length > 0 ? `，无缓存 [${missing.join(',')}]` : ''),
+    );
+    return fallback;
   }
 
   private async safeQuery(symbol: string, clientOrderId: string, issues: ReconcileIssue[]): Promise<OrderSnapshot | null> {
@@ -722,11 +803,48 @@ export class Reconciler {
       updateBrokerOrderByClientId(this.db, clientOrderId, { status: 'CANCELED' }, this.clock());
       return true;
     } catch (error) {
+      const message = describeError(error);
+      const isUnknownOrder =
+        (error instanceof BrokerError && error.code === -2011) ||
+        /Unknown order|-2011|Order does not exist/i.test(message);
+      if (isUnknownOrder) {
+        try {
+          const queried = await this.broker.queryOrder(symbol, clientOrderId);
+          if (queried && (queried.executedQty > 0 || queried.status === 'FILLED' || queried.status === 'PARTIALLY_FILLED')) {
+            updateBrokerOrderByClientId(
+              this.db,
+              clientOrderId,
+              {
+                exchangeOrderId: queried.exchangeOrderId,
+                status: queried.status,
+                filledQty: queried.executedQty,
+                avgFillPrice: queried.avgPrice > 0 ? queried.avgPrice : null,
+              },
+              this.clock(),
+            );
+            return false;
+          }
+          if (!queried || queried.status === 'CANCELED' || queried.status === 'EXPIRED') {
+            updateBrokerOrderByClientId(this.db, clientOrderId, { status: 'CANCELED' }, this.clock());
+            return true;
+          }
+        } catch (queryError) {
+          issues.push({
+            kind: 'CANCEL_FAILED',
+            symbol,
+            intentId: null,
+            detail: `撤单 -2011 后查单失败 ${clientOrderId}: ${describeError(queryError)}`,
+            resolution: '下一轮重试',
+            blocking: false,
+          });
+          return false;
+        }
+      }
       issues.push({
         kind: 'CANCEL_FAILED',
         symbol,
         intentId: null,
-        detail: `撤单失败 ${clientOrderId}: ${describeError(error)}`,
+        detail: `撤单失败 ${clientOrderId}: ${message}`,
         resolution: '下一轮重试',
         blocking: false,
       });

@@ -63,10 +63,11 @@ function singleSymbolConfig(dir: string): string {
     symbols: Array<{ symbol: string; enabled: boolean }>;
   };
   base.symbols = base.symbols.map((item) => ({ ...item, enabled: item.symbol === 'ETHUSDT' }));
-  // 混沌用例验证执行/故障链路（单次扫描即下单）；冻结生命周期的确认时序由专测覆盖。
+  // 混沌用例验证执行/故障链路（单次扫描即下单）；冻结生命周期、4h逆势与净RR成本过滤由专测覆盖。
   (base as Record<string, unknown>).planLifecycle = false;
   (base as Record<string, unknown>).entryMode = 'market';
   (base as Record<string, unknown>).counterTrendGuard = false;
+  (base as Record<string, unknown>).estimatedRoundTripCostPct = 0.0001;
   const file = path.join(dir, 'ai-live.chaos.json');
   fs.writeFileSync(file, JSON.stringify(base, null, 2), 'utf8');
   return file;

@@ -441,16 +441,52 @@ export class ExecutionEngine {
     };
   }
 
-  /** 撤销未成交的入场限价单（TTL/失效/暂停）。 */
+  /** 撤销未成交的入场限价单（TTL/失效/暂停）。返回 true 表示确认已撤销；false 表示撤单失败或实际已成交。 */
   async cancelEntry(intentId: number, symbol: string, clientOrderId: string, reason: string): Promise<boolean> {
     try {
       await this.broker.cancelOrder(symbol, clientOrderId);
     } catch (error) {
       const message = describeError(error);
-      // -2011 已撤销 / 已成交 都视为不可撤；继续更新本地状态
-      if (!/Unknown order|-2011|Order does not exist/i.test(message)) {
+      const isUnknownOrder =
+        (error instanceof BrokerError && error.code === -2011) ||
+        /Unknown order|-2011|Order does not exist/i.test(message);
+      if (!isUnknownOrder) {
         this.log(`[engine] 撤单失败 ${clientOrderId}: ${message}`);
         return false;
+      }
+      let queried: OrderSnapshot | null = null;
+      try {
+        queried = await this.broker.queryOrder(symbol, clientOrderId);
+      } catch (queryError) {
+        this.log(`[engine] 撤单遇 -2011 后查单失败 ${clientOrderId}: ${describeError(queryError)}`);
+        return false;
+      }
+      if (queried) {
+        const hasFill =
+          queried.executedQty > 0 ||
+          queried.status === 'FILLED' ||
+          queried.status === 'PARTIALLY_FILLED';
+        if (hasFill) {
+          updateBrokerOrderByClientId(
+            this.db,
+            clientOrderId,
+            {
+              exchangeOrderId: queried.exchangeOrderId,
+              status: queried.status,
+              filledQty: queried.executedQty,
+              avgFillPrice: queried.avgPrice > 0 ? queried.avgPrice : null,
+            },
+            this.clock(),
+          );
+          this.log(
+            `[engine] 撤单 ${clientOrderId} 遇 -2011 且查单显示已成交（status=${queried.status} qty=${queried.executedQty}），保留等待对账采纳`,
+          );
+          return false;
+        }
+        if (queried.status !== 'CANCELED' && queried.status !== 'EXPIRED') {
+          this.log(`[engine] 撤单 ${clientOrderId} 遇 -2011 但查单状态为 ${queried.status}，暂不标 CANCELED`);
+          return false;
+        }
       }
     }
     updateIntent(this.db, intentId, { state: 'CANCELED' }, this.clock());

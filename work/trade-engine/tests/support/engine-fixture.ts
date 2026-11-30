@@ -82,9 +82,12 @@ export async function createEngineFixture(options: { symbol?: string } = {}): Pr
 
 export interface BrokerHooks {
   createOrder?: (base: BrokerAdapter, request: CreateOrderRequest) => Promise<OrderSnapshot>;
+  queryOrder?: (base: BrokerAdapter, symbol: string, clientOrderId: string) => Promise<OrderSnapshot | null>;
+  cancelOrder?: (base: BrokerAdapter, symbol: string, clientOrderId: string) => Promise<void>;
+  getSymbolFilters?: (base: BrokerAdapter, symbols: string[]) => Promise<Map<string, ExchangeSymbolFilters>>;
 }
 
-/** 只覆盖 createOrder 的委托壳，其余全部走真实实现。 */
+/** 委托壳：可按需拦截 createOrder / queryOrder / cancelOrder / getSymbolFilters，其余走真实实现。 */
 export function hookBroker(base: BrokerAdapter, hooks: BrokerHooks): BrokerAdapter {
   return {
     name: `${base.name}-hooked`,
@@ -92,7 +95,8 @@ export function hookBroker(base: BrokerAdapter, hooks: BrokerHooks): BrokerAdapt
     ping: () => base.ping(),
     getServerTimeMs: () => base.getServerTimeMs(),
     syncTime: () => base.syncTime(),
-    getSymbolFilters: (symbols) => base.getSymbolFilters(symbols),
+    getSymbolFilters: (symbols) =>
+      hooks.getSymbolFilters ? hooks.getSymbolFilters(base, symbols) : base.getSymbolFilters(symbols),
     getAccount: () => base.getAccount(),
     getPositions: (symbol) => base.getPositions(symbol),
     getOpenOrders: (symbol) => base.getOpenOrders(symbol),
@@ -103,8 +107,10 @@ export function hookBroker(base: BrokerAdapter, hooks: BrokerHooks): BrokerAdapt
     ensureIsolated: (symbol) => base.ensureIsolated(symbol),
     ensureLeverage: (symbol, leverage) => base.ensureLeverage(symbol, leverage),
     createOrder: (request) => (hooks.createOrder ? hooks.createOrder(base, request) : base.createOrder(request)),
-    queryOrder: (symbol, clientOrderId) => base.queryOrder(symbol, clientOrderId),
-    cancelOrder: (symbol, clientOrderId) => base.cancelOrder(symbol, clientOrderId),
+    queryOrder: (symbol, clientOrderId) =>
+      hooks.queryOrder ? hooks.queryOrder(base, symbol, clientOrderId) : base.queryOrder(symbol, clientOrderId),
+    cancelOrder: (symbol, clientOrderId) =>
+      hooks.cancelOrder ? hooks.cancelOrder(base, symbol, clientOrderId) : base.cancelOrder(symbol, clientOrderId),
     cancelAllOpenOrders: (symbol) => base.cancelAllOpenOrders(symbol),
     getApiRestrictions: () => base.getApiRestrictions(),
   };

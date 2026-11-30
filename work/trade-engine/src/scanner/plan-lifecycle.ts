@@ -1,11 +1,12 @@
 import type { Db } from '../db/client.ts';
 import type { Kline } from '../brokers/types.ts';
-import type { PlanSelection, PlanView } from './feature-builder.ts';
+import type { FeatureResult, PlanSelection, PlanView } from './feature-builder.ts';
 import { confirmFrozenPlan } from './plan-confirmation.ts';
 import {
   insertPendingPlan,
   isCoolingDown,
   listOpenPlans,
+  listRestingPlans,
   planAnchorKey,
   recoverTriggeredPlans,
   updatePlan,
@@ -278,4 +279,173 @@ export function finalizePlan(
     { state: 'MISSED', decisionId: input.decisionId ?? null, reason: input.outcome },
     nowMs,
   );
+}
+
+export type LifecycleEntryOutcome =
+  | {
+      status: 'PROCEED';
+      feature: Extract<FeatureResult, { ok: true }>;
+      activePlan: PendingPlanRow;
+      limitEntryPrice: number | null;
+    }
+  | {
+      status: 'SKIP';
+      outcome: 'PLAN_PENDING_LIMIT' | 'PLAN_GENERATED' | 'SKIPPED_NO_PLAN' | 'ERROR';
+      detail: string;
+    };
+
+/**
+ * 统一计划生命周期推进（市价/限价共用同一套收盘确认门禁）：
+ *   1. limit 模式先检查在途限价单 TTL/失效撤单；若撤单未确认（已成交或失败），绝不置终态。
+ *   2. 无论 market 还是 limit，一律先跑 evaluatePendingPlans + generatePendingPlan，
+ *      只有已经通过收盘确认（lifecycle.triggered）的计划才允许继续进入门禁与下单。
+ */
+export async function resolvePlanLifecycleForEntry(input: {
+  db: Db;
+  symbol: string;
+  timeframe: string;
+  intervalMs: number;
+  barOpenMs: number;
+  klines: Kline[];
+  ttlBars: number;
+  entryMode: 'market' | 'limit';
+  feature: FeatureResult;
+  openPositionsCount: number;
+  cancelRestingEntry: (plan: PendingPlanRow, reason: 'TTL' | 'INVALIDATED') => Promise<boolean>;
+  onLimitCanceled?: (plan: PendingPlanRow, reason: 'TTL' | 'INVALIDATED') => void;
+  nowMs?: number;
+  log?: (line: string) => void;
+}): Promise<LifecycleEntryOutcome> {
+  const nowMs = input.nowMs ?? Date.now();
+  const log = input.log ?? (() => {});
+  const targetBar = input.klines.find((bar) => bar.time * 1000 === input.barOpenMs) ?? null;
+  const targetBarClose = targetBar?.close ?? 0;
+
+  if (input.entryMode === 'limit') {
+    for (const plan of listRestingPlans(input.db, input.symbol)) {
+      const expired = input.barOpenMs + input.intervalMs > plan.expires_bar_ms;
+      const invalidated = Boolean(
+        targetBar &&
+          (plan.direction === 'long'
+            ? targetBar.close <= plan.invalidation_price
+            : targetBar.close >= plan.invalidation_price),
+      );
+      if (!expired && !invalidated) continue;
+      const reason = expired ? 'TTL' : 'INVALIDATED';
+      const canceled = await input.cancelRestingEntry(plan, reason);
+      if (!canceled) {
+        log(
+          `[plan] ${input.symbol} 撤销限价单 ${plan.entry_client_order_id ?? '-'} 未确认撤销（可能已成交或撤单失败），保留计划等待对账/重试`,
+        );
+        continue;
+      }
+      updatePlan(
+        input.db,
+        plan.id,
+        {
+          state: expired ? 'EXPIRED' : 'INVALIDATED',
+          reason: expired ? 'TTL' : 'INVALIDATED_BEFORE_FILL',
+        },
+        nowMs,
+      );
+      input.onLimitCanceled?.(plan, reason);
+    }
+    const resting = listRestingPlans(input.db, input.symbol);
+    if (resting.length > 0) {
+      return {
+        status: 'SKIP',
+        outcome: 'PLAN_PENDING_LIMIT',
+        detail: `限价单等待成交（计划 #${resting[0]!.id}）`,
+      };
+    }
+    if (input.openPositionsCount > 0) {
+      return {
+        status: 'SKIP',
+        outcome: 'SKIPPED_NO_PLAN',
+        detail: '已有持仓，暂不挂新限价单',
+      };
+    }
+  }
+
+  const lifecycle = evaluatePendingPlans({
+    db: input.db,
+    symbol: input.symbol,
+    timeframe: input.timeframe,
+    intervalMs: input.intervalMs,
+    barOpenMs: input.barOpenMs,
+    klines: input.klines,
+    ttlBars: input.ttlBars,
+    nowMs,
+  });
+  const generated = generatePendingPlan({
+    db: input.db,
+    symbol: input.symbol,
+    timeframe: input.timeframe,
+    intervalMs: input.intervalMs,
+    barOpenMs: input.barOpenMs,
+    barClose: targetBarClose,
+    selection: input.feature.generationPlan ?? null,
+    ttlBars: input.ttlBars,
+    nowMs,
+  });
+  log(
+    `[plan] ${input.symbol} evaluated=${lifecycle.evaluated} triggered=${lifecycle.triggered?.id ?? '-'} ` +
+      `generated=${generated?.inserted ? generated.id : '-'}`,
+  );
+  if (!lifecycle.triggered) {
+    return {
+      status: 'SKIP',
+      outcome: input.feature.ok ? 'PLAN_GENERATED' : 'SKIPPED_NO_PLAN',
+      detail: input.feature.ok
+        ? (generated?.inserted ? `生成冻结计划 #${generated.id}` : '无新计划（等待确认或冷却）')
+        : `${input.feature.code}: ${input.feature.detail}`,
+    };
+  }
+  if (!input.feature.snapshot) {
+    finalizePlan(input.db, lifecycle.triggered.id, { outcome: 'NO_SNAPSHOT' }, nowMs);
+    return {
+      status: 'SKIP',
+      outcome: 'ERROR',
+      detail: '缺少快照，无法执行冻结计划',
+    };
+  }
+  const activePlan = lifecycle.triggered;
+  if (input.entryMode === 'limit' && activePlan.kind !== 'pullback' && activePlan.kind !== 'rebound') {
+    finalizePlan(input.db, activePlan.id, { outcome: 'LIMIT_UNSUPPORTED_KIND' }, nowMs);
+    return {
+      status: 'SKIP',
+      outcome: 'PLAN_GENERATED',
+      detail: `跳过非回踩类计划 ${activePlan.kind}`,
+    };
+  }
+
+  const frozen = planToSelection(activePlan, input.barOpenMs, input.intervalMs);
+  const limitEntryPrice = input.entryMode === 'limit' ? frozen.plan.triggerPrice : null;
+  if (limitEntryPrice !== null) {
+    log(
+      `[plan] ${input.symbol} LIMIT 已确认候选 #${activePlan.id} ${frozen.plan.direction} trigger=${limitEntryPrice} zone=[${activePlan.zone_low},${activePlan.zone_high}]`,
+    );
+  }
+  const executionFeature: Extract<FeatureResult, { ok: true }> = {
+    ok: true,
+    snapshot: input.feature.snapshot,
+    plan: frozen,
+    generationPlan: input.feature.generationPlan ?? null,
+    plans: [frozen],
+    diagnostics: input.feature.diagnostics,
+  };
+  executionFeature.snapshot.workbenchSignals.tradePlan = frozen.plan;
+  executionFeature.snapshot.workbenchSignals.plans = [frozen.plan];
+  executionFeature.snapshot.workbenchSignals.planContext = {
+    planId: frozen.planId,
+    anchorKey: activePlan.anchor_key,
+    generatedBarMs: activePlan.generated_bar_ms,
+    ageBars: frozen.ageBars,
+  };
+  return {
+    status: 'PROCEED',
+    feature: executionFeature,
+    activePlan,
+    limitEntryPrice,
+  };
 }

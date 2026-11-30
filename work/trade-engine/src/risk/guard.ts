@@ -13,7 +13,12 @@
  */
 import type { Db } from '../db/client.ts';
 import type { AiDecision } from '../ai/schema.ts';
-import type { SizeResult, SymbolFilters } from './position-sizer.ts';
+import {
+  roundStopForSide,
+  roundTargetForSide,
+  type SizeResult,
+  type SymbolFilters,
+} from './position-sizer.ts';
 
 export const FINAL_GATE_STATUSES = [
   'EXECUTED',
@@ -92,6 +97,12 @@ export interface GateInput {
   planStopLoss: number;
   planTp1: number;
   markPrice: number;
+  /** 限价模式下计划入场价（缺省按 markPrice 处理）；不得替代 markPrice 做盘口止损锚定校验。 */
+  plannedEntryPrice?: number;
+  /** 往返交易成本率（含双边手续费与滑点，缺省 0）。 */
+  roundTripCostPct?: number;
+  /** 交易所价格最小跳动（传入时先按保守方向规整止损与止盈，再算净 RR 并作为最终止损返回）。 */
+  tickSize?: number;
   atr14: number;
   ai: AiDecision;
   aiFallback: boolean;
@@ -157,7 +168,19 @@ export function liveRiskReward(markPrice: number, stopPrice: number, tp1: number
   return Math.abs(tp1 - markPrice) / risk;
 }
 
-/** 实时盘口 RR_TP1 的硬门槛：低于它即使区间内也不许进场（2026-11-30 由 1.2 下调到 1.0）。 */
+/** 扣完双边手续费与滑点后的净盈亏比。 */
+export function netRiskReward(entryPrice: number, stopPrice: number, tp1: number, roundTripCostPct: number): number {
+  if (!Number.isFinite(entryPrice) || !(entryPrice > 0) || !Number.isFinite(stopPrice) || !Number.isFinite(tp1)) {
+    return 0;
+  }
+  const costPct = Number.isFinite(roundTripCostPct) && roundTripCostPct > 0 ? roundTripCostPct : 0;
+  const cost = entryPrice * costPct;
+  const reward = Math.abs(tp1 - entryPrice) - cost;
+  const risk = Math.abs(entryPrice - stopPrice) + cost;
+  return risk > 0 && reward > 0 ? reward / risk : 0;
+}
+
+/** 实时盘口净 RR_TP1 的硬门槛：扣完双边成本后仍必须 ≥ 1.0。 */
 export const MIN_LIVE_RR_TP1 = 1.0;
 
 export function evaluateGate(input: GateInput): GateVerdict {
@@ -269,38 +292,60 @@ export function evaluateGate(input: GateInput): GateVerdict {
   }
 
   // ── 4. 止损锚定（AI 只能在更保守范围内收紧或沿用）─────────────────
-  const stop = input.planStopLoss;
-  if (!Number.isFinite(stop) || stop <= 0) {
-    codes.push('INVALID_STOP_ANCHOR');
-    return collected(reject('REJECTED_BY_RISK', 'INVALID_STOP_ANCHOR', `工作台止损位非法: ${String(stop)}`));
+  if (!Number.isFinite(input.markPrice) || !(input.markPrice > 0)) {
+    return collected(reject('REJECTED_BY_RISK', 'INVALID_MARK_PRICE', `盘口参考价非法: ${String(input.markPrice)}`));
+  }
+  const hasPlannedEntry = input.plannedEntryPrice !== undefined;
+  const plannedEntry = input.plannedEntryPrice ?? input.markPrice;
+  if (!Number.isFinite(plannedEntry) || !(plannedEntry > 0)) {
+    return collected(reject('REJECTED_BY_RISK', 'INVALID_MARK_PRICE', `计划入场价非法: ${String(input.plannedEntryPrice)}`));
+  }
+  if (!Number.isFinite(input.planStopLoss) || !(input.planStopLoss > 0)) {
+    return collected(reject('REJECTED_BY_RISK', 'INVALID_STOP_ANCHOR', `工作台止损位非法: ${String(input.planStopLoss)}`));
+  }
+  const hasTickSize = input.tickSize !== undefined && Number.isFinite(input.tickSize) && input.tickSize > 0;
+  const stop = hasTickSize ? roundStopForSide(input.planDirection, input.planStopLoss, input.tickSize!) : input.planStopLoss;
+  const tp1 = hasTickSize ? roundTargetForSide(input.planDirection, input.planTp1, input.tickSize!) : input.planTp1;
+  if (!Number.isFinite(stop) || !(stop > 0)) {
+    return collected(reject('REJECTED_BY_RISK', 'INVALID_STOP_ANCHOR', `规整后止损位非法: ${String(stop)}`));
   }
   if (input.planDirection === 'LONG') {
-    if (!(stop < Math.min(input.planEntryMid, input.markPrice))) {
-      codes.push('INVALID_STOP_ANCHOR');
+    if (!(stop < Math.min(input.planEntryMid, input.markPrice, plannedEntry))) {
       return collected(
         reject(
           'REJECTED_BY_RISK',
           'INVALID_STOP_ANCHOR',
-          `LONG 止损 ${stop} 必须低于入场中轴 ${input.planEntryMid} 与标记价 ${input.markPrice}`,
+          `LONG 止损 ${stop} 必须低于入场中轴 ${input.planEntryMid}、盘口价 ${input.markPrice} 与计划入场 ${plannedEntry}`,
         ),
       );
     }
-  } else if (!(stop > Math.max(input.planEntryMid, input.markPrice))) {
-    codes.push('INVALID_STOP_ANCHOR');
+  } else if (!(stop > Math.max(input.planEntryMid, input.markPrice, plannedEntry))) {
     return collected(
       reject(
         'REJECTED_BY_RISK',
         'INVALID_STOP_ANCHOR',
-        `SHORT 止损 ${stop} 必须高于入场中轴 ${input.planEntryMid} 与标记价 ${input.markPrice}`,
+        `SHORT 止损 ${stop} 必须高于入场中轴 ${input.planEntryMid}、盘口价 ${input.markPrice} 与计划入场 ${plannedEntry}`,
       ),
     );
   }
 
-  // ── 5. 追高偏离门 + 实时 RR 门 ──────────────────────────────────────
-  const deviation = entryZoneDeviation(input.planEntryLow, input.planEntryHigh, input.markPrice);
-  const budget = entryDeviationBudget(input.atr14, input.planEntryMid, input.planStopLoss, limits);
+  // ── 5. 追高偏离门 + 扣费后净 RR 门 ─────────────────────────────────
+  const low = Math.min(input.planEntryLow, input.planEntryHigh);
+  const high = Math.max(input.planEntryLow, input.planEntryHigh);
+  const deviation = hasPlannedEntry
+    ? Math.max(
+        entryZoneDeviation(low, high, plannedEntry),
+        input.planDirection === 'LONG'
+          ? input.markPrice < low
+            ? low - input.markPrice
+            : 0
+          : input.markPrice > high
+            ? input.markPrice - high
+            : 0,
+      )
+    : entryZoneDeviation(low, high, input.markPrice);
+  const budget = entryDeviationBudget(input.atr14, input.planEntryMid, stop, limits);
   if (budget > 0 && deviation > budget) {
-    codes.push('SKIPPED_CHASE_LIMIT');
     return collected(
       reject(
         'REJECTED_BY_RISK',
@@ -309,14 +354,16 @@ export function evaluateGate(input: GateInput): GateVerdict {
       ),
     );
   }
-  const liveRr = liveRiskReward(input.markPrice, stop, input.planTp1);
+  const rrEntry = plannedEntry;
+  const roundTripCostPct = input.roundTripCostPct ?? 0;
+  const validTargetSide = input.planDirection === 'LONG' ? tp1 > rrEntry : tp1 < rrEntry;
+  const liveRr = validTargetSide ? netRiskReward(rrEntry, stop, tp1, roundTripCostPct) : 0;
   if (!(liveRr >= MIN_LIVE_RR_TP1)) {
-    codes.push('LOW_RR_LIVE');
     return collected(
       reject(
         'REJECTED_BY_RISK',
         'LOW_RR_LIVE',
-        `实时盘口 RR_TP1=${liveRr.toFixed(3)} < 门槛 ${MIN_LIVE_RR_TP1}（mark=${input.markPrice} SL=${stop} TP1=${input.planTp1}）`,
+        `扣费后净 RR_TP1=${liveRr.toFixed(3)} < 门槛 ${MIN_LIVE_RR_TP1}（entry=${rrEntry} SL=${stop} TP1=${tp1} cost=${roundTripCostPct}）`,
       ),
     );
   }

@@ -341,7 +341,20 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   );
 
   const symbols = enabledSymbols(config.live);
-  const filters = await broker.getSymbolFilters(symbols.map((item) => item.symbol));
+  // exchangeInfo 较大，跨境路由偶发超时；重试 3 次仍失败才交给 systemd。
+  const filters = await (async () => {
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        return await broker.getSymbolFilters(symbols.map((item) => item.symbol));
+      } catch (error) {
+        lastError = error;
+        log(`[boot] 合约过滤器拉取失败 ${attempt}/3: ${(error as Error).message}`);
+        if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 3000));
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  })();
   for (const [symbol, filter] of filters) {
     log(
       `[boot] ${symbol} tick=${filter.tickSize} step=${filter.stepSize} minQty=${filter.minQty} minNotional=${filter.minNotional} status=${filter.status}`,

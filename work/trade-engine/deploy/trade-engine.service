@@ -3,9 +3,9 @@ Description=Trend Workbench AI trade engine (Binance USD-M, LIVE)
 Documentation=https://github.com/dehual957-lab/trend-workbench
 After=network-online.target time-sync.target
 Wants=network-online.target time-sync.target
-# 配置错误时不要无限重启：5 分钟内最多 5 次
-StartLimitIntervalSec=300
-StartLimitBurst=5
+# 交易所网络抖动时允许持续重试：10 分钟内最多 30 次；配置错误仍由日志暴露
+StartLimitIntervalSec=600
+StartLimitBurst=30
 
 [Service]
 Type=simple
@@ -15,7 +15,7 @@ WorkingDirectory=/opt/trend-workbench/work/trade-engine
 EnvironmentFile=/opt/trend-workbench/work/trade-engine/.env
 ExecStart=/usr/bin/node --experimental-strip-types src/index.ts
 Restart=always
-RestartSec=5
+RestartSec=15
 # 优雅退出：SIGINT 会触发末次对账 + 撤兄弟单
 KillSignal=SIGINT
 TimeoutStopSec=30

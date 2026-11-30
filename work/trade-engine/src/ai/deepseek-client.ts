@@ -3,7 +3,7 @@
  *
  * 铁律：
  *   - 标准 OpenAI 兼容端点 ${baseUrl}/chat/completions，原生 fetch，零 SDK。
- *   - 单次请求硬超时 AbortSignal.timeout(timeoutMs)，默认 15 s。
+ *   - 单次请求硬超时（可清理的 AbortController），默认 15 s。
  *   - 网络错误 / HTTP 非 200 / 超时 / Zod 校验失败 → **禁止重试**，记录错误原文，
  *     强制返回安全决策 HOLD；绝不影响已有持仓的保护单（本客户端不碰订单）。
  *   - deepseek-reasoner 这类推理模型自动关闭 temperature 与 response_format，
@@ -97,6 +97,17 @@ interface MessagesResponse {
 
 const ANTHROPIC_VERSION = '2023-06-01';
 
+/**
+ * 可清理的超时信号：AbortSignal.timeout 的计时器在请求结束后仍可能拖住事件循环。
+ * PLAN_FIRST 下 AI 是并行顾问，测试/退出时不能被一个悬空的 90s 计时器挂住。
+ */
+function timeoutSignal(ms: number): { signal: AbortSignal; clear: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), ms);
+  (timer as unknown as { unref?: () => void }).unref?.();
+  return { signal: controller.signal, clear: () => clearTimeout(timer) };
+}
+
 export type DeepSeekApiStyle = 'openai' | 'anthropic';
 
 export function resolveApiStyle(baseUrl: string, requested: 'auto' | 'openai' | 'anthropic' = 'auto'): DeepSeekApiStyle {
@@ -186,14 +197,19 @@ export class DeepSeekClient {
 
   private async postChat(payload: Record<string, unknown>): Promise<{ status: number; text: string; latencyMs: number }> {
     const started = this.options.now();
-    const response = await this.options.fetchImpl(`${this.options.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: this.headers(),
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(this.options.timeoutMs),
-    });
-    const text = await response.text();
-    return { status: response.status, text, latencyMs: this.options.now() - started };
+    const timeout = timeoutSignal(this.options.timeoutMs);
+    try {
+      const response = await this.options.fetchImpl(`${this.options.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify(payload),
+        signal: timeout.signal,
+      });
+      const text = await response.text();
+      return { status: response.status, text, latencyMs: this.options.now() - started };
+    } finally {
+      timeout.clear();
+    }
   }
 
   /** Anthropic Messages 协议（部分企业网关只暴露 /v1/messages）。 */
@@ -219,14 +235,19 @@ export class DeepSeekClient {
     };
     if (this.options.sessionHeader) headers[this.options.sessionHeader] = this.options.sessionId;
     const started = this.options.now();
-    const response = await this.options.fetchImpl(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(this.options.timeoutMs),
-    });
-    const text = await response.text();
-    return { status: response.status, text, latencyMs: this.options.now() - started };
+    const timeout = timeoutSignal(this.options.timeoutMs);
+    try {
+      const response = await this.options.fetchImpl(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: timeout.signal,
+      });
+      const text = await response.text();
+      return { status: response.status, text, latencyMs: this.options.now() - started };
+    } finally {
+      timeout.clear();
+    }
   }
 
   /**

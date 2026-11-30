@@ -302,39 +302,7 @@ function riskReward(entry: number, stop: number, target: number): number {
   return risk > 0 ? Math.abs(target - entry) / risk : 0;
 }
 
-function planFromForecast(forecast: MarketForecast): PlanSelection | null {
-  const direction = forecast.direction === 'long' ? 'LONG' : forecast.direction === 'short' ? 'SHORT' : null;
-  if (!direction) return null;
-  const side = direction === 'LONG' ? forecast.long : forecast.short;
-  if (side.status !== 'ready') return null;
-  const mid = (side.zoneLow + side.zoneHigh) / 2;
-  const tp1 = side.targets[0].price;
-  const tp2 = side.targets[1]?.price ?? null;
-  return {
-    source: 'forecast',
-    planId: side.id,
-    status: 'forecast-ready',
-    priority: 'primary',
-    ageBars: 0,
-    plan: {
-      direction,
-      entryLow: side.zoneLow,
-      entryHigh: side.zoneHigh,
-      stopLoss: side.invalidationPrice,
-      tp1,
-      tp2,
-      rrTp1: riskReward(mid, side.invalidationPrice, tp1),
-      setupType: side.kind,
-      status: 'forecast-ready',
-      priority: 'primary',
-      ageBars: 0,
-    },
-  };
-}
-
-/** 触发后仓位仍受保护，但结构依据超过 24 根即视为陈旧，不再作为入场候选。 */
-const MAX_TRIGGERED_AGE_BARS = 24;
-
+/** 触发后仓位仍受保护；age 只用于提示词参考，不作为丢弃依据。 */
 function planAgeBars(plan: TradePlan, lastIndex: number, lastTimeSec: number): number {
   if (plan.status === 'triggered' && Number.isFinite(plan.triggeredAt)) {
     return Math.max(0, Math.round((lastTimeSec - (plan.triggeredAt as number)) / 3600));
@@ -342,79 +310,43 @@ function planAgeBars(plan: TradePlan, lastIndex: number, lastTimeSec: number): n
   return Math.max(0, lastIndex - plan.generatedIndex);
 }
 
-function planExpired(plan: TradePlan, lastIndex: number, lastTimeSec: number): boolean {
-  const age = planAgeBars(plan, lastIndex, lastTimeSec);
-  // 未触发计划在工作台侧 12 根到期；触发后允许继续持有结构，但超过 24 根不再入场。
-  return plan.status === 'triggered' ? age > MAX_TRIGGERED_AGE_BARS : age > 13;
-}
-
-function statusRank(plan: TradePlan): number {
-  return plan.status === 'triggered' ? 0 : 1;
-}
-
-function priorityRank(plan: TradePlan): number {
-  return plan.priority === 'primary' ? 0 : plan.priority === 'alternative' ? 1 : 2;
-}
-
-function betterForSide(
-  plan: TradePlan,
-  age: number,
-  current: { plan: TradePlan; age: number },
-): boolean {
-  if (statusRank(plan) !== statusRank(current.plan)) return statusRank(plan) < statusRank(current.plan);
-  if (priorityRank(plan) !== priorityRank(current.plan)) return priorityRank(plan) < priorityRank(current.plan);
-  return age < current.age;
-}
-
-function priorityRankValue(priority: string): number {
-  return priority === 'primary' ? 0 : priority === 'alternative' ? 1 : 2;
-}
-
-function rankSelection(selection: PlanSelection, preferDirection: 'long' | 'short' | 'neutral'): number {
-  const direction = selection.plan.direction.toLowerCase();
-  const aligned = preferDirection === 'neutral' || direction === preferDirection ? 0 : 1;
-  const status = selection.status === 'triggered' ? 0 : 1;
-  return status * 100 + aligned * 10 + priorityRankValue(selection.priority);
+function isActivePlan(plan: TradePlan): boolean {
+  return plan.status === 'untriggered' || plan.status === 'triggered';
 }
 
 /**
- * 同时给出多空两侧的最佳候选计划（每侧至多一条），让 AI 在工具给出的真实价位之间选方向，
- * 而不是只审查一个可能与结构方向冲突的计划。
+ * 严格按工作台自己的方向决策选计划：
+ *   - decision.direction 为 neutral（waiting 且无偏向 / conflict / unavailable）→ 不出计划；
+ *   - 有方向时，只取该方向的计划；工具说「方向不明」时不替它挑另一侧。
  */
-export function selectCandidatePlans(
+export function selectCandidatePlan(
   analysis: ReturnType<typeof analyze>,
-  forecast: MarketForecast,
-  options: { preferDirection?: 'long' | 'short' | 'neutral' } = {},
-): PlanSelection[] {
+  _forecast: MarketForecast,
+): PlanSelection | null {
+  const direction = analysis.decision.direction;
+  if (direction !== 'long' && direction !== 'short') return null;
+  const plan = analysis.tradePlans.find((item) => item.side === direction && isActivePlan(item));
+  if (!plan) return null;
   const lastIndex = analysis.input ? analysis.input.count - 1 : 0;
   const lastTimeSec = analysis.input?.lastBar?.time ?? 0;
-  const preferDirection = options.preferDirection ?? analysis.confluence?.higher.direction ?? 'neutral';
-  const active = analysis.tradePlans.filter(
-    (plan) =>
-      (plan.status === 'untriggered' || plan.status === 'triggered') &&
-      !planExpired(plan, lastIndex, lastTimeSec),
-  );
-  const bestBySide = new Map<'long' | 'short', { plan: TradePlan; age: number }>();
-  for (const plan of active) {
-    const age = planAgeBars(plan, lastIndex, lastTimeSec);
-    const current = bestBySide.get(plan.side);
-    if (!current || betterForSide(plan, age, current)) bestBySide.set(plan.side, { plan, age });
-  }
-  const selections = [...bestBySide.values()]
-    .map(({ plan, age }) => planFromTradePlan(plan, age))
-    .filter((selection): selection is PlanSelection => selection !== null);
-  selections.sort((a, b) => {
-    const byRank = rankSelection(a, preferDirection) - rankSelection(b, preferDirection);
-    if (byRank !== 0) return byRank;
-    return a.ageBars - b.ageBars;
-  });
-  if (selections.length > 0) return selections;
-  const forecastPlan = planFromForecast(forecast);
-  return forecastPlan ? [forecastPlan] : [];
+  return planFromTradePlan(plan, planAgeBars(plan, lastIndex, lastTimeSec));
 }
 
-export function selectCandidatePlan(analysis: ReturnType<typeof analyze>, forecast: MarketForecast): PlanSelection | null {
-  return selectCandidatePlans(analysis, forecast)[0] ?? null;
+/** 快照里同时保留多空两侧计划供 AI 顾问参考；工具方向对应的计划排在最前。 */
+export function selectCandidatePlans(analysis: ReturnType<typeof analyze>): PlanSelection[] {
+  const lastIndex = analysis.input ? analysis.input.count - 1 : 0;
+  const lastTimeSec = analysis.input?.lastBar?.time ?? 0;
+  const direction = analysis.decision.direction;
+  const selections = analysis.tradePlans
+    .filter(isActivePlan)
+    .map((plan) => planFromTradePlan(plan, planAgeBars(plan, lastIndex, lastTimeSec)))
+    .filter((selection): selection is PlanSelection => selection !== null);
+  selections.sort((a, b) => {
+    const aPrimary = a.plan.direction.toLowerCase() === direction ? 0 : 1;
+    const bPrimary = b.plan.direction.toLowerCase() === direction ? 0 : 1;
+    return aPrimary - bPrimary;
+  });
+  return selections;
 }
 
 function priceVsCenter(close: number, center: { low: number; high: number } | null): 'ABOVE' | 'INSIDE' | 'BELOW' | 'NONE' {
@@ -555,8 +487,8 @@ export function buildAiFeatureSnapshot(input: BuildFeatureInput): FeatureResult 
   const bookMid = input.book.bestBid > 0 && input.book.bestAsk > 0 ? (input.book.bestBid + input.book.bestAsk) / 2 : close;
   const referencePrice = input.referencePrice && input.referencePrice > 0 ? input.referencePrice : bookMid;
   const higherDirection = higherAnalysis?.decision.biasDirection ?? analysis.confluence?.higher.direction ?? 'neutral';
-  const plans = selectCandidatePlans(analysis, forecast, { preferDirection: higherDirection });
-  const plan = plans[0] ?? null;
+  const plans = selectCandidatePlans(analysis);
+  const plan = selectCandidatePlan(analysis, forecast);
   const atrFromForecast = typeof forecast.atr === 'number' && forecast.atr > 0 ? forecast.atr : null;
   const atr14 = atrFromForecast ?? atr14Of(window);
   const latestStroke = analysis.strokes.filter((stroke) => stroke.confirmed).at(-1) ?? null;

@@ -451,20 +451,14 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
         },
       });
     }
-    // AI 可以在工作台给出的多空两侧计划中选择；只有 AI 的方向对应某一侧计划时才采用该侧价位。
-    const chosenSelection = aiOutcome
-      ? aiOutcome.decision.action === 'LONG'
-        ? feature.plans.find((item) => item.plan.direction === 'LONG') ?? null
-        : aiOutcome.decision.action === 'SHORT'
-          ? feature.plans.find((item) => item.plan.direction === 'SHORT') ?? null
-          : null
-      : null;
-    const selection = chosenSelection ?? feature.plan;
+    // 工作台决定方向：执行计划固定为工具当前方向对应的计划；AI 只能在该计划上执行/缩放/否决。
+    const selection = feature.plan;
     const plan = selection.plan;
-    if (chosenSelection) {
-      log(`[scan] ${symbol} AI 选择 ${chosenSelection.plan.direction} 计划 ${chosenSelection.planId}（status=${chosenSelection.status} age=${chosenSelection.ageBars}）`);
-    } else if (aiOutcome && aiOutcome.decision.action !== 'HOLD') {
-      log(`[scan] ${symbol} AI 方向 ${aiOutcome.decision.action} 没有对应计划，按方向冲突拦截`);
+    if (aiOutcome && aiOutcome.decision.action !== 'HOLD') {
+      const aiDirection = aiOutcome.decision.action === 'LONG' ? 'LONG' : 'SHORT';
+      if (aiDirection !== plan.direction) {
+        log(`[scan] ${symbol} AI 方向 ${aiDirection} 与工作台计划 ${plan.direction} 冲突，按方向冲突拦截`);
+      }
     }
     if (advisory) {
       log(`[scan] ${symbol} PLAN_FIRST 采用工作台计划 ${plan.direction}/${selection.planId}（status=${selection.status} age=${selection.ageBars}），AI 并行评估`);

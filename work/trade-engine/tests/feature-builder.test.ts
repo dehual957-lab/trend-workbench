@@ -102,13 +102,14 @@ function toMarketData(symbol: string, interval: '1h' | '4h', candles: Candle[], 
 }
 
 test('快照里每个工作台字段都能用 lib 原函数在同一条 K 线上复算（100% 一致）', () => {
-  const { result, klines, bars4 } = build(860);
+  const targetIndex = 998;
+  const { result, klines, bars4 } = build(targetIndex);
   assert.equal(result.ok, true, result.ok ? '' : `${result.code}: ${result.detail}`);
   if (!result.ok) return;
   const snapshot = result.snapshot;
-  const target = klines[860]!;
+  const target = klines[targetIndex]!;
   const windowBars = 800;
-  const window = klines.slice(861 - windowBars, 861);
+  const window = klines.slice(targetIndex + 1 - windowBars, targetIndex + 1);
   assert.equal(window[0]!.time, result.diagnostics.windowStartTime);
   assert.equal(window.at(-1)!.time, result.diagnostics.windowEndTime);
 
@@ -162,6 +163,7 @@ test('快照里每个工作台字段都能用 lib 原函数在同一条 K 线上
   assert.equal(snapshot.workbenchSignals.plans[0]!.direction, chosen!.plan.direction);
   assert.ok(snapshot.workbenchSignals.macd.hist3.length <= 3);
   assert.equal(snapshot.workbenchSignals.tradePlan!.direction, chosen!.plan.direction);
+  assert.equal(snapshot.workbenchSignals.tradePlan!.direction.toLowerCase(), analysis.decision.direction);
   assert.equal(snapshot.workbenchSignals.tradePlan!.entryLow, round(chosen!.plan.entryLow, 8));
   assert.equal(snapshot.workbenchSignals.tradePlan!.entryHigh, round(chosen!.plan.entryHigh, 8));
   assert.equal(snapshot.workbenchSignals.tradePlan!.stopLoss, round(chosen!.plan.stopLoss, 8));
@@ -183,14 +185,21 @@ test('快照里每个工作台字段都能用 lib 原函数在同一条 K 线上
   assert.ok(result.diagnostics.higherBars >= 35);
 });
 
+test('工作台方向不明确（waiting 中性 / conflict / unavailable）→ NO_DIRECTION，不自行挑一侧', () => {
+  const { result } = build(860);
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.code, 'NO_DIRECTION');
+});
+
 test('无未来函数：把输入截断到目标 K 线之前，得到的快照完全相同', () => {
-  const full = build(860);
+  const targetIndex = 998;
+  const full = build(targetIndex);
   assert.equal(full.result.ok, true);
-  const target = full.klines[860]!;
+  const target = full.klines[targetIndex]!;
   const truncated = buildAiFeatureSnapshot({
     symbol: SYMBOL,
     closedBarTimeMs: target.time * 1000,
-    candles1h: full.klines.slice(0, 861),
+    candles1h: full.klines.slice(0, targetIndex + 1),
     candles4h: full.bars4,
     book: { bestBid: target.close, bestAsk: target.close },
     fundingRate8h: 0.0001,

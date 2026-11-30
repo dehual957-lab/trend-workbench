@@ -120,6 +120,13 @@ export function parseAiDecision(rawText: string): AiParseResult {
     return { ok: false, code: 'SCHEMA_MISMATCH', message: 'JSON 顶层不是对象', raw: candidate.slice(0, 800) };
   }
 
+  // reasoning 只是解释性字段，模型偶尔会写到 400 字以上；整条作废等于丢掉一次真实决策，
+  // 这里按上限截断后继续校验，其余字段仍受严格 schema 约束。
+  const record = parsed as Record<string, unknown>;
+  if (typeof record.reasoning === 'string' && record.reasoning.length > 400) {
+    record.reasoning = `${record.reasoning.slice(0, 399)}…`;
+  }
+
   const allowed = new Set(Object.keys(AiDecisionSchema.shape));
   const unexpected = Object.keys(parsed as Record<string, unknown>).filter((key) => !allowed.has(key));
   if (unexpected.length > 0) {

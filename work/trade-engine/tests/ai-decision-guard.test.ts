@@ -239,6 +239,15 @@ test('完全没有 JSON → HOLD', async () => {
   );
 });
 
+test('reasoning 超过 400 字：截断后仍按有效决策解析', () => {
+  const parsed = parseAiDecision(JSON.stringify(validDecision({ reasoning: '结'.repeat(500) })));
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.ok(parsed.decision.reasoning.length <= 400);
+    assert.ok(parsed.decision.reasoning.endsWith('…'));
+  }
+});
+
 test('幻觉字段（模型想自己定止损/杠杆）→ HOLD', async () => {
   await withUpstream(
     (_body, res) => {

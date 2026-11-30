@@ -164,6 +164,7 @@ test('快照里每个工作台字段都能用 lib 原函数在同一条 K 线上
   assert.ok(snapshot.workbenchSignals.macd.hist3.length <= 3);
   assert.equal(snapshot.workbenchSignals.tradePlan!.direction, chosen!.plan.direction);
   assert.equal(snapshot.workbenchSignals.tradePlan!.direction.toLowerCase(), analysis.decision.direction);
+  assert.equal(result.plan.status, 'triggered');
   assert.equal(snapshot.workbenchSignals.tradePlan!.entryLow, round(chosen!.plan.entryLow, 8));
   assert.equal(snapshot.workbenchSignals.tradePlan!.entryHigh, round(chosen!.plan.entryHigh, 8));
   assert.equal(snapshot.workbenchSignals.tradePlan!.stopLoss, round(chosen!.plan.stopLoss, 8));

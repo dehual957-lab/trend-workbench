@@ -317,7 +317,8 @@ function isActivePlan(plan: TradePlan): boolean {
 /**
  * 严格按工作台自己的方向决策选计划：
  *   - decision.direction 为 neutral（waiting 且无偏向 / conflict / unavailable）→ 不出计划；
- *   - 有方向时，只取该方向的计划；工具说「方向不明」时不替它挑另一侧。
+ *   - 有方向时，只取该方向**已触发**的计划（triggered 才是「K 线收盘确认」）；
+ *   - untriggered 只作为快照上下文，不作为入场候选。
  */
 export function selectCandidatePlan(
   analysis: ReturnType<typeof analyze>,
@@ -325,7 +326,7 @@ export function selectCandidatePlan(
 ): PlanSelection | null {
   const direction = analysis.decision.direction;
   if (direction !== 'long' && direction !== 'short') return null;
-  const plan = analysis.tradePlans.find((item) => item.side === direction && isActivePlan(item));
+  const plan = analysis.tradePlans.find((item) => item.side === direction && item.status === 'triggered');
   if (!plan) return null;
   const lastIndex = analysis.input ? analysis.input.count - 1 : 0;
   const lastTimeSec = analysis.input?.lastBar?.time ?? 0;

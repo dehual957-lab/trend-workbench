@@ -40,7 +40,11 @@ await copyFile(path.join(here,'history-cache.mjs'),path.join(app,'history-cache.
 await copyFile(path.join(here,'engine-status.mjs'),path.join(app,'engine-status.mjs'));
 await copyFile(path.join(here,'engine-proxy.mjs'),path.join(app,'engine-proxy.mjs'));
 await copyFile(path.join(here,'remote-access.mjs'),path.join(app,'remote-access.mjs'));
-await writeFile(path.join(app,'public/index.html'),`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><meta name="theme-color" content="#ffffff"><script>${themeInitScript}</script><title>趋势判断工作台</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/style.css"></head><body><div id="root"></div><noscript>请在此独立窗口中启用 JavaScript。</noscript><script type="module" src="/app.js"></script></body></html>`);
+const appJsBuffer=await readFile(path.join(app,'public/app.js'));
+const styleCssBuffer=await readFile(path.join(app,'public/style.css'));
+const appHash=createHash('sha256').update(appJsBuffer).digest('hex').slice(0,12);
+const styleHash=createHash('sha256').update(styleCssBuffer).digest('hex').slice(0,12);
+await writeFile(path.join(app,'public/index.html'),`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><meta name="theme-color" content="#ffffff"><script>${themeInitScript}</script><title>趋势判断工作台</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/style.css?v=${styleHash}"></head><body><div id="root"></div><noscript>请在此独立窗口中启用 JavaScript。</noscript><script type="module" src="/app.js?v=${appHash}"></script></body></html>`);
 const serverSource=(await readFile(path.join(here,'server.mjs'),'utf8')).replace('VERSION_FROM_PACKAGE', version);
 const placeholder="const buildId='unpackaged';";
 if(!serverSource.includes(placeholder))throw new Error('Missing desktop release identifier');

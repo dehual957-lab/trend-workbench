@@ -66,6 +66,7 @@ function singleSymbolConfig(dir: string): string {
   // 混沌用例验证执行/故障链路（单次扫描即下单）；冻结生命周期的确认时序由专测覆盖。
   (base as Record<string, unknown>).planLifecycle = false;
   (base as Record<string, unknown>).entryMode = 'market';
+  (base as Record<string, unknown>).counterTrendGuard = false;
   const file = path.join(dir, 'ai-live.chaos.json');
   fs.writeFileSync(file, JSON.stringify(base, null, 2), 'utf8');
   return file;

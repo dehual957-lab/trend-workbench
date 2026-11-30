@@ -58,6 +58,8 @@ export const LiveConfigFileSchema = z.object({
   aiTriggerMode: z.enum(['trigger', 'everyBar']).default('trigger'),
   /** market：收盘确认后市价入场；limit：在入场区（触发价）挂限价单等待成交。 */
   entryMode: z.enum(['market', 'limit']).default('market'),
+  /** 计划方向与 4h 高周期方向相反时直接跳过（作者原则：不要与大趋势反着干）。 */
+  counterTrendGuard: z.boolean().default(true),
   entryDeviation: z.object({
     atrMultiplier: z.number().gt(0),
     stopDistanceMultiplier: z.number().gt(0),

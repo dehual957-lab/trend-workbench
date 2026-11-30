@@ -35,6 +35,7 @@ import {
 } from './scanner/plan-store.ts';
 import { StaleGuard, expectedLatestClosedBarOpenMs } from './scanner/stale-guard.ts';
 import { fetchTakerFlow } from './scanner/taker-flow.ts';
+import { isCounterHigherTrend } from './scanner/counter-trend.ts';
 import { BarScheduler, isCatchUpBar } from './scanner/scheduler.ts';
 import { KlineFeed } from './scanner/market-feed.ts';
 import { RiskLedger, evaluateGate, gateLimitsFrom } from './risk/guard.ts';
@@ -712,6 +713,28 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
 
     if (!feature.ok) {
       return { symbol, outcome: 'SKIPPED_NO_PLAN', decisionId: null, gateStatus: null, detail: `${feature.code}: ${feature.detail}` };
+    }
+
+    // 作者原则：不要与大趋势反着干。4h 反向时直接跳过，连 AI 都不调用。
+    const higherDirection = feature.snapshot.workbenchSignals.higherDirection;
+    const planDirection = feature.plan.plan.direction;
+    if (config.live.counterTrendGuard && isCounterHigherTrend(planDirection, higherDirection)) {
+      if (activePlan) finalizePlan(db, activePlan.id, { outcome: 'COUNTER_HIGHER_TREND' }, Date.now());
+      insertEngineEvent(db, {
+        atMs: Date.now(),
+        traceId,
+        kind: 'COUNTER_TREND_SKIPPED',
+        symbol,
+        detail: { plan: planDirection, higher: higherDirection },
+      });
+      log(`[scan] ${symbol} 计划 ${planDirection} 与 4h 趋势 ${higherDirection} 相反，跳过`);
+      return {
+        symbol,
+        outcome: 'SKIPPED_NO_PLAN',
+        decisionId: null,
+        gateStatus: null,
+        detail: `COUNTER_HIGHER_TREND: plan=${planDirection} higher=${higherDirection}`,
+      };
     }
 
     // 契约 §3.2 前置预过滤已通过，才允许花 DeepSeek 的钱

@@ -19,6 +19,7 @@
   "planTtlBars": 12,
   "stopCooldownBars": 4,
   "aiTriggerMode": "trigger",
+  "entryMode": "limit",
   "entryDeviation": {
     "atrMultiplier": 0.25,
     "stopDistanceMultiplier": 0.25

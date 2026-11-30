@@ -553,6 +553,18 @@ export class BinanceFuturesBroker implements BrokerAdapter {
       newOrderRespType: 'RESULT',
     };
     if (request.reduceOnly) params.reduceOnly = 'true';
+    if (request.type === 'LIMIT') {
+      if (!(request.price !== undefined && request.price > 0)) {
+        throw new BrokerError({
+          kind: 'EXCHANGE',
+          code: -1102,
+          httpStatus: 400,
+          message: 'LIMIT 单缺少有效委托价',
+        });
+      }
+      params.price = request.price;
+      params.timeInForce = 'GTC';
+    }
     const raw = await this.request<Record<string, unknown>>('POST', '/fapi/v1/order', params, { signed: true });
     return normalizeOrder(raw);
   }

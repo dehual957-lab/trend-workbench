@@ -113,6 +113,23 @@ export type ExecuteStatus =
   | 'PAUSED_BEFORE_SUBMIT'
   | 'FAILED';
 
+export type LimitEntryStatus =
+  | 'ENTRY_PENDING'
+  | 'ENTRY_FILLED_PROTECTED'
+  | 'ENTRY_FILLED_FAILED'
+  | 'ENTRY_NOT_PLACED'
+  | 'DUPLICATE_SUPPRESSED'
+  | 'PAUSED_BEFORE_SUBMIT';
+
+export interface LimitEntryOutcome {
+  status: LimitEntryStatus;
+  intentId: number | null;
+  clientOrderId: string;
+  exchangeOrderId: string | null;
+  errors: string[];
+  detail: string;
+}
+
 export interface ExecuteOutcome {
   status: ExecuteStatus;
   intentId: number | null;
@@ -253,6 +270,17 @@ export class ExecutionEngine {
       };
     }
 
+    return this.completeEntryFill(intentId, request, cid, entry, errors);
+  }
+
+  /** 入场成交后的公共收尾：落成交、挂保护单、紧急平仓。市价与限价共用。 */
+  private async completeEntryFill(
+    intentId: number,
+    request: ExecuteRequest,
+    cid: string,
+    entry: OrderSnapshot,
+    errors: string[],
+  ): Promise<ExecuteOutcome> {
     const filledQty = entry.executedQty;
     let resolvedEntry = entry;
     if (!(resolvedEntry.avgPrice > 0) && resolvedEntry.executedQty > 0) {
@@ -318,6 +346,117 @@ export class ExecutionEngine {
       errors,
       detail: `入场 ${filledQty}@${avgPrice}，保护单已全部挂上`,
     };
+  }
+
+  /**
+   * 在入场区挂 LIMIT 单（不立即挂保护单）：成交由对账器采纳后补保护。
+   * 返回 ENTRY_PENDING 表示已挂单等待；若立即成交则直接走完保护流程。
+   */
+  async submitLimitEntry(request: ExecuteRequest, limitPrice: number): Promise<LimitEntryOutcome> {
+    const errors: string[] = [];
+    const cid = entryClientOrderId(request.symbol, request.barSec, request.direction);
+    const existing = findIntentByClientOrderId(this.db, cid);
+    if (existing) {
+      return {
+        status: 'DUPLICATE_SUPPRESSED',
+        intentId: existing.id,
+        clientOrderId: cid,
+        exchangeOrderId: null,
+        errors,
+        detail: `clientOrderId ${cid} 已存在（state=${existing.state}）`,
+      };
+    }
+    const gate = this.guardBeforeSubmit?.();
+    if (gate && !gate.ok) {
+      return {
+        status: 'PAUSED_BEFORE_SUBMIT',
+        intentId: null,
+        clientOrderId: cid,
+        exchangeOrderId: null,
+        errors,
+        detail: `提交前闸门拦截：${gate.reason ?? 'manual pause / kill requested'}`,
+      };
+    }
+    const intentId = this.writeAheadIntent({ ...request, markPrice: limitPrice }, cid);
+    if (intentId === null) {
+      return {
+        status: 'DUPLICATE_SUPPRESSED',
+        intentId: null,
+        clientOrderId: cid,
+        exchangeOrderId: null,
+        errors,
+        detail: `并发写入冲突：${cid}`,
+      };
+    }
+    const side = ENTRY_SIDE(request.direction);
+    let order: OrderSnapshot | null = null;
+    try {
+      order = await this.broker.createOrder({
+        symbol: request.symbol,
+        side,
+        type: 'LIMIT',
+        quantity: request.qty,
+        clientOrderId: cid,
+        price: limitPrice,
+      });
+    } catch (error) {
+      const message = describeError(error);
+      errors.push(message);
+      if (isUnknownOutcomeError(error)) {
+        const found = await this.queryOrderSafe(request.symbol, cid, errors);
+        order = found ?? null;
+      }
+      if (!order) {
+        this.markEntryFailed(intentId, cid, message);
+        return { status: 'ENTRY_NOT_PLACED', intentId, clientOrderId: cid, exchangeOrderId: null, errors, detail: message };
+      }
+    }
+    updateBrokerOrderByClientId(
+      this.db,
+      cid,
+      { exchangeOrderId: order.exchangeOrderId, status: order.status },
+      this.clock(),
+    );
+    this.log(
+      `[engine] LIMIT 挂单 ${request.symbol} ${request.direction} qty=${request.qty} price=${limitPrice} cid=${cid} status=${order.status}`,
+    );
+    if (order.executedQty > 0) {
+      const filled = await this.completeEntryFill(intentId, request, cid, order, errors);
+      return {
+        status: filled.status === 'PROTECTED' ? 'ENTRY_FILLED_PROTECTED' : 'ENTRY_FILLED_FAILED',
+        intentId,
+        clientOrderId: cid,
+        exchangeOrderId: order.exchangeOrderId,
+        errors,
+        detail: filled.detail,
+      };
+    }
+    return {
+      status: 'ENTRY_PENDING',
+      intentId,
+      clientOrderId: cid,
+      exchangeOrderId: order.exchangeOrderId,
+      errors,
+      detail: `限价 ${limitPrice} 已挂，等待成交`,
+    };
+  }
+
+  /** 撤销未成交的入场限价单（TTL/失效/暂停）。 */
+  async cancelEntry(intentId: number, symbol: string, clientOrderId: string, reason: string): Promise<boolean> {
+    try {
+      await this.broker.cancelOrder(symbol, clientOrderId);
+    } catch (error) {
+      const message = describeError(error);
+      // -2011 已撤销 / 已成交 都视为不可撤；继续更新本地状态
+      if (!/Unknown order|-2011|Order does not exist/i.test(message)) {
+        this.log(`[engine] 撤单失败 ${clientOrderId}: ${message}`);
+        return false;
+      }
+    }
+    updateIntent(this.db, intentId, { state: 'CANCELED' }, this.clock());
+    updateBrokerOrderByClientId(this.db, clientOrderId, { status: 'CANCELED' }, this.clock());
+    this.log(`[engine] 入场限价单已撤销 ${clientOrderId}（${reason}）`);
+    return true;
   }
 
   // ── I1：Write-Ahead ──────────────────────────────────────────────────

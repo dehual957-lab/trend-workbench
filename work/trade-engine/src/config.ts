@@ -56,6 +56,8 @@ export const LiveConfigFileSchema = z.object({
   stopCooldownBars: z.number().int().min(0).max(48).default(4),
   /** 预留：当前实现仅在 gate 放行后调用 AI；'everyBar' 尚未启用。 */
   aiTriggerMode: z.enum(['trigger', 'everyBar']).default('trigger'),
+  /** market：收盘确认后市价入场；limit：在入场区（触发价）挂限价单等待成交。 */
+  entryMode: z.enum(['market', 'limit']).default('market'),
   entryDeviation: z.object({
     atrMultiplier: z.number().gt(0),
     stopDistanceMultiplier: z.number().gt(0),

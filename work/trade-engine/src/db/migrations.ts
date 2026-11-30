@@ -12,7 +12,7 @@
  */
 import type { Db } from './client.ts';
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export const CORE_TABLES = [
   'ai_decisions',
@@ -333,6 +333,8 @@ export function migrate(db: Db, options: { nowMs?: number } = {}): MigrationRepo
   addColumnIfMissing(db, 'engine_health', 'manual_pause', 'manual_pause INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'engine_health', 'pause_reason', 'pause_reason TEXT');
   addColumnIfMissing(db, 'engine_health', 'paused_at_ms', 'paused_at_ms INTEGER');
+  addColumnIfMissing(db, 'pending_plans', 'entry_client_order_id', 'entry_client_order_id TEXT');
+  addColumnIfMissing(db, 'pending_plans', 'entry_intent_id', 'entry_intent_id INTEGER');
   if (before < SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
 
   // 心跳单行必须存在，否则任何地方读 engine_health 都要处理 undefined。

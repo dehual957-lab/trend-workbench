@@ -27,6 +27,9 @@ export interface PendingPlanRow {
   reason: string | null;
   decision_id: number | null;
   intent_id: number | null;
+  /** 限价入场：已挂出的委托单号与意图 id（为空表示尚未挂单）。 */
+  entry_client_order_id: string | null;
+  entry_intent_id: number | null;
   created_at_ms: number;
   updated_at_ms: number;
 }
@@ -57,6 +60,8 @@ export interface PlanPatch {
   reason?: string | null;
   decisionId?: number | null;
   intentId?: number | null;
+  entryClientOrderId?: string | null;
+  entryIntentId?: number | null;
   observedBars?: number;
   lastEvaluatedBarMs?: number;
   lastClose?: number;
@@ -133,6 +138,40 @@ export function listPlanByAnchor(db: Db, anchorKey: string): PendingPlanRow | un
   return db.get<PendingPlanRow>('SELECT * FROM pending_plans WHERE anchor_key = ?', [anchorKey]);
 }
 
+export function getPlanById(db: Db, id: number): PendingPlanRow | undefined {
+  return db.get<PendingPlanRow>('SELECT * FROM pending_plans WHERE id = ?', [id]);
+}
+
+/** 已挂出限价单、等待成交的计划（不受 TTL 过滤，便于撤单/收尾）。 */
+export function listRestingPlans(db: Db, symbol: string): PendingPlanRow[] {
+  return db.all<PendingPlanRow>(
+    "SELECT * FROM pending_plans WHERE symbol = ? AND state = 'PENDING' AND entry_client_order_id IS NOT NULL ORDER BY id ASC",
+    [symbol],
+  );
+}
+
+export function findPlanByEntryClientOrderId(db: Db, clientOrderId: string): PendingPlanRow | undefined {
+  return db.get<PendingPlanRow>('SELECT * FROM pending_plans WHERE entry_client_order_id = ?', [clientOrderId]);
+}
+
+export function markPlanEntryPlaced(
+  db: Db,
+  planId: number,
+  clientOrderId: string,
+  intentId: number,
+  nowMs: number,
+): void {
+  updatePlan(db, planId, { entryClientOrderId: clientOrderId, entryIntentId: intentId }, nowMs);
+}
+
+/** 限价单成交后把计划置 CONSUMED（对账器采纳成交时调用）。 */
+export function markPlanConsumedByClientOrderId(db: Db, clientOrderId: string, nowMs: number): void {
+  db.run(
+    "UPDATE pending_plans SET state = 'CONSUMED', updated_at_ms = ? WHERE entry_client_order_id = ? AND state = 'PENDING'",
+    [nowMs, clientOrderId],
+  );
+}
+
 export function updatePlan(db: Db, id: number, patch: PlanPatch, nowMs: number): void {
   const sets: string[] = [];
   const params: Array<string | number | null> = [];
@@ -151,6 +190,14 @@ export function updatePlan(db: Db, id: number, patch: PlanPatch, nowMs: number):
   if (patch.intentId !== undefined) {
     sets.push('intent_id = ?');
     params.push(patch.intentId);
+  }
+  if (patch.entryClientOrderId !== undefined) {
+    sets.push('entry_client_order_id = ?');
+    params.push(patch.entryClientOrderId);
+  }
+  if (patch.entryIntentId !== undefined) {
+    sets.push('entry_intent_id = ?');
+    params.push(patch.entryIntentId);
   }
   if (patch.observedBars !== undefined) {
     sets.push('observed_bars = ?');

@@ -5,7 +5,7 @@
 import type { Candle } from '../../../chan-market/lib/market-types.ts';
 
 export type OrderSide = 'BUY' | 'SELL';
-export type OrderType = 'MARKET' | 'STOP_MARKET' | 'TAKE_PROFIT_MARKET';
+export type OrderType = 'MARKET' | 'LIMIT' | 'STOP_MARKET' | 'TAKE_PROFIT_MARKET';
 export type WorkingType = 'MARK_PRICE' | 'CONTRACT_PRICE';
 export type PositionSideMode = 'ONE_WAY' | 'HEDGE';
 
@@ -135,6 +135,8 @@ export interface CreateOrderRequest {
   quantity: number;
   clientOrderId: string;
   reduceOnly?: boolean;
+  /** LIMIT 单的委托价 */
+  price?: number;
   stopPrice?: number;
   workingType?: WorkingType;
   priceProtect?: boolean;

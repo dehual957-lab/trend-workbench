@@ -292,6 +292,40 @@ export class MockBinanceServer {
   private evaluateTriggers(): void {
     for (const order of this.state.orders) {
       if (order.status !== 'NEW') continue;
+      if (order.type === 'LIMIT') {
+        const mark = this.markPrice(order.symbol);
+        const triggered = order.side === 'BUY' ? mark <= order.price : mark >= order.price;
+        if (!triggered) continue;
+        const config = this.symbols.find((item) => item.symbol === order.symbol);
+        if (!config) continue;
+        if (order.reduceOnly) {
+          const position = this.positionOf(order.symbol);
+          const closable = order.side === 'SELL' ? Math.max(0, position.positionAmt) : Math.max(0, -position.positionAmt);
+          const qty = Math.min(order.origQty, closable);
+          if (qty <= 0) {
+            order.status = 'EXPIRED';
+            order.updateTime = Date.now();
+            continue;
+          }
+          order.status = 'FILLED';
+          order.executedQty = qty;
+          order.avgPrice = order.price;
+          order.filledAtMs = Date.now();
+          order.updateTime = Date.now();
+          this.applyFill(order, qty, order.price);
+          continue;
+        }
+        const rawFill = order.origQty * this.state.config.fillFraction;
+        const fillQty = floorToStep(rawFill, config.stepSize);
+        if (fillQty <= 0) continue;
+        order.status = fillQty >= order.origQty - 1e-12 ? 'FILLED' : 'PARTIALLY_FILLED';
+        order.executedQty = fillQty;
+        order.avgPrice = order.price;
+        order.filledAtMs = Date.now();
+        order.updateTime = Date.now();
+        this.applyFill(order, fillQty, order.price);
+        continue;
+      }
       if (order.type !== 'STOP_MARKET' && order.type !== 'TAKE_PROFIT_MARKET') continue;
       const mark = this.markPrice(order.symbol);
       const triggered =
@@ -640,6 +674,10 @@ export class MockBinanceServer {
     const clientOrderId = params.get('newClientOrderId') ?? `auto-${this.orderSeq}`;
     const reduceOnly = params.get('reduceOnly') === 'true';
     const stopPrice = Number(params.get('stopPrice') ?? '0');
+    const limitPrice = Number(params.get('price') ?? '0');
+    if (type === 'LIMIT' && !(limitPrice > 0)) {
+      return this.json(res, 400, { code: -1102, msg: 'Mandatory parameter price was not sent' });
+    }
     const workingType = params.get('workingType');
 
     const duplicate = this.state.orders.find((order) => order.clientOrderId === clientOrderId);
@@ -682,7 +720,7 @@ export class MockBinanceServer {
       origQty: quantity,
       executedQty: 0,
       avgPrice: 0,
-      price: 0,
+      price: type === 'LIMIT' ? limitPrice : 0,
       stopPrice,
       reduceOnly,
       workingType: workingType ?? null,

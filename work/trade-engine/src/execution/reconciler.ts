@@ -24,6 +24,8 @@ import type { BrokerAdapter, ExchangeSymbolFilters, OrderSnapshot, PositionSnaps
 import type { ExecutionEngine } from './engine.ts';
 import { describeError } from './engine.ts';
 import { baseOfClientOrderId, nextStopLossRepairRevision } from './order-ids.ts';
+import { findPlanByEntryClientOrderId, markPlanConsumedByClientOrderId, updatePlan } from '../scanner/plan-store.ts';
+import { insertEngineEvent, systemTraceId } from '../db/audit.ts';
 import type { TpMode } from '../ai/schema.ts';
 
 export { baseOfClientOrderId } from './order-ids.ts';
@@ -32,6 +34,8 @@ export interface ReconcileIssue {
   kind:
     | 'ENTRY_NOT_FOUND'
     | 'ENTRY_PENDING'
+    | 'ENTRY_PENDING_LIMIT'
+    | 'ENTRY_CANCELLED_PAUSED'
     | 'ADOPTED_ENTRY'
     | 'POSITION_WITHOUT_STOP'
     | 'STOP_BREACHED_FLATTEN'
@@ -303,6 +307,38 @@ export class Reconciler {
         return;
       }
       if (order.executedQty <= 0) {
+        if (order.type === 'LIMIT') {
+          const health = getHealth(this.db);
+          const killed =
+            Number(this.db.get<{ v: number }>('SELECT COALESCE(MAX(global_killed),0) AS v FROM risk_daily_state')?.v ?? 0) === 1;
+          if (Number(health.manual_pause) === 1 || killed) {
+            const cancelled = await this.safeCancel(intent.symbol, intent.client_order_id, issues);
+            if (cancelled) {
+              updateIntent(this.db, intent.id, { state: 'CANCELED' }, this.clock());
+              updateBrokerOrderByClientId(this.db, intent.client_order_id, { status: 'CANCELED' }, this.clock());
+              const plan = findPlanByEntryClientOrderId(this.db, intent.client_order_id);
+              if (plan) updatePlan(this.db, plan.id, { state: 'MISSED', reason: 'PAUSED_OR_KILLED' }, this.clock());
+              issues.push({
+                kind: 'ENTRY_CANCELLED_PAUSED',
+                symbol: intent.symbol,
+                intentId: intent.id,
+                detail: `暂停/熔断后撤销未成交限价单 ${intent.client_order_id}`,
+                resolution: '已撤销，等待人工恢复',
+                blocking: false,
+              });
+            }
+            return;
+          }
+          issues.push({
+            kind: 'ENTRY_PENDING_LIMIT',
+            symbol: intent.symbol,
+            intentId: intent.id,
+            detail: `限价入场单 ${order.clientOrderId} 等待成交（price=${order.price} status=${order.status}）`,
+            resolution: '保持等待；TTL/失效/暂停时撤销',
+            blocking: false,
+          });
+          return;
+        }
         issues.push({
           kind: 'ENTRY_PENDING',
           symbol: intent.symbol,
@@ -327,6 +363,28 @@ export class Reconciler {
         this.clock(),
       );
       counters.onAdopted();
+      markPlanConsumedByClientOrderId(this.db, intent.client_order_id, this.clock());
+      insertEngineEvent(this.db, {
+        atMs: this.clock(),
+        traceId: systemTraceId('ORDER_FILLED', this.clock()),
+        kind: 'ORDER_SUBMITTED',
+        symbol: intent.symbol,
+        decisionId: intent.decision_id,
+        intentId: intent.id,
+        detail: {
+          status: 'FILLED',
+          filledQty: order.executedQty,
+          avgEntryPrice: avg,
+          stopLossOrderId: null,
+          tpOrders: [],
+          detail: '限价入场成交，正在补挂保护单',
+        },
+      });
+      await this.alert(
+        'INFO',
+        `实盘下单 ${intent.symbol}`,
+        `限价入场成交 ${order.executedQty}@${avg}，正在补挂止损/止盈`,
+      );
       issues.push({
         kind: 'ADOPTED_ENTRY',
         symbol: intent.symbol,

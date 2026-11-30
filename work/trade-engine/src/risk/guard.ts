@@ -95,6 +95,8 @@ export interface GateInput {
   atr14: number;
   ai: AiDecision;
   aiFallback: boolean;
+  /** 默认 AI_VETO；PLAN_FIRST 时 AI 只是顾问，不参与否决。 */
+  policy?: 'AI_VETO' | 'PLAN_FIRST';
   /** 人工暂停：独立于行情健康，避免暂停被误记为 FEED_STALE。 */
   manualPause?: boolean;
   health: HealthState;
@@ -165,31 +167,34 @@ export function evaluateGate(input: GateInput): GateVerdict {
     return { status: detail.status, reason: detail.code, detail: detail.detail, codes, sizing: null, stopPrice: null };
   };
 
-  // ── 1. AI 层 ────────────────────────────────────────────────────────
-  if (input.aiFallback) {
-    return collected(reject('AI_FALLBACK_HOLD', 'AI_FALLBACK', 'DeepSeek 调用失败/输出非法，强制降级 HOLD'));
-  }
-  if (input.ai.action === 'HOLD') {
-    return collected(reject('VETOED_BY_AI', 'AI_VETO_HOLD', `AI 主动否决（confidence=${input.ai.confidence}）`));
-  }
-  const aiDirection = input.ai.action === 'LONG' ? 'LONG' : 'SHORT';
-  if (aiDirection !== input.planDirection) {
-    return collected(
-      reject(
-        'REJECTED_BY_RISK',
-        'DIRECTION_CONFLICT',
-        `AI 输出 ${aiDirection} 与工作台候选计划 ${input.planDirection} 相反（禁止反向瞎猜）`,
-      ),
-    );
-  }
-  if (!(input.ai.confidence >= input.limits.minConfidence)) {
-    return collected(
-      reject(
-        'REJECTED_BY_RISK',
-        'LOW_CONFIDENCE',
-        `confidence ${input.ai.confidence} < 门槛 ${input.limits.minConfidence}`,
-      ),
-    );
+  // ── 1. AI 层（仅 AI_VETO；PLAN_FIRST 下 AI 是异步顾问，不参与裁决）────
+  const aiVeto = (input.policy ?? 'AI_VETO') === 'AI_VETO';
+  if (aiVeto) {
+    if (input.aiFallback) {
+      return collected(reject('AI_FALLBACK_HOLD', 'AI_FALLBACK', 'DeepSeek 调用失败/输出非法，强制降级 HOLD'));
+    }
+    if (input.ai.action === 'HOLD') {
+      return collected(reject('VETOED_BY_AI', 'AI_VETO_HOLD', `AI 主动否决（confidence=${input.ai.confidence}）`));
+    }
+    const aiDirection = input.ai.action === 'LONG' ? 'LONG' : 'SHORT';
+    if (aiDirection !== input.planDirection) {
+      return collected(
+        reject(
+          'REJECTED_BY_RISK',
+          'DIRECTION_CONFLICT',
+          `AI 输出 ${aiDirection} 与工作台候选计划 ${input.planDirection} 相反（禁止反向瞎猜）`,
+        ),
+      );
+    }
+    if (!(input.ai.confidence >= input.limits.minConfidence)) {
+      return collected(
+        reject(
+          'REJECTED_BY_RISK',
+          'LOW_CONFIDENCE',
+          `confidence ${input.ai.confidence} < 门槛 ${input.limits.minConfidence}`,
+        ),
+      );
+    }
   }
 
   // ── 2. 人工暂停 / 熔断锁定 / 引擎健康 ─────────────────────────────

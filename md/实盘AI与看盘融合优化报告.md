@@ -112,3 +112,31 @@
 1. 观察 00:00 UTC 起的新一轮三标的决策，确认不再出现 `AI_FALLBACK`，且快照新字段、双侧计划与主动买卖流已进入 AI 输入。
 2. 若仍长期 HOLD，按决策详情中的 `CONFLUENCE/MACD/HIGHER` 证据复盘是「市场确实无机会」还是「提示词仍偏保守」，再决定是否调整提示词（不放宽风控门禁）。
 3. 权益提升到 ~72 USDT 以上后再评估 BTC 的实际成交表现。
+## 七、计划直驱模式与自动交易面板（追加）
+
+参照原作者未发布的「自动交易」形态，新增两项能力：
+
+### 7.1 `decisionPolicy = PLAN_FIRST`
+
+- 工作台候选计划（已按 4h 方向对齐、剔除陈旧计划）触发后，直接进入风控门禁：位置偏离、实时 RR、仓位上限、日亏/回撤、最小名义等**全部保留**。
+- AI 改为**并行异步顾问**：不再阻塞下单、不再一票否决；结果回来后回填 `ai_decisions` 与 `decision_audit`，用于复盘与后续调参。
+- `AI_VETO` 仍是默认安全模式；配置文件显式选择 `PLAN_FIRST` 才启用计划直驱。
+- 决策审计新增异步回填路径，AI 超时/截断不会影响交易执行。
+
+### 7.2 看板「自动交易」入口
+
+- 左侧栏底部新增「自动交易」按钮，弹窗展示：账户权益/可用/未实现盈亏、持仓数、启用标的与周期、决策策略、最近检查时间、行情与对账状态、暂停新开仓、打开实盘观测。
+- 暂停开仓需二次确认；恢复仍只走 SSH `scripts/control.ts resume`，前端不提供恢复入口。
+- 已用本地构建在浏览器中验证离线态渲染与交互；VPS 部署后连接真实引擎显示在线数据。
+
+### 7.3 验证
+
+| 检查 | 结果 |
+| --- | --- |
+| `npm run typecheck --prefix work/trade-engine` | 通过 |
+| `npm run test:unit --prefix work/trade-engine` | 161/161（新增 PLAN_FIRST 门禁用例） |
+| 混沌 C1–C4 + C2-full | 全过，重复下单=0 |
+| `npm run typecheck --prefix work/chan-market` | 通过 |
+| `npm test --prefix work/chan-market` | 534/534 |
+| `npm run build --prefix work/chan-market` | 通过 |
+| 浏览器 | 自动交易面板离线态、暂停按钮禁用、观测跳转正常 |

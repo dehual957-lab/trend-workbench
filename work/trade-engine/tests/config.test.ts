@@ -51,6 +51,7 @@ function expectCode(fn: () => unknown, code: string) {
 test('默认配置可加载：PAPER + 200U + BTC/ETH/SOL 全部启用', () => {
   const config = load(() => {});
   assert.equal(config.mode, 'PAPER');
+  assert.equal(config.live.decisionPolicy, 'PLAN_FIRST');
   assert.equal(config.live.accountEquityUsd, 200);
   assert.equal(config.live.riskPerTradePct, 0.015);
   assert.equal(config.live.maxNotionalPct, 0.85);

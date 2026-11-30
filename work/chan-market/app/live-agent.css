@@ -278,3 +278,43 @@
 @media (max-width: 520px) {
   .live-lights { display: none; }
 }
+/* 自动交易入口与弹窗（工作台计划直驱 + AI 顾问） */
+.auto-trade-entry {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 12px;
+  margin-bottom: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--muted);
+  color: var(--secondary);
+  font-size: 12px;
+  text-align: left;
+}
+.auto-trade-entry:hover { border-color: var(--primary); color: var(--primary); }
+.auto-trade-drawer { max-width: 580px; }
+.auto-trade-body { display: grid; gap: 12px; padding-top: 14px; }
+.auto-trade-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+}
+.auto-trade-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }
+.auto-trade-card-head > span:first-child { display: inline-flex; align-items: center; gap: 6px; }
+.auto-trade-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; }
+.auto-trade-metrics small { display: block; color: var(--muted-foreground); font-size: 11px; }
+.auto-trade-metrics b { font-family: var(--mono); font-size: 15px; font-weight: 500; }
+.auto-trade-kv dd { font-family: var(--mono); font-size: 12px; }
+.auto-trade-lights { flex-wrap: wrap; }
+.auto-trade-note { display: flex; align-items: flex-start; gap: 6px; margin: 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.5; }
+.auto-trade-note svg { flex-shrink: 0; margin-top: 1px; }
+.auto-trade-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.auto-trade-decisions { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.auto-trade-decisions li { display: flex; justify-content: space-between; gap: 8px; font-family: var(--mono); font-size: 12px; color: var(--muted-foreground); }
+.auto-trade-decisions b { color: var(--foreground); font-weight: 500; }

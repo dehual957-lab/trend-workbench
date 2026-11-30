@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Search, ArrowUpRight, ArrowDownRight, ChevronDown, ChevronRight, RefreshCw, Star, X, Activity, Globe2, Layers3, Radio, Download, Upload, StepBack, StepForward, Play, Pause, RotateCcw, AlertTriangle, Check, BarChart3, Crosshair, CheckCircle2, Send, Maximize2, Minimize2 } from 'lucide-react';
+import { Search, ArrowUpRight, ArrowDownRight, ChevronDown, ChevronRight, RefreshCw, Star, X, Activity, Globe2, Layers3, Radio, Download, Upload, StepBack, StepForward, Play, Pause, RotateCcw, AlertTriangle, Check, BarChart3, Crosshair, CheckCircle2, Send, Maximize2, Minimize2, Bot } from 'lucide-react';
 import {parseCSV,serializeCSV} from '@/lib/csv';
 import TerminalChart, {priceText, type Layers} from '@/components/terminal-chart';
 import LinkedTimeframes from '@/components/linked-timeframes';
@@ -35,6 +35,7 @@ import FeedStatus from '@/components/feed-status';
 import WorkbenchThemePicker from '@/components/workbench-theme-picker';
 import LiveSafetyBar from '@/components/live-safety-bar';
 import LiveObservationPanel from '@/components/live-observation-panel';
+import AutoTradePanel from '@/components/auto-trade-panel';
 import DecisionDetailDrawer from '@/components/decision-detail-drawer';
 import { useLiveEngine } from '@/hooks/use-live-engine';
 import HistoryCoverage from '@/components/history-coverage';
@@ -79,6 +80,7 @@ function HomeContent(){
   const {language,setLanguage,t,locale}=useLanguage();
   const liveEngine=useLiveEngine();
   const [liveOpen,setLiveOpen]=useState(false),[liveDecision,setLiveDecision]=useState<number|null>(null),[liveAutoKill,setLiveAutoKill]=useState(false),[liveAutoPause,setLiveAutoPause]=useState(false);
+  const [autoTradeOpen,setAutoTradeOpen]=useState(false);
   const mt=(text:string)=>marketDisplayText(text,language);
   const instrumentName=(name:string)=>name==='本地导入数据'?t('本地导入数据','Imported local data'):translateInstrumentName(name,language);
   const [market,setMarket]=useState<Market>('crypto'),[selected,setSelected]=useState<Instrument>(PRESETS[0]),[interval,setInterval]=useState<Interval>('1h');
@@ -347,6 +349,7 @@ function HomeContent(){
       <div className="sidebar-tabs"><button className={watchTab==='all'?'active':''} onClick={()=>setWatchTab('all')}>{t("常用标的","Popular")}</button><button className={watchTab==='favorites'?'active':''} onClick={()=>setWatchTab('favorites')}>{t("我的自选 ","Watchlist ")}<span>{watchlist.length}</span></button></div>
       <div className="watch-list">{watchRows.map(i=><div className={`watch-row ${selected.id===i.id?'selected':''}`} key={i.id}><button onClick={()=>choose(i)}><span className={`asset-symbol ${i.market}`}>{i.symbol==='BTCUSDT'?'₿':i.symbol==='ETHUSDT'?'Ξ':i.symbol.slice(0,1)}</span><span><b>{displaySymbol(i.symbol)}</b><small>{instrumentName(i.name)}</small></span></button><button className="watch-star" onClick={()=>star(i)} title={watchlist.some(w=>w.id===i.id)?t('移出自选','Remove from watchlist'):t('加入自选','Add to watchlist')} aria-label={`${watchlist.some(w=>w.id===i.id)?t('移出自选','Remove from watchlist'):t('加入自选','Add to watchlist')} ${i.symbol}`}><Star size={12} fill={watchlist.some(w=>w.id===i.id)?'currentColor':'none'}/></button></div>)}{!watchRows.length&&<p className="empty-watch">{t("搜索标的后点星号，建立你的观察列表。","Search for an instrument and star it to build your watchlist.")}</p>}</div>
       <button className="add-symbol" onClick={()=>setSearchOpen(true)}><Search size={14}/>{t('搜索更多标的','Find instruments')} <span>/</span></button>
+      <button className="auto-trade-entry" onClick={()=>setAutoTradeOpen(true)}><Bot size={15}/>{t('自动交易','Auto trading')}</button>
     </aside>
     <main className="workspace">
       <div className="workspace-grid">
@@ -423,6 +426,16 @@ function HomeContent(){
       onAutoKillConsumed={()=>setLiveAutoKill(false)}
       autoPause={liveAutoPause}
       onAutoPauseConsumed={()=>setLiveAutoPause(false)}
+    />}
+    {autoTradeOpen&&<AutoTradePanel
+      snapshot={liveEngine.snapshot}
+      status={liveEngine.status}
+      error={liveEngine.error}
+      busy={liveEngine.control?.status==='IN_PROGRESS'}
+      client={liveEngine.client}
+      onPause={()=>{if(window.confirm(t('确认暂停新开仓？已有仓位与保护单不受影响。','Pause new entries? Existing positions and protection orders stay.')))void liveEngine.sendControl('pause',{reason:'AUTO_TRADE_PANEL'});}}
+      onOpenObservation={()=>{setAutoTradeOpen(false);setLiveOpen(true);}}
+      onClose={()=>setAutoTradeOpen(false)}
     />}
     <DecisionDetailDrawer decisionId={liveDecision} client={liveEngine.client} onClose={()=>setLiveDecision(null)}/>
     {toast&&<div className="toast" role="status"><Check size={16}/>{toast}</div>}

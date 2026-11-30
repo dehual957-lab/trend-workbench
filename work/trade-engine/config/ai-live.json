@@ -1,6 +1,7 @@
 {
   "configVersion": "v1",
   "mode": "PAPER",
+  "decisionPolicy": "PLAN_FIRST",
   "accountEquityUsd": 200,
   "equitySource": "EXCHANGE",
   "leverage": 1,

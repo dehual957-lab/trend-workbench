@@ -32,6 +32,11 @@ const SymbolConfigSchema = z.object({
 export const LiveConfigFileSchema = z.object({
   configVersion: z.string().min(1),
   mode: z.enum(['PAPER', 'LIVE']).default('PAPER'),
+  /**
+   * AI_VETO：AI 拥有最终否决权（默认，安全模式）。
+   * PLAN_FIRST：工作台计划触发即按风控下单，AI 并行评估并回填记录，不阻塞、不否决。
+   */
+  decisionPolicy: z.enum(['AI_VETO', 'PLAN_FIRST']).default('AI_VETO'),
   accountEquityUsd: z.number().positive(),
   equitySource: z.enum(['CONFIG', 'EXCHANGE']).default('CONFIG'),
   leverage: z.number().int().positive(),

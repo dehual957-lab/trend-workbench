@@ -109,6 +109,22 @@ test('AI 降级 → AI_FALLBACK_HOLD（优先于一切硬约束）', () => {
   assert.equal(verdict.reason, 'AI_FALLBACK');
 });
 
+test('PLAN_FIRST：AI HOLD / 降级 不否决，计划仍按风控执行', () => {
+  const hold = evaluateGate(gate({ policy: 'PLAN_FIRST', ai: { ...AI_OK, action: 'HOLD' } }));
+  assert.equal(hold.status, 'EXECUTED');
+  const fallback = evaluateGate(gate({ policy: 'PLAN_FIRST', aiFallback: true, ai: { ...AI_OK, action: 'HOLD', confidence: 0 } }));
+  assert.equal(fallback.status, 'EXECUTED');
+});
+
+test('PLAN_FIRST：人工暂停与持仓上限等硬门禁仍然生效', () => {
+  const paused = evaluateGate(gate({ policy: 'PLAN_FIRST', manualPause: true }));
+  assert.equal(paused.status, 'REJECTED_BY_RISK');
+  assert.equal(paused.reason, 'MANUAL_PAUSED');
+  const tooMany = evaluateGate(gate({ policy: 'PLAN_FIRST', risk: { ...RISK, openPositions: 1 } }));
+  assert.equal(tooMany.status, 'REJECTED_BY_RISK');
+  assert.equal(tooMany.reason, 'MAX_CONCURRENT_POSITIONS');
+});
+
 test('AI 主动 HOLD → VETOED_BY_AI', () => {
   const verdict = evaluateGate(gate({ ai: { ...AI_OK, action: 'HOLD' } }));
   assert.equal(verdict.status, 'VETOED_BY_AI');

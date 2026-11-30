@@ -146,6 +146,45 @@ export function insertDecision(db: Db, input: DecisionInsert): { id: number; dup
   return { id: result.lastInsertRowid, duplicate: false };
 }
 
+export interface DecisionAiPatch {
+  modelId: string;
+  latencyMs: number;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  rawResponseText: string | null;
+  aiAction: AiAction;
+  aiConfidence: number;
+  aiSizeMultiplier: number;
+  aiTpMode: TpMode;
+  aiRiskFlagsJson: string;
+  aiReasoning: string;
+}
+
+/** PLAN_FIRST：AI 顾问结果异步回填到已经落库的决策行。 */
+export function updateDecisionAi(db: Db, decisionId: number, patch: DecisionAiPatch): void {
+  db.run(
+    `UPDATE ai_decisions
+        SET model_id = ?, latency_ms = ?, prompt_tokens = ?, completion_tokens = ?, raw_response_text = ?,
+            ai_action = ?, ai_confidence = ?, ai_size_multiplier = ?, ai_tp_mode = ?,
+            ai_risk_flags_json = ?, ai_reasoning = ?
+      WHERE id = ?`,
+    [
+      patch.modelId,
+      patch.latencyMs,
+      nz(patch.promptTokens),
+      nz(patch.completionTokens),
+      nz(patch.rawResponseText),
+      patch.aiAction,
+      patch.aiConfidence,
+      patch.aiSizeMultiplier,
+      patch.aiTpMode,
+      patch.aiRiskFlagsJson,
+      patch.aiReasoning,
+      decisionId,
+    ],
+  );
+}
+
 export interface IntentInsert {
   decisionId: number;
   mode: 'PAPER' | 'LIVE';

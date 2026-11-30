@@ -17,6 +17,7 @@ import * as ledger from './db/ledger.ts';
 import { BinanceFuturesBroker } from './brokers/binance-futures.ts';
 import type { BrokerAdapter, ExchangeSymbolFilters, Kline } from './brokers/types.ts';
 import { DeepSeekClient } from './ai/deepseek-client.ts';
+import type { AiDecision } from './ai/schema.ts';
 import { buildAiFeatureSnapshot } from './scanner/feature-builder.ts';
 import { StaleGuard, expectedLatestClosedBarOpenMs } from './scanner/stale-guard.ts';
 import { fetchTakerFlow } from './scanner/taker-flow.ts';
@@ -38,6 +39,16 @@ import {
   traceIdFor,
   upsertDecisionAudit,
 } from './db/audit.ts';
+
+/** PLAN_FIRST 下 AI 结果尚未返回时使用的占位决策（仅用于门禁签名，AI 层已被策略跳过）。 */
+const ADVISORY_STUB: AiDecision = {
+  action: 'HOLD',
+  confidence: 0,
+  sizeMultiplier: 1,
+  tpMode: 'TP1_FULL',
+  riskFlags: [],
+  reasoning: 'PLAN_FIRST：AI 顾问并行评估中',
+};
 
 export interface EngineLogger {
   (line: string): void;
@@ -422,32 +433,41 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     // 契约 §3.2 前置预过滤已通过，才允许花 DeepSeek 的钱
     state.setPhase('DECIDING', symbol);
     insertEngineEvent(db, { atMs: Date.now(), traceId, kind: 'AI_CALL_STARTED', symbol });
-    const aiOutcome = await deepseek.decide(feature.snapshot);
-    insertEngineEvent(db, {
-      atMs: Date.now(),
-      traceId,
-      kind: 'AI_CALL_FINISHED',
-      symbol,
-      detail: {
-        ok: aiOutcome.ok,
-        usedFallback: aiOutcome.usedFallback,
-        failureCode: aiOutcome.failureCode,
-        latencyMs: Math.round(aiOutcome.latencyMs),
-      },
-    });
+    const advisory = config.live.decisionPolicy === 'PLAN_FIRST';
+    // PLAN_FIRST：AI 并行评估，不阻塞下单；AI_VETO：等待 AI 结果再裁决。
+    const aiPromise = deepseek.decide(feature.snapshot);
+    const aiOutcome = advisory ? null : await aiPromise;
+    if (aiOutcome) {
+      insertEngineEvent(db, {
+        atMs: Date.now(),
+        traceId,
+        kind: 'AI_CALL_FINISHED',
+        symbol,
+        detail: {
+          ok: aiOutcome.ok,
+          usedFallback: aiOutcome.usedFallback,
+          failureCode: aiOutcome.failureCode,
+          latencyMs: Math.round(aiOutcome.latencyMs),
+        },
+      });
+    }
     // AI 可以在工作台给出的多空两侧计划中选择；只有 AI 的方向对应某一侧计划时才采用该侧价位。
-    const chosenSelection =
-      aiOutcome.decision.action === 'LONG'
+    const chosenSelection = aiOutcome
+      ? aiOutcome.decision.action === 'LONG'
         ? feature.plans.find((item) => item.plan.direction === 'LONG') ?? null
         : aiOutcome.decision.action === 'SHORT'
           ? feature.plans.find((item) => item.plan.direction === 'SHORT') ?? null
-          : null;
+          : null
+      : null;
     const selection = chosenSelection ?? feature.plan;
     const plan = selection.plan;
     if (chosenSelection) {
       log(`[scan] ${symbol} AI 选择 ${chosenSelection.plan.direction} 计划 ${chosenSelection.planId}（status=${chosenSelection.status} age=${chosenSelection.ageBars}）`);
-    } else if (aiOutcome.decision.action !== 'HOLD') {
+    } else if (aiOutcome && aiOutcome.decision.action !== 'HOLD') {
       log(`[scan] ${symbol} AI 方向 ${aiOutcome.decision.action} 没有对应计划，按方向冲突拦截`);
+    }
+    if (advisory) {
+      log(`[scan] ${symbol} PLAN_FIRST 采用工作台计划 ${plan.direction}/${selection.planId}（status=${selection.status} age=${selection.ageBars}），AI 并行评估`);
     }
     const entryMid = (plan.entryLow + plan.entryHigh) / 2;
 
@@ -478,8 +498,9 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       planTp1: plan.tp1,
       markPrice: referencePrice,
       atr14: feature.snapshot.marketMicrostructure.atr14,
-      ai: aiOutcome.decision,
-      aiFallback: aiOutcome.usedFallback,
+      ai: aiOutcome?.decision ?? ADVISORY_STUB,
+      aiFallback: aiOutcome?.usedFallback ?? false,
+      policy: config.live.decisionPolicy,
       manualPause: Number(health.manual_pause) === 1,
       health: { feedStatus: health.feedStatus, reconcileStatus: health.reconcileStatus },
       risk,
@@ -490,7 +511,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
           riskPerTradePct: config.live.riskPerTradePct,
           maxNotionalPct: config.live.maxNotionalPct,
           roundTripCostPct: config.live.estimatedRoundTripCostPct,
-          sizeMultiplier: aiOutcome.decision.sizeMultiplier,
+          sizeMultiplier: advisory ? 1 : (aiOutcome?.decision.sizeMultiplier ?? 1),
           markPrice: referencePrice,
           stopPrice,
           filters: symbolFilters,
@@ -502,32 +523,36 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       symbol,
       timeframe: '1h',
       closedBarTimeMs: barOpenMs,
-      modelId: aiOutcome.modelId,
+      modelId: aiOutcome?.modelId ?? deepseek.modelId,
       promptVersion: config.ai.promptVersion,
-      latencyMs: Math.round(aiOutcome.latencyMs),
-      promptTokens: aiOutcome.promptTokens,
-      completionTokens: aiOutcome.completionTokens,
+      latencyMs: aiOutcome ? Math.round(aiOutcome.latencyMs) : 0,
+      promptTokens: aiOutcome?.promptTokens ?? null,
+      completionTokens: aiOutcome?.completionTokens ?? null,
       planDirection: plan.direction,
       planEntryMid: entryMid,
       planStopLoss: plan.stopLoss,
       planTp1: plan.tp1,
       planTp2: plan.tp2,
       inputSnapshotJson: JSON.stringify(feature.snapshot),
-      rawResponseText: aiOutcome.rawText,
-      aiAction: aiOutcome.decision.action,
-      aiConfidence: aiOutcome.decision.confidence,
-      aiSizeMultiplier: aiOutcome.decision.sizeMultiplier,
-      aiTpMode: aiOutcome.decision.tpMode,
-      aiRiskFlagsJson: JSON.stringify(aiOutcome.decision.riskFlags),
-      aiReasoning: aiOutcome.decision.reasoning,
+      rawResponseText: aiOutcome?.rawText ?? null,
+      aiAction: aiOutcome?.decision.action ?? 'HOLD',
+      aiConfidence: aiOutcome?.decision.confidence ?? 0,
+      aiSizeMultiplier: aiOutcome?.decision.sizeMultiplier ?? 1,
+      aiTpMode: aiOutcome?.decision.tpMode ?? 'TP1_FULL',
+      aiRiskFlagsJson: JSON.stringify(aiOutcome?.decision.riskFlags ?? []),
+      aiReasoning: aiOutcome?.decision.reasoning ?? 'PLAN_FIRST：AI 顾问并行评估中',
       finalGateStatus: verdict.status,
       rejectReason: verdict.reason ? `${verdict.reason}: ${verdict.detail}` : null,
       createdAtMs: Date.now(),
     });
 
-    log(
-      `[scan] ${symbol} ai=${aiOutcome.decision.action}/${aiOutcome.decision.confidence} latencyMs=${Math.round(aiOutcome.latencyMs)} fallback=${aiOutcome.usedFallback} gate=${verdict.status}${verdict.reason ? `(${verdict.reason})` : ''} decisionId=${inserted.id}`,
-    );
+    if (aiOutcome) {
+      log(
+        `[scan] ${symbol} ai=${aiOutcome.decision.action}/${aiOutcome.decision.confidence} latencyMs=${Math.round(aiOutcome.latencyMs)} fallback=${aiOutcome.usedFallback} gate=${verdict.status}${verdict.reason ? `(${verdict.reason})` : ''} decisionId=${inserted.id}`,
+      );
+    } else {
+      log(`[scan] ${symbol} plan-first gate=${verdict.status}${verdict.reason ? `(${verdict.reason})` : ''} decisionId=${inserted.id}`);
+    }
     insertEngineEvent(db, {
       atMs: Date.now(),
       traceId,
@@ -554,7 +579,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
           codes: verdict.codes,
           stopPrice: verdict.stopPrice,
         }),
-        aiFailureCode: aiOutcome.failureCode,
+        aiFailureCode: aiOutcome?.failureCode ?? null,
       },
       Date.now(),
     );
@@ -562,11 +587,49 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       return { symbol, outcome: 'SKIPPED_DUPLICATE', decisionId: inserted.id, gateStatus: verdict.status, detail: '同一根 K 线的决策已存在（幂等）' };
     }
 
+    if (advisory) {
+      const decisionId = inserted.id;
+      // AI 只是顾问：先按计划执行，结果回来后回填决策行与审计，不阻塞扫描。
+      void aiPromise
+        .then((out) => {
+          ledger.updateDecisionAi(db, decisionId, {
+            modelId: out.modelId,
+            latencyMs: Math.round(out.latencyMs),
+            promptTokens: out.promptTokens,
+            completionTokens: out.completionTokens,
+            rawResponseText: out.rawText,
+            aiAction: out.decision.action,
+            aiConfidence: out.decision.confidence,
+            aiSizeMultiplier: out.decision.sizeMultiplier,
+            aiTpMode: out.decision.tpMode,
+            aiRiskFlagsJson: JSON.stringify(out.decision.riskFlags),
+            aiReasoning: out.decision.reasoning,
+          });
+          upsertDecisionAudit(db, { decisionId, traceId, aiFailureCode: out.failureCode }, Date.now());
+          insertEngineEvent(db, {
+            atMs: Date.now(),
+            traceId,
+            kind: 'AI_CALL_FINISHED',
+            symbol,
+            decisionId,
+            detail: {
+              ok: out.ok,
+              usedFallback: out.usedFallback,
+              failureCode: out.failureCode,
+              latencyMs: Math.round(out.latencyMs),
+              advisory: true,
+            },
+          });
+          log(`[scan] ${symbol} AI 顾问 ${out.decision.action}/${out.decision.confidence} fallback=${out.usedFallback} latencyMs=${Math.round(out.latencyMs)}`);
+        })
+        .catch((error) => log(`[scan] ${symbol} AI 顾问回填失败: ${(error as Error).message}`));
+    }
+
     if (verdict.status !== 'EXECUTED') {
       await alert(
         verdict.status === 'VETOED_BY_AI' ? 'INFO' : 'WARN',
         `${symbol} ${verdict.status}`,
-        `${verdict.reason ?? ''} ${verdict.detail} | AI: ${aiOutcome.decision.reasoning.slice(0, 160)}`,
+        `${verdict.reason ?? ''} ${verdict.detail} | AI: ${aiOutcome?.decision.reasoning.slice(0, 160) ?? 'PLAN_FIRST（AI 顾问并行）'}`,
       );
       return {
         symbol,
@@ -592,7 +655,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       stopPrice: verdict.stopPrice ?? plan.stopLoss,
       tp1: plan.tp1,
       tp2: plan.tp2,
-      tpMode: aiOutcome.decision.tpMode,
+      tpMode: aiOutcome?.decision.tpMode ?? 'TP1_FULL',
       filters: symbolFilters,
       riskUsd: sizing.riskUsd,
       barSec: Math.floor(barOpenMs / 1000),

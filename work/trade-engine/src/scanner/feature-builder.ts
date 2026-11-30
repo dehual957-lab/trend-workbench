@@ -19,8 +19,8 @@ import { analyze } from '../../../chan-market/lib/chan.ts';
 import { evaluateMarketRegime } from '../../../chan-market/lib/market-regime.ts';
 import { deriveHigherFromPrimary } from '../../../chan-market/lib/higher-from-primary.ts';
 import { buildForecast } from '../../../chan-market/lib/forecast.ts';
-import type { Candle, MarketData, TradePlan } from '../../../chan-market/lib/market-types.ts';
-import type { MarketForecast } from '../../../chan-market/lib/forecast-types.ts';
+import type { Candle, MarketData } from '../../../chan-market/lib/market-types.ts';
+import type { MarketForecast, ReadyForecastSide } from '../../../chan-market/lib/forecast-types.ts';
 
 import type { Kline } from '../brokers/types.ts';
 import { toCandle } from '../brokers/types.ts';
@@ -35,6 +35,8 @@ export interface PlanView {
   direction: 'LONG' | 'SHORT';
   entryLow: number;
   entryHigh: number;
+  triggerPrice: number;
+  triggerRule: string;
   stopLoss: number;
   tp1: number;
   tp2: number | null;
@@ -264,35 +266,43 @@ export function atr14Of(bars: Candle[]): number {
   return sum / Math.min(14, bars.length);
 }
 
-function planFromTradePlan(plan: TradePlan, ageBars: number): PlanSelection | null {
-  const direction = plan.side === 'long' ? 'LONG' : 'SHORT';
-  const entryLow = plan.entryLow;
-  const entryHigh = plan.entryHigh;
-  const stopLoss = plan.stopLoss;
-  const tp1 = plan.target1;
-  const tp2 = Number.isFinite(plan.target2) ? plan.target2 : null;
-  if (!(entryLow > 0) || !(entryHigh > 0) || !(stopLoss > 0) || !(tp1 > 0)) return null;
+function planFromForecastSide(
+  side: ReadyForecastSide,
+  forecastDirection: 'long' | 'short' | 'neutral',
+  confirmed: boolean,
+): PlanSelection | null {
+  const direction = side.side === 'long' ? 'LONG' : 'SHORT';
+  const entryLow = side.zoneLow;
+  const entryHigh = side.zoneHigh;
+  const stopLoss = side.invalidationPrice;
+  const tp1 = side.targets[0]?.price;
+  const tp2 = side.targets[1]?.price ?? null;
+  if (!(entryLow > 0) || !(entryHigh > 0) || !(stopLoss > 0) || !Number.isFinite(tp1) || !(tp1 > 0)) return null;
   const mid = (entryLow + entryHigh) / 2;
   if (direction === 'LONG' && !(stopLoss < mid && tp1 > mid)) return null;
   if (direction === 'SHORT' && !(stopLoss > mid && tp1 < mid)) return null;
+  const status = confirmed ? 'forecast-confirmed' : 'forecast-waiting';
+  const priority = side.side === forecastDirection ? 'primary' : 'alternative';
   return {
-    source: 'trade-plans',
-    planId: plan.id,
-    status: plan.status,
-    priority: plan.priority,
-    ageBars,
+    source: 'forecast',
+    planId: side.id,
+    status,
+    priority,
+    ageBars: 0,
     plan: {
       direction,
       entryLow,
       entryHigh,
+      triggerPrice: side.triggerPrice,
+      triggerRule: side.triggerRule,
       stopLoss,
       tp1,
       tp2,
-      rrTp1: Number.isFinite(plan.rr1) ? plan.rr1 : riskReward(mid, stopLoss, tp1),
-      setupType: plan.strategy,
-      status: plan.status,
-      priority: plan.priority,
-      ageBars,
+      rrTp1: riskReward(mid, stopLoss, tp1),
+      setupType: side.kind,
+      status,
+      priority,
+      ageBars: 0,
     },
   };
 }
@@ -302,49 +312,69 @@ function riskReward(entry: number, stop: number, target: number): number {
   return risk > 0 ? Math.abs(target - entry) / risk : 0;
 }
 
-/** 触发后仓位仍受保护；age 只用于提示词参考，不作为丢弃依据。 */
-function planAgeBars(plan: TradePlan, lastIndex: number, lastTimeSec: number): number {
-  if (plan.status === 'triggered' && Number.isFinite(plan.triggeredAt)) {
-    return Math.max(0, Math.round((lastTimeSec - (plan.triggeredAt as number)) / 3600));
-  }
-  return Math.max(0, lastIndex - plan.generatedIndex);
+function targetBarPair(candles: Candle[]): { bar: Candle; prev: Candle | undefined } | null {
+  const bar = candles.at(-1);
+  if (!bar) return null;
+  return { bar, prev: candles.at(-2) };
 }
 
-function isActivePlan(plan: TradePlan): boolean {
-  return plan.status === 'untriggered' || plan.status === 'triggered';
+/** 按 forecast 自带的 triggerRule 判断目标已收盘 K 线是否完成确认。 */
+function forecastTriggered(side: ReadyForecastSide, bar: Candle, prev: Candle | undefined): boolean {
+  const trigger = side.triggerPrice;
+  switch (side.triggerRule) {
+    case 'close-above':
+      return bar.close >= trigger;
+    case 'close-below':
+      return bar.close <= trigger;
+    case 'touch-then-close-above':
+      return (
+        (bar.low <= trigger && bar.close >= trigger) ||
+        (!!prev && prev.low <= trigger && prev.close <= trigger && bar.close >= trigger)
+      );
+    case 'touch-then-close-below':
+      return (
+        (bar.high >= trigger && bar.close <= trigger) ||
+        (!!prev && prev.high >= trigger && prev.close >= trigger && bar.close <= trigger)
+      );
+    default:
+      return false;
+  }
 }
 
 /**
- * 严格按工作台自己的方向决策选计划：
- *   - decision.direction 为 neutral（waiting 且无偏向 / conflict / unavailable）→ 不出计划；
- *   - 有方向时，只取该方向**已触发**的计划（triggered 才是「K 线收盘确认」）；
- *   - untriggered 只作为快照上下文，不作为入场候选。
+ * 执行候选严格取工作台的 forecast（与界面显示同一套价位）：
+ *   - forecast.status 必须 ready，direction 必须为 long/short（neutral 只应看支撑/阻力）；
+ *   - 取对应方向的 side（status=ready）；
+ *   - 目标已收盘 K 线必须满足 side.triggerRule（K 线收盘确认）。
  */
-export function selectCandidatePlan(
-  analysis: ReturnType<typeof analyze>,
-  _forecast: MarketForecast,
-): PlanSelection | null {
-  const direction = analysis.decision.direction;
+export function selectCandidatePlan(forecast: MarketForecast, candles: Candle[]): PlanSelection | null {
+  if (forecast.status !== 'ready') return null;
+  const direction = forecast.direction;
   if (direction !== 'long' && direction !== 'short') return null;
-  const plan = analysis.tradePlans.find((item) => item.side === direction && item.status === 'triggered');
-  if (!plan) return null;
-  const lastIndex = analysis.input ? analysis.input.count - 1 : 0;
-  const lastTimeSec = analysis.input?.lastBar?.time ?? 0;
-  return planFromTradePlan(plan, planAgeBars(plan, lastIndex, lastTimeSec));
+  const side = direction === 'long' ? forecast.long : forecast.short;
+  if (side.status !== 'ready') return null;
+  const pair = targetBarPair(candles);
+  if (!pair) return null;
+  if (!forecastTriggered(side, pair.bar, pair.prev)) return null;
+  return planFromForecastSide(side, direction, true);
 }
 
-/** 快照里同时保留多空两侧计划供 AI 顾问参考；工具方向对应的计划排在最前。 */
-export function selectCandidatePlans(analysis: ReturnType<typeof analyze>): PlanSelection[] {
-  const lastIndex = analysis.input ? analysis.input.count - 1 : 0;
-  const lastTimeSec = analysis.input?.lastBar?.time ?? 0;
-  const direction = analysis.decision.direction;
-  const selections = analysis.tradePlans
-    .filter(isActivePlan)
-    .map((plan) => planFromTradePlan(plan, planAgeBars(plan, lastIndex, lastTimeSec)))
+/** 快照保留多空两侧 forecast 计划；当前方向侧排在最前，并标注是否已确认。 */
+export function selectCandidatePlans(forecast: MarketForecast, candles: Candle[]): PlanSelection[] {
+  const pair = targetBarPair(candles);
+  if (!pair || forecast.status !== 'ready') return [];
+  const sides: ReadyForecastSide[] = [];
+  if (forecast.long.status === 'ready') sides.push(forecast.long);
+  if (forecast.short.status === 'ready') sides.push(forecast.short);
+  const selections = sides
+    .map((side) => {
+      const confirmed = forecast.direction === side.side && forecastTriggered(side, pair.bar, pair.prev);
+      return planFromForecastSide(side, forecast.direction, confirmed);
+    })
     .filter((selection): selection is PlanSelection => selection !== null);
   selections.sort((a, b) => {
-    const aPrimary = a.plan.direction.toLowerCase() === direction ? 0 : 1;
-    const bPrimary = b.plan.direction.toLowerCase() === direction ? 0 : 1;
+    const aPrimary = a.plan.direction.toLowerCase() === forecast.direction ? 0 : 1;
+    const bPrimary = b.plan.direction.toLowerCase() === forecast.direction ? 0 : 1;
     return aPrimary - bPrimary;
   });
   return selections;
@@ -488,8 +518,8 @@ export function buildAiFeatureSnapshot(input: BuildFeatureInput): FeatureResult 
   const bookMid = input.book.bestBid > 0 && input.book.bestAsk > 0 ? (input.book.bestBid + input.book.bestAsk) / 2 : close;
   const referencePrice = input.referencePrice && input.referencePrice > 0 ? input.referencePrice : bookMid;
   const higherDirection = higherAnalysis?.decision.biasDirection ?? analysis.confluence?.higher.direction ?? 'neutral';
-  const plans = selectCandidatePlans(analysis);
-  const plan = selectCandidatePlan(analysis, forecast);
+  const plans = selectCandidatePlans(forecast, window);
+  const plan = selectCandidatePlan(forecast, window);
   const atrFromForecast = typeof forecast.atr === 'number' && forecast.atr > 0 ? forecast.atr : null;
   const atr14 = atrFromForecast ?? atr14Of(window);
   const latestStroke = analysis.strokes.filter((stroke) => stroke.confirmed).at(-1) ?? null;
@@ -538,8 +568,8 @@ export function buildAiFeatureSnapshot(input: BuildFeatureInput): FeatureResult 
       structureBiasLongPct: analysis.bias.long,
       structureBiasShortPct: analysis.bias.short,
       toolDecision: {
-        direction: analysis.decision.direction,
-        state: analysis.decision.state,
+        direction: forecast.direction,
+        state: forecast.status === 'ready' ? forecast.mode : 'insufficient',
         biasLabel: analysis.bias.label,
       },
       marketState: {
@@ -619,8 +649,17 @@ export function buildAiFeatureSnapshot(input: BuildFeatureInput): FeatureResult 
   };
 
   if (!plan) {
-    // 契约 §3.2 前置预过滤：工作台没有候选计划就不调用 DeepSeek，也不下单。
-    return { ok: false, code: 'NO_DIRECTION', detail: '工作台当前没有可执行候选计划（tradePlan=null）', diagnostics };
+    // 契约 §3.2 前置预过滤：工作台没有已确认的入场计划就不调用 DeepSeek，也不下单。
+    const side = forecast.direction === 'long' ? forecast.long : forecast.direction === 'short' ? forecast.short : null;
+    const detail =
+      forecast.status !== 'ready'
+        ? `forecast=${forecast.status}（历史不足）`
+        : forecast.direction === 'neutral'
+          ? 'forecast 方向中性，只应看支撑/阻力'
+          : side && side.status === 'ready'
+            ? `forecast ${forecast.direction} 尚未满足 K 线收盘确认（${side.triggerRule} @ ${side.triggerPrice}）`
+            : `forecast ${forecast.direction} 该方向价位不可用`;
+    return { ok: false, code: 'NO_DIRECTION', detail, diagnostics };
   }
 
   return { ok: true, snapshot, plan, plans, diagnostics };

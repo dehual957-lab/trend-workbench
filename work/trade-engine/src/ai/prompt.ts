@@ -12,7 +12,7 @@
 import type { AiFeatureSnapshot } from '../scanner/feature-builder.ts';
 import { estimateTokens } from '../scanner/feature-builder.ts';
 
-export const DEFAULT_PROMPT_VERSION = 'tw-ai-prompt-v1.2.0';
+export const DEFAULT_PROMPT_VERSION = 'tw-ai-prompt-v1.2.1';
 
 export const SYSTEM_PROMPT = `你是「趋势判断工作台 V2」的实盘执行审查员（TW-EXEC-REVIEWER，prompt 版本 {{PROMPT_VERSION}}）。
 
@@ -54,9 +54,8 @@ confidence >= 0.62 才会被代码执行（仅 AI_VETO 模式使用；PLAN_FIRST
 - CHAN：最近确认笔方向、confirmLagBars、有效中枢、priceVsCenter。
   confirmLagBars 是缠论确认机制的固有滞后（常见 10-40 根），**单独出现不构成否决理由**；
   只有当计划同时陈旧（PLAN age 很大）、价格已离开入场区或动能/汇合反证时才据此降级。
-- PLAN_L / PLAN_S：多空两侧计划的入场区、止损、TP1/TP2、rrTp1、setup、status（triggered/untriggered）与 age（生成/触发至今的 1h 根数）。
-  工作台按自己的方向规则决定哪一侧可执行；status=untriggered 表示价格尚未进入该侧入场区。
-- PLAN_PREF：工作台当前方向对应的可执行计划；action 必须与它同向或 HOLD。
+- PLAN_L / PLAN_S：工作台 forecast 给出的多空两侧价位（入场区、触发价、触发规则、止损、TP1/TP2、rrTp1、setup、status）。
+- PLAN_PREF：工作台当前方向对应的可执行计划，已通过目标 K 线的收盘触发规则确认；action 必须与它同向或 HOLD。
 - FLOW buyRatio：目标小时最后 60 分钟主动买入占比（0.5 中性）；null 表示数据不可用，不要猜测。
 - entryDeviationPct：当前盘口相对首选计划入场中轴的偏离（正=价格高于中轴）。偏离过大意味着追高，
   代码层另有硬门限会独立拦截。
@@ -137,7 +136,7 @@ export function serializeSnapshot(snapshot: AiFeatureSnapshot): string {
   } else {
     for (const plan of wb.plans) {
       lines.push(
-        `PLAN_${plan.direction === 'LONG' ? 'L' : 'S'} zone=[${fmt(plan.entryLow)},${fmt(plan.entryHigh)}] SL=${fmt(plan.stopLoss)} TP1=${fmt(plan.tp1)} TP2=${fmt(plan.tp2)} rrTp1=${fmt(plan.rrTp1, 2)} setup=${plan.setupType} status=${plan.status} age=${plan.ageBars}`,
+        `PLAN_${plan.direction === 'LONG' ? 'L' : 'S'} zone=[${fmt(plan.entryLow)},${fmt(plan.entryHigh)}] trig=${fmt(plan.triggerPrice)} rule=${plan.triggerRule} SL=${fmt(plan.stopLoss)} TP1=${fmt(plan.tp1)} TP2=${fmt(plan.tp2)} rrTp1=${fmt(plan.rrTp1, 2)} setup=${plan.setupType} status=${plan.status} age=${plan.ageBars}`,
       );
     }
   }

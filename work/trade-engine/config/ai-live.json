@@ -45,7 +45,7 @@
     "temperature": 0.1,
     "maxTokens": 8192,
     "timeoutMs": 90000,
-    "promptVersion": "tw-ai-prompt-v1.2.0",
+    "promptVersion": "tw-ai-prompt-v1.2.1",
     "schemaVersion": "v1",
     "maxFeatureTokens": 2500
   },

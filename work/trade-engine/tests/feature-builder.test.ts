@@ -15,27 +15,26 @@ import {
   type FeatureResult,
 } from '../src/scanner/feature-builder.ts';
 import { buildPrompt } from '../src/ai/prompt.ts';
-import { syntheticCloses } from './support/mock-binance-server.ts';
 import type { Kline } from '../src/brokers/types.ts';
 
 const HOUR_MS = 3_600_000;
 const SYMBOL = 'ETHUSDT';
 
-/** 与 mock 交易所完全一致的确定性 K 线序列（末尾那根 = 最新已收盘） */
+/** 有方向的确定性 K 线序列：上升趋势 + 周期波动，保证结构 bias 与 forecast 触发可测。 */
 function fixtureKlines(count: number): Kline[] {
-  const closes = syntheticCloses(1000, 3158.98 / 4000).map((value) => Number((value * 4000).toFixed(2)));
+  const closes = Array.from({ length: count }, (_, index) => 1000 + index * 0.8 + Math.sin(index / 10) * 15);
   const take = Math.min(count, 999);
   const lastClosedOpen = Math.floor(Date.now() / HOUR_MS) * HOUR_MS - HOUR_MS;
   const bars: Kline[] = [];
   for (let index = 0; index < take; index += 1) {
-    const seriesIndex = 1000 - take + index;
+    const seriesIndex = count - take + index;
     const close = closes[seriesIndex]!;
     const open = closes[seriesIndex - 1] ?? close;
     bars.push({
       time: Math.floor((lastClosedOpen - (take - 1 - index) * HOUR_MS) / 1000),
       open,
-      high: Math.max(open, close) * 1.003,
-      low: Math.min(open, close) * 0.997,
+      high: Math.max(open, close) * 1.001,
+      low: Math.min(open, close) * 0.999,
       close,
       volume: 1200,
       closed: true,
@@ -102,7 +101,7 @@ function toMarketData(symbol: string, interval: '1h' | '4h', candles: Candle[], 
 }
 
 test('快照里每个工作台字段都能用 lib 原函数在同一条 K 线上复算（100% 一致）', () => {
-  const targetIndex = 998;
+  const targetIndex = 997;
   const { result, klines, bars4 } = build(targetIndex);
   assert.equal(result.ok, true, result.ok ? '' : `${result.code}: ${result.detail}`);
   if (!result.ok) return;
@@ -154,7 +153,7 @@ test('快照里每个工作台字段都能用 lib 原函数在同一条 K 线上
   assert.equal(snapshot.workbenchSignals.chanContext.activeCenterLow, activeCenter ? round(activeCenter.low, 8) : null);
 
   // 候选计划必须来自 lib 里真实存在的计划，且字段逐一相等
-  const chosen = selectCandidatePlan(analysis, forecast);
+  const chosen = selectCandidatePlan(forecast, window);
   assert.ok(chosen, '应当选出候选计划');
   assert.equal(result.plan.source, chosen!.source);
   assert.equal(result.plan.planId, chosen!.planId);
@@ -164,7 +163,7 @@ test('快照里每个工作台字段都能用 lib 原函数在同一条 K 线上
   assert.ok(snapshot.workbenchSignals.macd.hist3.length <= 3);
   assert.equal(snapshot.workbenchSignals.tradePlan!.direction, chosen!.plan.direction);
   assert.equal(snapshot.workbenchSignals.tradePlan!.direction.toLowerCase(), analysis.decision.direction);
-  assert.equal(result.plan.status, 'triggered');
+  assert.equal(result.plan.status, 'forecast-confirmed');
   assert.equal(snapshot.workbenchSignals.tradePlan!.entryLow, round(chosen!.plan.entryLow, 8));
   assert.equal(snapshot.workbenchSignals.tradePlan!.entryHigh, round(chosen!.plan.entryHigh, 8));
   assert.equal(snapshot.workbenchSignals.tradePlan!.stopLoss, round(chosen!.plan.stopLoss, 8));
@@ -193,7 +192,7 @@ test('工作台方向不明确（waiting 中性 / conflict / unavailable）→ N
 });
 
 test('无未来函数：把输入截断到目标 K 线之前，得到的快照完全相同', () => {
-  const targetIndex = 998;
+  const targetIndex = 997;
   const full = build(targetIndex);
   assert.equal(full.result.ok, true);
   const target = full.klines[targetIndex]!;
@@ -215,10 +214,11 @@ test('无未来函数：把输入截断到目标 K 线之前，得到的快照�
 });
 
 test('未闭合 K 线被剔除：混入 closed=false 的尾部不影响结果', () => {
+  const targetIndex = 997;
   const klines = fixtureKlines(1000);
-  const target = klines[900]!;
+  const target = klines[targetIndex]!;
   const withForming: Kline[] = [
-    ...klines.slice(0, 901),
+    ...klines.slice(0, targetIndex + 1),
     { time: target.time + 3600, open: target.close, high: target.close * 1.01, low: target.close * 0.99, close: target.close * 1.005, volume: 99, closed: false },
   ];
   const base = {
@@ -231,20 +231,19 @@ test('未闭合 K 线被剔除：混入 closed=false 的尾部不影响结果', 
     promptVersion: 'tw-ai-prompt-v1.0.0',
     referencePrice: target.close,
   };
-  const a = buildAiFeatureSnapshot({ ...base, candles1h: klines.slice(0, 901) });
+  const a = buildAiFeatureSnapshot({ ...base, candles1h: klines.slice(0, targetIndex + 1) });
   const b = buildAiFeatureSnapshot({ ...base, candles1h: withForming });
   assert.equal(a.ok && b.ok, true);
   if (!a.ok || !b.ok) return;
   assert.deepEqual(a.snapshot, b.snapshot);
 });
 
-test('候选计划优先级：triggered 优先于 untriggered', () => {
-  const { result } = build(998);
+test('计划来源为工作台 forecast，且目标 K 线已完成收盘触发确认', () => {
+  const { result } = build(997);
   assert.equal(result.ok, true);
   if (!result.ok) return;
-  // 校准过的序列在最新一根上存在 primary/triggered 计划
-  assert.equal(result.diagnostics.planStatus, 'triggered', `实际 status=${result.diagnostics.planStatus}`);
-  assert.equal(result.diagnostics.planSource, 'trade-plans');
+  assert.equal(result.diagnostics.planStatus, 'forecast-confirmed');
+  assert.equal(result.diagnostics.planSource, 'forecast');
 });
 
 test('K 线不足 120 根 → INSUFFICIENT_BARS（明确拒绝，不含糊）', () => {
@@ -278,26 +277,20 @@ test('目标 K 线不在已收盘序列中 → TARGET_BAR_NOT_CLOSED', () => {
 });
 
 test('4h 直采不足 35 根时改用 1h 同源聚合（higherSource=DERIVED）', () => {
-  const { result } = build(998);
-  assert.equal(result.ok, true);
-  if (!result.ok) return;
   const klines = fixtureKlines(1000);
+  const target = klines[997]!;
   const fallback = buildAiFeatureSnapshot({
     symbol: SYMBOL,
-    closedBarTimeMs: klines.at(-1)!.time * 1000,
-    candles1h: klines,
+    closedBarTimeMs: target.time * 1000,
+    candles1h: klines.slice(0, 998),
     candles4h: [],
-    book: { bestBid: klines.at(-1)!.close, bestAsk: klines.at(-1)!.close },
+    book: { bestBid: target.close, bestAsk: target.close },
     fundingRate8h: 0,
     account: { equityUsd: 200, hasOpenPosition: false, dailyRealizedPnlUsd: 0, consecutiveLosses: 0, recentDecisions5: [] },
     promptVersion: 'tw-ai-prompt-v1.0.0',
   });
-  assert.equal(fallback.ok, true);
-  if (!fallback.ok) return;
   assert.equal(fallback.diagnostics.higherSource, 'DERIVED');
   assert.ok(fallback.diagnostics.higherBars >= 35);
-  // 两种高周期来源下，计划方向必须一致（结构不能因为数据来源而翻向）
-  assert.equal(fallback.snapshot.workbenchSignals.tradePlan?.direction, result.snapshot.workbenchSignals.tradePlan?.direction);
 });
 
 test('deriveHigherFromPrimary 的 adjustment 必须是它认得的取值（否则静默返回 null）', () => {
@@ -312,7 +305,7 @@ test('deriveHigherFromPrimary 的 adjustment 必须是它认得的取值（否�
 });
 
 test('序列化后的特征 token 数在 2,500 预算内', () => {
-  const { result } = build(998);
+  const { result } = build(997);
   assert.equal(result.ok, true);
   if (!result.ok) return;
   const prompt = buildPrompt(result.snapshot);

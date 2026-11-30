@@ -217,14 +217,16 @@ test('偏离门修订：区间外但未超预算 → 放行', () => {
   assert.equal(verdict.status, 'EXECUTED', '外沿 5 < 预算 8.2，应当放行');
 });
 
-test('实时 RR 门：盘口算出的 RR_TP1 < 1.2 → LOW_RR_LIVE', () => {
-  assert.equal(liveRiskReward(100, 90, 112), 1.2);
-  // (3540 − 3472.21) / (3472.21 − 3408.34) = 1.06 < 1.2
-  const verdict = evaluateGate(gate({ planTp1: 3540 }));
+test('实时 RR 门：盘口算出的 RR_TP1 < 1.0 → LOW_RR_LIVE', () => {
+  assert.equal(liveRiskReward(100, 90, 110), 1.0);
+  // (3530 − 3472.21) / (3472.21 − 3408.34) ≈ 0.905 < 1.0
+  const verdict = evaluateGate(gate({ planTp1: 3530 }));
   assert.equal(verdict.status, 'REJECTED_BY_RISK');
   assert.equal(verdict.reason, 'LOW_RR_LIVE');
-  const edge = evaluateGate(gate({ planTp1: 3605 })); // 2.08 倍止损距离，RR≈2.08
+  const edge = evaluateGate(gate({ planTp1: 3540 })); // RR≈1.06，新门槛下放行
   assert.equal(edge.status, 'EXECUTED');
+  const strong = evaluateGate(gate({ planTp1: 3605 })); // 2.08 倍止损距离
+  assert.equal(strong.status, 'EXECUTED');
 });
 
 test('算仓失败（minNotional）→ REJECTED_BY_RISK 且 reason 为 sizer 的码', () => {

@@ -157,8 +157,8 @@ export function liveRiskReward(markPrice: number, stopPrice: number, tp1: number
   return Math.abs(tp1 - markPrice) / risk;
 }
 
-/** 实时盘口 RR_TP1 的硬门槛（Stage 1.5）：低于它即使区间内也不许进场。 */
-export const MIN_LIVE_RR_TP1 = 1.2;
+/** 实时盘口 RR_TP1 的硬门槛：低于它即使区间内也不许进场（2026-11-30 由 1.2 下调到 1.0）。 */
+export const MIN_LIVE_RR_TP1 = 1.0;
 
 export function evaluateGate(input: GateInput): GateVerdict {
   const codes: GateReasonCode[] = [];

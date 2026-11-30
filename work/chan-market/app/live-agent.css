@@ -91,20 +91,20 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.live-lights { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.live-lights { display: flex; align-items: center; gap: 12px; flex: 0 0 auto; flex-wrap: nowrap; }
 .live-light { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; color: var(--muted-foreground); }
 .live-light i { width: 7px; height: 7px; border-radius: 50%; background: var(--outline); box-shadow: 0 0 0 2px color-mix(in srgb, var(--outline) 18%, transparent); }
 .live-light.ok i { background: var(--green); box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 20%, transparent); }
 .live-light.warn i { background: var(--gold); box-shadow: 0 0 0 2px color-mix(in srgb, var(--gold) 20%, transparent); }
 .live-light.bad i { background: var(--red); box-shadow: 0 0 0 2px color-mix(in srgb, var(--red) 22%, transparent); }
 .live-light small { color: var(--muted-foreground); font-size: 11px; }
-.live-account { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; color: var(--muted-foreground); }
+.live-account { display: flex; align-items: center; gap: 12px; flex: 0 0 auto; flex-wrap: nowrap; color: var(--muted-foreground); }
 .live-account b { color: var(--foreground); font-family: var(--mono); font-weight: 500; }
 .live-account .positive, .live-account .negative { color: var(--foreground); }
 .live-budget { display: inline-flex; align-items: center; gap: 6px; }
 .live-budget i { display: inline-block; width: 58px; height: 4px; border-radius: 3px; background: var(--border); overflow: hidden; }
 .live-budget em { display: block; height: 100%; background: var(--green); }
-.live-safety-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.live-safety-actions { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; margin-left: auto; }
 .live-state-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 3px; border: 1px solid var(--border); background: var(--muted); color: var(--secondary); white-space: nowrap; }
 .live-state-pill.warn { color: var(--gold); border-color: var(--gold); background: var(--gold-bg); }
 .live-state-pill.bad { color: var(--red); border-color: var(--red); background: var(--red-bg); }
@@ -314,6 +314,11 @@
 .live-decision-marker { cursor: pointer; outline: none; }
 .live-decision-marker:focus-visible path, .live-decision-marker:focus-visible circle { filter: drop-shadow(0 0 3px var(--ring)); }
 .live-decision-marker:hover path, .live-decision-marker:hover circle { filter: brightness(1.2); }
+@media (max-width: 1400px) {
+  /* 平板宽度：收掉次要信息（引擎域名、快照时间），避免安全顶栏被挤成参差的多行。 */
+  .live-safety-meta { display: none; }
+  .live-mode-badge span { display: none; }
+}
 @media (max-width: 1100px) {
   .live-account { display: none; }
   .live-strategy-badge { display: none; }

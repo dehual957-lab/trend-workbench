@@ -129,6 +129,10 @@ export const EnvSchema = z.object({
   TRADE_ENGINE_WS_STALL_MS: z.string().regex(/^\d+$/).optional(),
   TRADE_ENGINE_RECONCILE_MS: z.string().regex(/^\d+$/).optional(),
   NOTIFY_FEISHU_WEBHOOK: z.string().optional(),
+  NOTIFY_FEISHU_APP_ID: z.string().optional(),
+  NOTIFY_FEISHU_APP_SECRET: z.string().optional(),
+  NOTIFY_FEISHU_CHAT_ID: z.string().optional(),
+  NOTIFY_FEISHU_RECEIVE_ID_TYPE: z.enum(['chat_id', 'open_id', 'email', 'user_id']).optional(),
   NOTIFY_TELEGRAM_BOT_TOKEN: z.string().optional(),
   NOTIFY_TELEGRAM_CHAT_ID: z.string().optional(),
   ENGINE_ROOT: z.string().optional(),
@@ -164,6 +168,11 @@ export interface BinanceRuntimeConfig {
 
 export interface NotifyRuntimeConfig {
   feishuWebhook: string | null;
+  /** 飞书应用机器人（tenant_access_token + im/v1/messages），优先于 Webhook。 */
+  feishuAppId: string | null;
+  feishuAppSecret: string | null;
+  feishuChatId: string | null;
+  feishuReceiveIdType: 'chat_id' | 'open_id' | 'email' | 'user_id';
   telegramBotToken: string | null;
   telegramChatId: string | null;
 }
@@ -345,6 +354,10 @@ export function loadConfig(options: LoadConfigOptions = {}): RuntimeConfig {
     binance,
     notify: {
       feishuWebhook: env.NOTIFY_FEISHU_WEBHOOK || null,
+      feishuAppId: env.NOTIFY_FEISHU_APP_ID || null,
+      feishuAppSecret: env.NOTIFY_FEISHU_APP_SECRET || null,
+      feishuChatId: env.NOTIFY_FEISHU_CHAT_ID || null,
+      feishuReceiveIdType: env.NOTIFY_FEISHU_RECEIVE_ID_TYPE ?? 'chat_id',
       telegramBotToken: env.NOTIFY_TELEGRAM_BOT_TOKEN || null,
       telegramChatId: env.NOTIFY_TELEGRAM_CHAT_ID || null,
     },

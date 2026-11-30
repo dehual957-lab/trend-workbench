@@ -528,7 +528,10 @@ export function configView(config: RuntimeConfig): RuntimeConfigView {
       higherTimeframe: item.higherTimeframe,
     })),
     notify: {
-      feishu: Boolean(config.notify.feishuWebhook),
+      feishu: Boolean(
+        config.notify.feishuWebhook ||
+          (config.notify.feishuAppId && config.notify.feishuAppSecret && config.notify.feishuChatId),
+      ),
       telegram: Boolean(config.notify.telegramBotToken && config.notify.telegramChatId),
     },
   };

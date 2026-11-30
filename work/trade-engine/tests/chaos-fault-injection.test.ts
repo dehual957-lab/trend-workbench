@@ -63,6 +63,8 @@ function singleSymbolConfig(dir: string): string {
     symbols: Array<{ symbol: string; enabled: boolean }>;
   };
   base.symbols = base.symbols.map((item) => ({ ...item, enabled: item.symbol === 'ETHUSDT' }));
+  // 混沌用例验证的是执行/故障链路，不是追高门；放宽偏离预算让锚定序列的计划可进入执行。
+  (base as Record<string, unknown>).entryDeviation = { atrMultiplier: 2, stopDistanceMultiplier: 2 };
   const file = path.join(dir, 'ai-live.chaos.json');
   fs.writeFileSync(file, JSON.stringify(base, null, 2), 'utf8');
   return file;

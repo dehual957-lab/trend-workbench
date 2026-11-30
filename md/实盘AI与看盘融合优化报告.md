@@ -140,3 +140,17 @@
 | `npm test --prefix work/chan-market` | 534/534 |
 | `npm run build --prefix work/chan-market` | 通过 |
 | 浏览器 | 自动交易面板离线态、暂停按钮禁用、观测跳转正常 |
+
+---
+
+## 八、后续更正（2026-11-30 深夜）
+
+对照项目说明与前端实际渲染后确认：主图「入场区间/止损/第一止盈/第二止盈」与「后续点位预判」来自 **forecast**，`analysis.tradePlans` 只是折叠的「历史计划记录」。因此执行源最终由 tradePlans 改为 **forecast**：
+
+- 方向取 `forecast.direction`（neutral 不交易）；
+- 价位取对应 side 的 `zoneLow/zoneHigh`、`invalidationPrice`、`targets`；
+- 按 `triggerRule` 校验目标 K 线收盘确认；
+- AI 只能评审 `PLAN_PREF`，不得改选方向；
+- 提示词升级 `tw-ai-prompt-v1.2.1`。
+
+详见 [自动交易完整流程与运行手册](自动交易完整流程与运行手册.md) 第 3.3 与第 10 节。测试夹具已改为「末价锚定的趋势+波动」序列，确保 forecast 在最新 K 线上有确认计划。

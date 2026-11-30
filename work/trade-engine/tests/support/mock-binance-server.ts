@@ -112,19 +112,19 @@ const INTERVAL_MS: Record<string, number> = { '5m': 300_000, '1h': 3_600_000, '4
 const SERIES_LENGTH = 1000;
 
 /**
- * 与 scripts/_calibrate-fixture.ts 校准出来的确定性序列（phase=12）：
- * 最新已收盘那根 K 线上存在一个 primary/triggered 计划，且盘口偏离落在偏离门预算内，
- * 因此「扫描 → 决策 → 风控 → 下单 → 保护单」这条链路在测试里可稳定复现。
+ * 确定性「趋势 + 波动」序列（phase=12 校准）：
+ * 最新已收盘那根 K 线上能形成工作台 forecast 的已确认方向计划（bias 偏多、
+ * 收盘触发确认），因此「扫描 → forecast 计划 → 风控 → 下单 → 保护单」可稳定复现。
  */
 export const MOCK_PHASE = 12;
 
 export function syntheticCloses(count: number, base: number, phase = MOCK_PHASE): number[] {
   const out: number[] = [];
-  let price = base;
   for (let index = 0; index < count; index += 1) {
-    const drift = Math.sin((index + phase) / 7) * 0.004 + Math.sin((index + phase) / 31) * 0.008;
-    price = price * (1 + drift);
-    out.push(price);
+    // 末根锚定在 base×1.099，向前回溯形成上行趋势；保证测试里的固定价位（约 3472）仍有效，
+    // 同时在最新已收盘 K 线上形成已确认的 forecast 方向计划。
+    const multiplier = 1.09914 - (count - 1 - index) * 0.0006 + Math.sin((index + phase) / 7) * 0.01;
+    out.push(base * multiplier);
   }
   return out;
 }

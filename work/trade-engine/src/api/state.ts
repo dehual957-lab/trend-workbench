@@ -18,7 +18,7 @@ import {
   upsertRuntimeStatus,
   type EnginePhase,
 } from '../db/audit.ts';
-import { listDecisions, reconcileReportViews } from './queries.ts';
+import { listDecisions, recentExecutionEvents, reconcileReportViews } from './queries.ts';
 import type {
   EngineHealthView,
   EngineSnapshot,
@@ -336,6 +336,7 @@ export class LiveState {
         : null,
       lastReconcile,
       recentDecisions: listDecisions(this.db, { limit: 20 }),
+      recentExecutions: recentExecutionEvents(this.db, 8),
       capturedAt: this.exchange.capturedAtMs,
     };
   }

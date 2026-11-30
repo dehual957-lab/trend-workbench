@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from 'react';
-import { Activity, Bot, PauseCircle, ShieldCheck, Wallet, X } from 'lucide-react';
+import { Activity, Bell, Bot, PauseCircle, ShieldCheck, Wallet, X } from 'lucide-react';
 
 import { useLanguage } from '@/lib/language';
 import type { LiveEngineClient } from '@/lib/live-engine-client';
@@ -16,6 +16,8 @@ interface Props {
   onPause: () => void;
   onOpenObservation: () => void;
   onClose: () => void;
+  desktopNotify: boolean;
+  onEnableDesktopNotify: () => void;
 }
 
 function usd(value: number | null | undefined): string {
@@ -34,7 +36,7 @@ function clock(value: number | null | undefined, locale: string): string {
   });
 }
 
-export default function AutoTradePanel({ snapshot, status, error, busy, client, onPause, onOpenObservation, onClose }: Props) {
+export default function AutoTradePanel({ snapshot, status, error, busy, client, onPause, onOpenObservation, onClose, desktopNotify, onEnableDesktopNotify }: Props) {
   const { t, locale } = useLanguage();
   const [config, setConfig] = useState<RuntimeConfigView | null>(null);
 
@@ -140,6 +142,30 @@ export default function AutoTradePanel({ snapshot, status, error, busy, client, 
               </button>
             </div>
             {error && <p className="live-safety-alert">{error}</p>}
+          </section>
+
+          <section className="auto-trade-card">
+            <div className="auto-trade-card-head">
+              <span><Bell size={15} /> {t('下单提醒', 'Execution alerts')}</span>
+              <span className={`live-state-pill ${desktopNotify ? '' : 'warn'}`}>
+                {desktopNotify ? t('桌面通知已开启', 'Desktop on') : t('桌面通知未开启', 'Desktop off')}
+              </span>
+            </div>
+            <dl className="live-kv auto-trade-kv">
+              <div><dt>{t('桌面通知', 'Desktop notifications')}</dt><dd>{desktopNotify ? t('已开启', 'On') : t('未开启', 'Off')}</dd></div>
+              <div><dt>{t('飞书提醒', 'Feishu')}</dt><dd>{config?.notify?.feishu ? t('已配置', 'Configured') : t('未配置', 'Not configured')}</dd></div>
+            </dl>
+            <p className="auto-trade-note">
+              <ShieldCheck size={13} /> {t(
+                '下单成交后会在电脑右下角弹出通知；浏览器打开、页面在后台时仍可见。关闭浏览器后不再提醒，飞书消息由引擎直接推送。',
+                'A notification appears when an order is filled; it stays visible while the browser is open in the background. Feishu messages are sent by the engine directly.',
+              )}
+            </p>
+            <div className="auto-trade-actions">
+              <button type="button" className="live-action" disabled={desktopNotify} onClick={onEnableDesktopNotify}>
+                <Bell size={14} /> {desktopNotify ? t('通知已开启', 'Notifications on') : t('开启桌面通知', 'Enable desktop notifications')}
+              </button>
+            </div>
           </section>
 
           {snapshot && snapshot.recentDecisions.length > 0 && (

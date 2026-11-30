@@ -913,8 +913,10 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     await state.refreshExchange(broker);
     await alert(
       outcome.status === 'PROTECTED' ? 'INFO' : 'CRITICAL',
-      `${symbol} ${outcome.status}`,
-      `${outcome.detail} | qty=${outcome.filledQty} entry=${outcome.avgEntryPrice} sl=${outcome.stopLossOrderId} tp=${outcome.tpOrders.join('/')} nakedMs=${outcome.nakedMs}`,
+      `实盘下单 ${symbol} ${plan.direction}`,
+      `${outcome.status} | qty=${outcome.filledQty} 入场=${outcome.avgEntryPrice} 止损=${plan.stopLoss} ` +
+        `TP1=${plan.tp1} TP2=${plan.tp2 ?? '—'} SL单=${outcome.stopLossOrderId ?? '—'} ` +
+        `TP单=${outcome.tpOrders.join('/') || '—'} nakedMs=${outcome.nakedMs}${outcome.errors.length ? ` errors=${outcome.errors.join('; ')}` : ''}`,
     );
     return {
       symbol,

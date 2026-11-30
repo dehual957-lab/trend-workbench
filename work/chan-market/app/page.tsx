@@ -38,6 +38,8 @@ import LiveObservationPanel from '@/components/live-observation-panel';
 import AutoTradePanel from '@/components/auto-trade-panel';
 import DecisionDetailDrawer from '@/components/decision-detail-drawer';
 import { useLiveEngine } from '@/hooks/use-live-engine';
+import { useExecutionNotifications } from '@/hooks/use-execution-notifications';
+import { requestDesktopNotificationPermission } from '@/lib/desktop-notifications';
 import HistoryCoverage from '@/components/history-coverage';
 import FourHourCoverage from '@/components/four-hour-coverage';
 import CenterHistory from '@/components/center-history';
@@ -81,6 +83,14 @@ function HomeContent(){
   const liveEngine=useLiveEngine();
   const [liveOpen,setLiveOpen]=useState(false),[liveDecision,setLiveDecision]=useState<number|null>(null),[liveAutoKill,setLiveAutoKill]=useState(false),[liveAutoPause,setLiveAutoPause]=useState(false);
   const [autoTradeOpen,setAutoTradeOpen]=useState(false);
+  const [desktopNotify,setDesktopNotify]=useState(false);
+  useEffect(()=>{try{setDesktopNotify(window.localStorage.getItem('tw-desktop-notify')==='1');}catch{}} ,[]);
+  useExecutionNotifications(liveEngine.snapshot, desktopNotify);
+  const enableDesktopNotify=useCallback(async()=>{
+    const granted=await requestDesktopNotificationPermission();
+    if(granted){setDesktopNotify(true);try{window.localStorage.setItem('tw-desktop-notify','1');}catch{}}
+    else{window.alert(t('未获得通知权限。请在浏览器地址栏左侧允许本站通知后重试。','Notification permission was not granted. Allow notifications for this site in the browser.'));}
+  },[t]);
   const mt=(text:string)=>marketDisplayText(text,language);
   const instrumentName=(name:string)=>name==='本地导入数据'?t('本地导入数据','Imported local data'):translateInstrumentName(name,language);
   const [market,setMarket]=useState<Market>('crypto'),[selected,setSelected]=useState<Instrument>(PRESETS[0]),[interval,setInterval]=useState<Interval>('1h');
@@ -436,6 +446,8 @@ function HomeContent(){
       onPause={()=>{if(window.confirm(t('确认暂停新开仓？已有仓位与保护单不受影响。','Pause new entries? Existing positions and protection orders stay.')))void liveEngine.sendControl('pause',{reason:'AUTO_TRADE_PANEL'});}}
       onOpenObservation={()=>{setAutoTradeOpen(false);setLiveOpen(true);}}
       onClose={()=>setAutoTradeOpen(false)}
+      desktopNotify={desktopNotify}
+      onEnableDesktopNotify={()=>void enableDesktopNotify()}
     />}
     <DecisionDetailDrawer decisionId={liveDecision} client={liveEngine.client} onClose={()=>setLiveDecision(null)}/>
     {toast&&<div className="toast" role="status"><Check size={16}/>{toast}</div>}

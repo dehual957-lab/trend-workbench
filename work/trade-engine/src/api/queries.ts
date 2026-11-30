@@ -8,6 +8,7 @@ import type {
   DecisionDetail,
   DecisionSummary,
   EngineEventView,
+  ExecutionEventView,
   IntentView,
   LedgerSummary,
   OrderView,
@@ -438,6 +439,46 @@ export function reconcileReportViews(db: Db, limit = 20): ReconcileReportView[] 
   });
 }
 
+/** 最近的真实下单执行事件：前端据此弹桌面通知，按 id 去重。 */
+export function recentExecutionEvents(db: Db, limit = 8): ExecutionEventView[] {
+  const rows = db.all<{
+    id: number;
+    at_ms: number;
+    kind: string;
+    symbol: string | null;
+    decision_id: number | null;
+    trace_id: string | null;
+    detail_json: string | null;
+  }>(
+    `SELECT id, at_ms, kind, symbol, decision_id, trace_id, detail_json
+       FROM engine_events
+      WHERE kind IN ('ORDER_SUBMITTED', 'EXECUTION_FINISHED')
+      ORDER BY id DESC
+      LIMIT ?`,
+    [Math.min(50, Math.max(1, limit))],
+  );
+  return rows.map((row) => {
+    const detail = safeJson<Record<string, unknown>>(row.detail_json) ?? {};
+    const tpOrders = Array.isArray(detail.tpOrders)
+      ? detail.tpOrders.filter((item): item is string => typeof item === 'string')
+      : [];
+    return {
+      id: row.id,
+      atMs: row.at_ms,
+      kind: row.kind === 'ORDER_SUBMITTED' ? 'ORDER_SUBMITTED' : 'EXECUTION_FINISHED',
+      symbol: row.symbol,
+      decisionId: row.decision_id,
+      traceId: row.trace_id,
+      status: typeof detail.status === 'string' ? detail.status : null,
+      filledQty: typeof detail.filledQty === 'number' ? detail.filledQty : null,
+      avgEntryPrice: typeof detail.avgEntryPrice === 'number' ? detail.avgEntryPrice : null,
+      stopLossOrderId: typeof detail.stopLossOrderId === 'string' ? detail.stopLossOrderId : null,
+      tpOrders,
+      detail: typeof detail.detail === 'string' ? detail.detail : null,
+    };
+  });
+}
+
 export function latestPreflightView(db: Db): PreflightReportView | null {
   const row = latestPreflightReport(db);
   if (!row) return null;
@@ -486,6 +527,10 @@ export function configView(config: RuntimeConfig): RuntimeConfigView {
       timeframe: item.timeframe,
       higherTimeframe: item.higherTimeframe,
     })),
+    notify: {
+      feishu: Boolean(config.notify.feishuWebhook),
+      telegram: Boolean(config.notify.telegramBotToken && config.notify.telegramChatId),
+    },
   };
 }
 

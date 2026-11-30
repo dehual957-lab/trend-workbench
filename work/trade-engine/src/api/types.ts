@@ -236,7 +236,24 @@ export interface EngineSnapshot {
   risk: RiskView | null;
   lastReconcile: ReconcileReportView | null;
   recentDecisions: DecisionSummary[];
+  /** 最近的真实下单执行事件（ORDER_SUBMITTED / EXECUTION_FINISHED），供通知去重 */
+  recentExecutions: ExecutionEventView[];
   capturedAt: number | null;
+}
+
+export interface ExecutionEventView {
+  id: number;
+  atMs: number;
+  kind: 'ORDER_SUBMITTED' | 'EXECUTION_FINISHED';
+  symbol: string | null;
+  decisionId: number | null;
+  traceId: string | null;
+  status: string | null;
+  filledQty: number | null;
+  avgEntryPrice: number | null;
+  stopLossOrderId: string | null;
+  tpOrders: string[];
+  detail: string | null;
 }
 
 export interface LedgerPoint {
@@ -307,6 +324,10 @@ export interface RuntimeConfigView {
     timeoutMs: number;
   };
   symbols: Array<{ symbol: string; enabled: boolean; timeframe: string; higherTimeframe: string }>;
+  notify: {
+    feishu: boolean;
+    telegram: boolean;
+  };
 }
 
 export interface ApiErrorBody {

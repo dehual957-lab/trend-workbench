@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>短周期快进快出策略多模型探索与红队盲测总览</title>
+<style>
+  :root {
+    --background: #0d1117;
+    --foreground: #e6edf3;
+    --muted: #8b949e;
+    --muted-foreground: #8b949e;
+    --card: #161b22;
+    --secondary: #21262d;
+    --border: #30363d;
+    --success: #3fb950;
+    --warning: #d29922;
+    --destructive: #f85149;
+    --chart-1: #58a6ff;
+    --chart-2: #39c5cf;
+    --radius: 10px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.5;
+    padding: 24px 16px 40px;
+  }
+  .container { max-width: 960px; margin: 0 auto; }
+  .header { margin-bottom: 18px; border-bottom: 1px solid var(--border); padding-bottom: 14px; }
+  .header h1 { font-size: 20px; font-weight: 700; margin-bottom: 4px; }
+  .header p { font-size: 12px; color: var(--muted); }
+  .grid { display: grid; gap: 12px; }
+  .kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .two-col { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  @media (max-width: 720px) {
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .two-col { grid-template-columns: 1fr; }
+  }
+  .box {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+  }
+  .kpi-label { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  .kpi-val { font-size: 20px; font-weight: 700; font-family: var(--font-mono); }
+  .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 3px; }
+  .good { color: var(--success); }
+  .bad { color: var(--destructive); }
+  .warn { color: var(--warning); }
+  .sec-title {
+    font-size: 13px;
+    font-weight: 600;
+    margin-bottom: 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+  .badge {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .badge-fail { color: var(--destructive); border-color: var(--destructive); }
+  .badge-warn { color: var(--warning); border-color: var(--warning); }
+  .badge-ok { color: var(--success); border-color: var(--success); }
+  .bar-row {
+    display: grid;
+    grid-template-columns: 118px 1fr 56px;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    font-size: 12px;
+  }
+  .bar-row:last-child { margin-bottom: 0; }
+  .bar-track { height: 16px; background: var(--secondary); border-radius: 4px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 4px; }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .right { text-align: right; }
+  .chart-wrap { width: 100%; height: 196px; }
+  svg { width: 100%; height: 100%; display: block; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { padding: 7px 6px; border-bottom: 1px solid var(--border); text-align: left; }
+  th { font-size: 11px; color: var(--muted); font-weight: 600; }
+  tr:last-child td { border-bottom: none; }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 8px;
+  }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <h1>短周期快进快出策略（5m / 15m / 30m / 1h）多模型探索与红队盲测总览</h1>
+    <p>沉淀日期：2026-12-01 · 覆盖 Binance USD-M 永续 7 币（DEV 3 币 + 冻结 BLIND 4 币）· 4 赛道 270+ 组配置 · 5 万次按小时聚类 Bootstrap 红队终审</p>
+  </div>
+  <div class="grid">
+    <div class="grid kpis">
+      <div class="box">
+        <div class="kpi-label">多模型实测配置</div>
+        <div class="kpi-val">270+</div>
+        <div class="kpi-sub">4 赛道 × 5m/15m/30m/1h</div>
+      </div>
+      <div class="box">
+        <div class="kpi-label">通过红队可实盘数</div>
+        <div class="kpi-val bad">0 组</div>
+        <div class="kpi-sub">仅 F1 留影子盘观察</div>
+      </div>
+      <div class="box">
+        <div class="kpi-label">F1 盲测衰减 &amp; 聚类 t</div>
+        <div class="kpi-val warn">-81% / 0.35</div>
+        <div class="kpi-sub">DEV +0.34% → BLIND +0.06%</div>
+      </div>
+      <div class="box">
+        <div class="kpi-label">滑点护城河对比</div>
+        <div class="kpi-val good">55.6 vs 11.1</div>
+        <div class="kpi-sub">C1(4h) vs F1(1h) bps/边</div>
+      </div>
+    </div>
+
+    <div class="grid two-col">
+      <div class="box">
+        <div class="sec-title">
+          <span>成本占单根 ATR 比例（BTC/SOL 物理边界）</span>
+          <span class="badge badge-fail">5m 不可交易</span>
+        </div>
+        <div class="bar-row">
+          <span>5m BTC (13.5bp)</span>
+          <div class="bar-track"><div class="bar-fill" style="width:100%;background:var(--destructive)"></div></div>
+          <span class="mono right bad">118%</span>
+        </div>
+        <div class="bar-row">
+          <span>5m SOL (22.8bp)</span>
+          <div class="bar-track"><div class="bar-fill" style="width:70.3%;background:var(--destructive)"></div></div>
+          <span class="mono right bad">70%</span>
+        </div>
+        <div class="bar-row">
+          <span>15m BTC (27.6bp)</span>
+          <div class="bar-track"><div class="bar-fill" style="width:57.9%;background:var(--warning)"></div></div>
+          <span class="mono right warn">58%</span>
+        </div>
+        <div class="bar-row">
+          <span>30m BTC (40.6bp)</span>
+          <div class="bar-track"><div class="bar-fill" style="width:39.4%;background:var(--warning)"></div></div>
+          <span class="mono right warn">39%</span>
+        </div>
+        <div class="bar-row">
+          <span>1h BTC (66.4bp)</span>
+          <div class="bar-track"><div class="bar-fill" style="width:24.1%;background:var(--chart-2)"></div></div>
+          <span class="mono right">24%</span>
+        </div>
+        <div class="bar-row">
+          <span>1h SOL (125bp)</span>
+          <div class="bar-track"><div class="bar-fill" style="width:12.8%;background:var(--chart-1)"></div></div>
+          <span class="mono right good">13%</span>
+        </div>
+        <div class="bar-row">
+          <span>4h C1 (139~260bp)</span>
+          <div class="bar-track"><div class="bar-fill" style="width:8.5%;background:var(--success)"></div></div>
+          <span class="mono right good">6~11%</span>
+        </div>
+        <div class="legend"><span>口径：Taker 往返 16 bps ÷ 中位单根 ATR</span></div>
+      </div>
+
+      <div class="box">
+        <div class="sec-title">
+          <span>DEV 研发池 vs BLIND 4 币零调参盲测（单笔净均值 %）</span>
+          <span class="badge badge-warn">高衰减警报</span>
+        </div>
+        <div class="chart-wrap">
+          <svg viewBox="0 0 340 196" aria-label="DEV vs BLIND comparison">
+            <line x1="34" y1="16" x2="332" y2="16" stroke="var(--border)" stroke-dasharray="2 3" />
+            <line x1="34" y1="71" x2="332" y2="71" stroke="var(--border)" stroke-dasharray="2 3" />
+            <line x1="34" y1="126" x2="332" y2="126" stroke="var(--foreground)" stroke-opacity="0.45" />
+            <line x1="34" y1="159" x2="332" y2="159" stroke="var(--border)" stroke-dasharray="2 3" />
+            <text x="30" y="20" text-anchor="end" font-size="9" fill="var(--muted)">+1.0%</text>
+            <text x="30" y="75" text-anchor="end" font-size="9" fill="var(--muted)">+0.5%</text>
+            <text x="30" y="130" text-anchor="end" font-size="9" fill="var(--muted)">0.0%</text>
+            <text x="30" y="163" text-anchor="end" font-size="9" fill="var(--muted)">-0.3%</text>
+
+            <rect x="44" y="24" width="16" height="102" rx="2" fill="var(--chart-1)" opacity="0.55" />
+            <rect x="62" y="23" width="16" height="103" rx="2" fill="var(--success)" />
+            <text x="61" y="185" text-anchor="middle" font-size="9.5" fill="var(--foreground)" font-weight="600">C1(4h)</text>
+            <text x="70" y="19" text-anchor="middle" font-size="8.5" fill="var(--success)">+0.94</text>
+
+            <rect x="104" y="89" width="16" height="37" rx="2" fill="var(--chart-1)" opacity="0.55" />
+            <rect x="122" y="119" width="16" height="7" rx="2" fill="var(--warning)" />
+            <text x="121" y="185" text-anchor="middle" font-size="9.5" fill="var(--foreground)">F1(1h)</text>
+            <text x="130" y="115" text-anchor="middle" font-size="8.5" fill="var(--warning)">+0.06</text>
+
+            <rect x="164" y="89" width="16" height="37" rx="2" fill="var(--chart-1)" opacity="0.55" />
+            <rect x="182" y="113" width="16" height="13" rx="2" fill="var(--warning)" />
+            <text x="181" y="185" text-anchor="middle" font-size="9.5" fill="var(--foreground)">F4(1h)</text>
+            <text x="190" y="109" text-anchor="middle" font-size="8.5" fill="var(--warning)">+0.12</text>
+
+            <rect x="224" y="88" width="16" height="38" rx="2" fill="var(--chart-1)" opacity="0.55" />
+            <rect x="242" y="126" width="16" height="24" rx="2" fill="var(--destructive)" />
+            <text x="241" y="185" text-anchor="middle" font-size="9.5" fill="var(--foreground)">F5(2.5)</text>
+            <text x="250" y="160" text-anchor="middle" font-size="8.5" fill="var(--destructive)">-0.22</text>
+
+            <rect x="284" y="126" width="16" height="4" rx="2" fill="var(--chart-1)" opacity="0.55" />
+            <rect x="302" y="126" width="16" height="12" rx="2" fill="var(--destructive)" />
+            <text x="301" y="185" text-anchor="middle" font-size="9.5" fill="var(--foreground)">F7(30m)</text>
+            <text x="310" y="148" text-anchor="middle" font-size="8.5" fill="var(--destructive)">-0.11</text>
+          </svg>
+        </div>
+        <div class="legend">
+          <span><i class="dot" style="background:var(--chart-1);opacity:.55"></i>DEV 研发池</span>
+          <span><i class="dot" style="background:var(--success)"></i>BLIND 零衰减</span>
+          <span><i class="dot" style="background:var(--warning)"></i>BLIND 剧烈衰减</span>
+          <span><i class="dot" style="background:var(--destructive)"></i>BLIND 转负</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="box">
+      <div class="sec-title">
+        <span>四大赛道 + 红队终审裁决总表（含 $220 单槽位实操对照）</span>
+        <span class="badge badge-ok">守住 C1 实盘基线</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>策略 / 赛道</th>
+            <th>周期</th>
+            <th class="right">周频</th>
+            <th class="right">盲测均值(8bp)</th>
+            <th class="right">盲测 Ex-Top5</th>
+            <th class="right">聚类 t 值</th>
+            <th class="right">$220 3y(12bp)</th>
+            <th>红队最终裁决</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>C1 缠论装甲趋势（当前实盘）</strong></td>
+            <td class="mono">4h</td>
+            <td class="mono right">1.1→2.5*</td>
+            <td class="mono right good">+0.940%</td>
+            <td class="mono right good">+0.320%</td>
+            <td class="mono right good">显著正</td>
+            <td class="mono right good">CAGR +31%*</td>
+            <td><span class="badge badge-ok">唯一实盘基准</span></td>
+          </tr>
+          <tr>
+            <td>Track D · F1 强脉冲漂移 (H16)</td>
+            <td class="mono">1h</td>
+            <td class="mono right">4.3/wk</td>
+            <td class="mono right warn">+0.063%</td>
+            <td class="mono right bad">-0.062%</td>
+            <td class="mono right bad">0.35</td>
+            <td class="mono right bad">$194.7 (-11.5%)</td>
+            <td><span class="badge badge-warn">仅影子盘观察</span></td>
+          </tr>
+          <tr>
+            <td>Track D · F2/F4 (H12 / ATR上限)</td>
+            <td class="mono">1h</td>
+            <td class="mono right">4.2/wk</td>
+            <td class="mono right warn">+0.11~0.12%</td>
+            <td class="mono right bad">-0.03~-0.01%</td>
+            <td class="mono right bad">0.57~0.71</td>
+            <td class="mono right bad">$170~185 (亏)</td>
+            <td><span class="badge badge-fail">彻底淘汰</span></td>
+          </tr>
+          <tr>
+            <td>Track A · 均值回归 / Maker (216组)</td>
+            <td class="mono">5m~1h</td>
+            <td class="mono right">1.2~15/wk</td>
+            <td class="mono right bad">-0.108%</td>
+            <td class="mono right bad">-0.234%</td>
+            <td class="mono right bad">&lt; 0</td>
+            <td class="mono right bad">0/216 达标</td>
+            <td><span class="badge badge-fail">彻底淘汰</span></td>
+          </tr>
+          <tr>
+            <td>Track B · 压缩突破 / Lead-Lag / 时段</td>
+            <td class="mono">5m~1h</td>
+            <td class="mono right">2.8~75/wk</td>
+            <td class="mono right bad">-0.08~-0.24%</td>
+            <td class="mono right bad">全负</td>
+            <td class="mono right bad">&lt; 0</td>
+            <td class="mono right bad">0/22 达标</td>
+            <td><span class="badge badge-fail">彻底淘汰</span></td>
+          </tr>
+          <tr>
+            <td>Track C · 短周期缠论 / 区间套</td>
+            <td class="mono">15m~1h</td>
+            <td class="mono right">1.8~58/wk</td>
+            <td class="mono right bad">17/18 OOS负</td>
+            <td class="mono right bad">全负</td>
+            <td class="mono right bad">&lt; 0</td>
+            <td class="mono right bad">0/18 达标</td>
+            <td><span class="badge badge-fail">彻底淘汰</span></td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="legend"><span>*C1 扩至 7 币理论周频约 2.5 笔/周（15 bps/边 7 币 3y 诊断 CAGR +31.5%）；须先纸面/影子组合观察后再决定是否扩池。</span></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

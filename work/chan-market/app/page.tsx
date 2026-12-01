@@ -22,15 +22,11 @@ import {candleAvailableAt,higherInterval} from '@/lib/timeframe-context';
 import {useReplayHigher} from '@/hooks/use-replay-higher';
 import {availableForecastCandles,buildForecast,marketSnapshotCutoff} from '@/lib/forecast';
 import {getFeedHealth} from '@/lib/feed-health';
-import {useForecastJournal} from '@/hooks/use-forecast-journal';
-import {useDirectionScorecard} from '@/hooks/use-direction-scorecard';
-import DirectionScorecard from '@/components/direction-scorecard';
 import {useLiveCandles} from '@/hooks/use-live-candles';
 import {useMarketQuote} from '@/hooks/use-market-quote';
 import {useEarlierHistory} from '@/hooks/use-earlier-history';
 import {emptyBars} from '@/lib/earlier-history';
 import {endAtTime} from '@/lib/chart-viewport';
-import type {WatchSnapshot} from '@/lib/watch-monitor';
 import FeedStatus from '@/components/feed-status';
 import WorkbenchThemePicker from '@/components/workbench-theme-picker';
 import LiveSafetyBar from '@/components/live-safety-bar';
@@ -47,9 +43,6 @@ import FourHourCoverage from '@/components/four-hour-coverage';
 import CenterHistory from '@/components/center-history';
 import CenterLayerSelector,{type CenterLayerMode} from '@/components/center-layer-selector';
 import {buildStrokeCenters} from '@/lib/center-layers';
-import WatchMonitor from '@/components/watch-monitor';
-import ForecastActivity from '@/components/forecast-activity';
-import ForecastValidationPanel from '@/components/forecast-validation-panel';
 import LiveEngineStatus from '@/components/live-engine-status';
 import ChanStrategyBar from '@/components/chan-strategy-bar';
 import type {Analysis,Instrument,Interval,Market,MarketData} from '@/lib/market-types';
@@ -110,9 +103,6 @@ function HomeContent(){
   const [chartFeed]=useState(()=>createChartFeedController());
   const [imported,setImported]=useState(false);
   const [healthClock,setHealthClock]=useState(()=>Date.now()),[feedSuccess,setFeedSuccess]=useState<{key:string;at:number}|null>(null);
-  const {journal,ready:journalReady,saved:journalSaved,notices,observe}=useForecastJournal();
-  const {records:directionRecords,saved:directionSaved,observe:observeDirection}=useDirectionScorecard();
-  const [monitorEnabled,setMonitorEnabled]=useState(false);
   useEffect(()=>{const timer=window.setInterval(()=>setHealthClock(Date.now()),10000);return()=>clearInterval(timer);},[]);
   const storedData=snapshot?.data,receivedAt=snapshot?.receivedAt;
   const cutoff=storedData?marketSnapshotCutoff(storedData.asOf,receivedAt):0;
@@ -192,8 +182,6 @@ function HomeContent(){
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(()=>{try{const stored=JSON.parse(localStorage.getItem('chan-watchlist-v1')||'null');if(Array.isArray(stored)&&stored.every(i=>i&&typeof i.id==='string'&&['crypto','us','cn','commodity'].includes(i.market)&&typeof i.symbol==='string'&&typeof i.name==='string'))setWatchlist(stored);}catch{}},[]);
   const notify=useCallback((message:string)=>{setToast(message);setTimeout(()=>setToast(''),5500);},[]);
-  const lastNotice=useRef<string|null>(null);
-  useEffect(()=>{const notice=notices[0];if(!notice||lastNotice.current===notice.id)return;lastNotice.current=notice.id;const event=notice.intrabar?notice.type==='invalidation'?t('收到报价触及止损价','Received quote touched the stop-loss price'):notice.type==='target1'?t('收到报价触及第一止盈价','Received quote touched the take-profit 1 price'):t('收到报价触及第二止盈价','Received quote touched the take-profit 2 price'):notice.type==='condition-met'?t('预判条件满足','Outlook condition met'):notice.type==='invalidated'?t('止损价触及','Stop-loss price touched'):notice.type==='target1'?t('第一止盈价触及','Take-profit 1 price touched'):t('第二止盈价触及','Take-profit 2 price touched');notify(`${notice.symbol} · ${notice.interval} · ${event} ${priceText(notice.price)}`);},[notices,notify,t]);
   const fetchData=useCallback(async(background=false)=>{
     if(!background){
       cancelPendingImport();
@@ -291,17 +279,6 @@ function HomeContent(){
   else if(cached) battleMode='cached';
   else if(!data||error||health.state==='stale'||health.state==='error'||health.state==='unknown') battleMode='unavailable';
   else if(health.state==='closed') battleMode='closed';
-  useEffect(()=>{
-    if(!live||!data||!rawForecast||loading||['error','stale','unknown'].includes(health.state))return;
-    if(journalReady)observe(data,rawForecast,health.allowSignals);
-    observeDirection(data,rawForecast,health.allowSignals||health.state==='closed');
-  },[data,rawForecast,live,journalReady,loading,health.state,health.allowSignals,observe,observeDirection]);
-  const onWatchSnapshot=useCallback((snapshot:WatchSnapshot)=>{
-    if(!live||snapshot.data.interval!==interval||snapshot.data.instrument.market===selected.market&&snapshot.data.instrument.symbol===selected.symbol)return;
-    if(['error','stale','unknown'].includes(snapshot.health.state))return;
-    observe(snapshot.data,snapshot.forecast,snapshot.health.allowSignals);
-    observeDirection(snapshot.data,snapshot.forecast,snapshot.health.allowSignals||snapshot.health.state==='closed');
-  },[observe,observeDirection,live,selected.market,selected.symbol,interval]);
   const snapshotTail=quoteCandles.at(-1);
   const last=supplemental.candle??snapshotTail;
   const prior=supplemental.candle&&snapshotTail&&supplemental.candle.time>snapshotTail.time?snapshotTail:quoteCandles.at(-2);
@@ -509,13 +486,7 @@ function HomeContent(){
         {!isCockpit&&<section className="outlook-panel panel"><div className="outlook-heading"><div className="outlook-tabs"><button className={signalTab==='setups'?'active':''} onClick={()=>setSignalTab('setups')}>{t("后续点位预判 ","Forward outlook ")}<span>{rawForecast?.status==='ready'?rawForecast.direction==='neutral'?t('支撑 / 阻力','Support / resistance'):t('当前周期','Current timeframe'):'—'}</span></button><button className={signalTab==='signals'?'active':''} onClick={()=>setSignalTab('signals')}>{t("历史信号 ","History ")}<span>{analysis?.signals.length??0}</span></button></div><button className="text-button" onClick={exportAnalysis} disabled={!analysis}>{t("导出分析 ","Export analysis ")}<Download size={12}/></button></div>{signalTab==='setups'?<TradeSetups analysis={analysis} loading={loading||pendingContext} forecast={rawForecast??undefined} dataFresh={displayForecast}/>:signalTab==='scenarios'?<div className="scenario-grid">{(analysis?.scenarios||[{side:'long',title:t('向上延伸','Upward extension'),trigger:t('加载行情后显示触发条件','Trigger rules appear after data loads'),invalidation:'—',target:'—'},{side:'range',title:t('中枢震荡','Center consolidation'),trigger:t('加载行情后显示结构区间','Structure range appears after data loads'),invalidation:'—',target:'—'},{side:'short',title:t('向下演化','Downward extension'),trigger:t('加载行情后显示触发条件','Trigger rules appear after data loads'),invalidation:'—',target:'—'}]).map((s,i)=><article className={`scenario ${s.side}`} key={s.side}><div className="scenario-title"><span className="scenario-icon">{s.side==='long'?<ArrowUpRight size={18}/>:s.side==='short'?<ArrowDownRight size={18}/>:<Activity size={18}/>}</span><h3>{s.title}</h3><span>0{i+1}</span></div><div className="scenario-line"><span>{t("触发","Trigger")}</span><p>{s.trigger}</p></div><div className="scenario-line"><span>{t("观察","Target")}</span><p>{s.target}</p></div><div className="scenario-invalidation">{t('失效','Invalidation')} · {s.invalidation}</div></article>)}</div>:<div className="signals-table">{analysis?.signals.length?<table><thead><tr><th>{t("结构极值时间","Extreme time")}</th><th>{t("结构信号","Structure signal")}</th><th>{t("价格","Price")}</th><th>{t("状态","Status")}</th></tr></thead><tbody>{[...analysis.signals].reverse().slice(0,30).map((s,i)=><tr key={i}><td>{readableTime(s.time,locale)}</td><td className={s.side==='long'?'positive':'negative'}>{s.label}</td><td>{priceText(s.price)}</td><td><span className="signal-status">{s.confirmed?t('结构确认','Confirmed structure'):t('候选信号','Candidate')}</span></td></tr>)}</tbody></table>:<p className="empty-signals">{t("当前历史窗口未发现满足条件的结构信号。","No qualifying structure signals in this history window.")}</p>}</div>}<div className="scenario-footer"><span>{t('预判随当前周期行情更新；历史记录保留发布时点位','Outlooks update with this timeframe; historical records retain published levels')}</span></div></section>}
       </div>
       <footer className="workspace-footer"><span>{isCockpit?t('实盘驾驶舱已聚焦 4h 趋势策略与风控状态；如需多市场及缠论投研工具，可随时在右上角切回「专业投研」。','Live Cockpit focuses on 4h trend status and risk limits; switch to Pro Research anytime in the top bar.'):push.streaming?t('当前K线随推送更新，结构信号按已完成K线确认。','The current candle updates live. Structure signals use completed candles.'):data?mt(data.delayNotice):t('加密货币 · 美股 · A股 · 大宗商品','Crypto · US equities · A-shares · Commodities')}</span></footer>
-      {!isCockpit&&<>
-        <LiveEngineStatus/>
-        <WatchMonitor watchlist={watchlist} interval={interval} enabled={monitorEnabled&&live} onEnabledChange={setMonitorEnabled} onSnapshot={onWatchSnapshot}/>
-        <ForecastActivity journal={journal} data={data} notices={notices} saved={journalSaved}/>
-        <DirectionScorecard records={directionRecords} saved={directionSaved} data={data} forecast={rawForecast}/>
-        <ForecastValidationPanel/>
-      </>}
+      {!isCockpit&&<LiveEngineStatus/>}
     </main>
     <input type="file" accept=".csv,text/csv" ref={fileInput} hidden onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void importFile(f);}}/>
     {liveOpen&&<LiveObservationPanel

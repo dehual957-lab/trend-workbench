@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>缠论与趋势判断工作台 · 5年7币实证核心发现</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+    color: var(--foreground);
+    line-height: 1.45;
+  }
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    width: 100%;
+  }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .box {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius, 10px);
+    padding: 16px;
+  }
+  .kpi-box {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius, 10px);
+    padding: 12px 14px;
+  }
+  .kpi-label {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    margin-bottom: 4px;
+  }
+  .kpi-val {
+    font-size: 20px;
+    font-weight: 700;
+    font-family: var(--font-mono, monospace);
+    letter-spacing: -0.02em;
+  }
+  .kpi-sub {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    margin-top: 3px;
+  }
+  .c-ok { color: var(--success, var(--chart-2)); }
+  .c-warn { color: var(--warning, var(--chart-4)); }
+  .c-bad { color: var(--destructive, var(--chart-5)); }
+  .c-pri { color: var(--primary, var(--chart-1)); }
+  .sec-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+  }
+  .sec-title {
+    font-size: 14px;
+    font-weight: 700;
+  }
+  .sec-note {
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+  .legend {
+    display: flex;
+    gap: 14px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    color: var(--muted-foreground);
+    margin-bottom: 8px;
+  }
+  .dot {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    margin-right: 5px;
+    vertical-align: middle;
+  }
+  .chart-wrap {
+    width: 100%;
+    overflow: hidden;
+  }
+  table.matrix {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  table.matrix th, table.matrix td {
+    border: 1px solid var(--border);
+    padding: 7px 8px;
+    text-align: left;
+    vertical-align: top;
+  }
+  table.matrix th {
+    background: var(--secondary);
+    color: var(--secondary-foreground);
+    font-weight: 600;
+    font-size: 11px;
+  }
+  .pill {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .pill-ok { background: color-mix(in srgb, var(--success, var(--chart-2)) 18%, transparent); color: var(--success, var(--chart-2)); }
+  .pill-warn { background: color-mix(in srgb, var(--warning, var(--chart-4)) 20%, transparent); color: var(--warning, var(--chart-4)); }
+  .pill-bad { background: color-mix(in srgb, var(--destructive, var(--chart-5)) 18%, transparent); color: var(--destructive, var(--chart-5)); }
+  .pill-neu { background: var(--secondary); color: var(--muted-foreground); }
+  @media (max-width: 560px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>
+</head>
+<body>
+<div class="stack">
+  <div class="kpi-grid">
+    <div class="kpi-box">
+      <div class="kpi-label">7/7 盲测大满贯主引擎</div>
+      <div class="kpi-val c-ok">+0.94%/笔</div>
+      <div class="kpi-sub">C1 盲测4币(研发+0.96%) · 零衰减</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-label">2025 绞肉机逆转 (全7币)</div>
+      <div class="kpi-val c-pri">-212% → +8.9%</div>
+      <div class="kpi-sub">非对称出场 + 3R笔背驰锁利</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-label">C1 盈亏平衡滑点壁垒</div>
+      <div class="kpi-val c-ok">55.6 bps</div>
+      <div class="kpi-sub">单边20bps高滑点仍 +0.71%/笔</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-label">中枢盒子内垃圾时间</div>
+      <div class="kpi-val c-warn">45.5%</div>
+      <div class="kpi-sub">四灯全亮强趋势窗口仅占 4.95%</div>
+    </div>
+  </div>
+
+  <div class="box">
+    <div class="sec-head">
+      <div class="sec-title">1. 跨资产盲测真相：研发 3 币（BTC/ETH/SOL）vs 独立盲测 4 币（BNB/DOGE/XRP/AVAX）</div>
+      <div class="sec-note">单边 8 bps + 逐笔真实资金费 · 零调参一枪盲测</div>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--chart-1)"></i>研发池 3 币 (5y 净均值8)</span>
+      <span><i class="dot" style="background:var(--chart-2)"></i>盲测池 4 币 (零调参净均值8)</span>
+      <span><i class="dot" style="background:var(--destructive, var(--chart-5))"></i>盲测失败 / 崩盘</span>
+    </div>
+    <div class="chart-wrap">
+      <svg id="chart-blind" viewBox="0 0 680 235" width="100%" height="235" aria-label="研发池与盲测池单笔净均值对比"></svg>
+    </div>
+  </div>
+
+  <div class="box">
+    <div class="sec-head">
+      <div class="sec-title">2. 主引擎 C1 五台阶组件归因（全 7 币 5 年总净收益 vs 2025 绞肉机年逆转）</div>
+      <div class="sec-note">逐层加装缠论与非对称退出，验证每一块积木的真实 Alpha</div>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--chart-1)"></i>全 7 币 5 年总净收益 (%)</span>
+      <span><i class="dot" style="background:var(--chart-4)"></i>2025 绞肉机单年总净收益 (%)</span>
+    </div>
+    <div class="chart-wrap">
+      <svg id="chart-ablation" viewBox="0 0 680 230" width="100%" height="230" aria-label="C1五台阶组件归因对比"></svg>
+    </div>
+  </div>
+
+  <div class="box">
+    <div class="sec-head">
+      <div class="sec-title">3. 场景化作战策略速查矩阵（周期 × 市场背景 × 币种性格）</div>
+      <div class="sec-note">按红队终审分级：强实证 / 条件辅仓 / 禁区</div>
+    </div>
+    <table class="matrix">
+      <thead>
+        <tr>
+          <th style="width:18%">场景维度</th>
+          <th style="width:22%">核心识别特征</th>
+          <th style="width:36%">推荐策略与执行规则</th>
+          <th style="width:24%">红队裁决与禁区</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>4h · 单边主升/主跌</strong><br><span class="sec-note">含高波加速 vol≥90</span></td>
+          <td>走出双中枢盒子外 + 日线同向 + 创 20~45 根极值</td>
+          <td><strong>主力引擎 C1 / SOP-A6</strong>：2×ATR 宽止损；多头半通道+新笔中枢垫高，<strong>空头 2.8 ATR 快收</strong>；≥3R 笔背驰平半锁利</td>
+          <td><span class="pill pill-ok">7/7 盲测大满贯</span><br><span class="sec-note">禁 1.5R 早平、禁盲信看板 volatile 关单</span></td>
+        </tr>
+        <tr>
+          <td><strong>4h · 中枢箱体震荡</strong><br><span class="sec-note">占 45.5% 看盘时间</span></td>
+          <td>价格困在笔中枢 / 线段中枢方框内部</td>
+          <td><strong>空仓关机休息</strong>（双盒内追单 7 币亏 -41.2%）；不建议新手做震荡逆势回归</td>
+          <td><span class="pill pill-bad">90% 亏损重灾区</span><br><span class="sec-note">C5 盲测 Ex-Top2 为负已淘汰</span></td>
+        </tr>
+        <tr>
+          <td><strong>1d→4h→1h · 区间套</strong><br><span class="sec-note">大资金全自动辅仓</span></td>
+          <td>1d EMA 严格同向 + 4h 中枢外回踩 + 1h 分型主动流</td>
+          <td><strong>卫星引擎 C4</strong>：1.8 ATR_1h 窄止损（压缩 58% 风险）+ 3.0 ATR_4h 大周期宽吊灯</td>
+          <td><span class="pill pill-warn">条件有效 (22%胜率)</span><br><span class="sec-note">禁用 BNB/SOL；须自动执行防连亏心态崩</span></td>
+        </tr>
+        <tr>
+          <td><strong>15m / 1h 独立做单</strong><br><span class="sec-note">高频噪声与成本墙</span></td>
+          <td>16 bps 吞噬 BTC 15m 58% ATR；1h 6/7 币 VR&lt;1</td>
+          <td>仅用于大周期入场防插针观察，不独立开单</td>
+          <td><span class="pill pill-bad">全面证伪淘汰</span><br><span class="sec-note">15m 30/30全负；C3 12bps 盲测转负</span></td>
+        </tr>
+        <tr>
+          <td><strong>币种性格红线</strong><br><span class="sec-note">BNB / SOL / Meme</span></td>
+          <td>BNB 强均值回归；SOL/DOGE/XRP 妖针频发</td>
+          <td>BNB 靠 C1 快收锁利（+62.5%）；SOL 负费率 &lt;-2bps 禁追空；200U 只做 2~3 个 $5 门槛币</td>
+          <td><span class="pill pill-bad">山寨禁 C2 三买追流</span><br><span class="sec-note">C2 盲测 XRP/DOGE 亏 -173%</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+(function() {
+  const NS = 'http://www.w3.org/2000/svg';
+  function el(tag, attrs, text) {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, String(v));
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  // Chart 1: Dev vs Blind grouped bar chart (horizontal)
+  const blindData = [
+    { name: 'C1 缠论装甲趋势 (4h)', dev: 0.96, blind: 0.94, tag: '7/7全正 · 55.6bps抗压' },
+    { name: 'B0 基准趋势+中枢 (4h)', dev: 0.95, blind: 0.66, tag: '2/4盲测 · ExTop2负' },
+    { name: 'C4 区间套小进大出 (1h→4h)', dev: 0.31, blind: 0.29, tag: '3/4盲测 · 22%胜率' },
+    { name: 'C5 震荡笔背驰 (4h)', dev: 0.18, blind: 0.12, tag: '淘汰 · ExTop2负' },
+    { name: 'C3 放量主动流+VWAP (1h)', dev: 0.50, blind: 0.07, tag: '淘汰 · 12bps转负' },
+    { name: 'C2 真三买+0.52流 (4h)', dev: 1.11, blind: -0.72, tag: '崩盘 -164% · 除名' },
+  ];
+  const svg1 = document.getElementById('chart-blind');
+  const minV = -0.95, maxV = 1.35;
+  const leftX = 188, rightX = 540, width1 = rightX - leftX;
+  const xPos = v => leftX + ((v - minV) / (maxV - minV)) * width1;
+  const zeroX = xPos(0);
+
+  // Grid lines
+  [-0.8, -0.4, 0, 0.4, 0.8, 1.2].forEach(tick => {
+    const x = xPos(tick);
+    svg1.appendChild(el('line', {
+      x1: x, y1: 14, x2: x, y2: 205,
+      stroke: tick === 0 ? 'var(--foreground)' : 'var(--border)',
+      'stroke-width': tick === 0 ? 1.2 : 1,
+      'stroke-dasharray': tick === 0 ? '' : '3 3',
+      opacity: tick === 0 ? 0.5 : 0.7
+    }));
+    svg1.appendChild(el('text', {
+      x, y: 222, 'text-anchor': 'middle',
+      fill: 'var(--muted-foreground)', 'font-size': 10,
+      'font-family': 'var(--font-mono, monospace)'
+    }, (tick > 0 ? '+' : '') + tick.toFixed(1) + '%'));
+  });
+
+  blindData.forEach((d, i) => {
+    const y = 20 + i * 31;
+    svg1.appendChild(el('text', {
+      x: leftX - 8, y: y + 14, 'text-anchor': 'end',
+      fill: 'var(--foreground)', 'font-size': 11, 'font-weight': i === 0 ? 700 : 500
+    }, d.name));
+
+    // Dev bar
+    const dx1 = Math.min(zeroX, xPos(d.dev)), dw = Math.abs(xPos(d.dev) - zeroX);
+    svg1.appendChild(el('rect', {
+      x: dx1, y: y + 1, width: Math.max(2, dw), height: 9, rx: 2,
+      fill: 'var(--chart-1)'
+    }));
+    svg1.appendChild(el('text', {
+      x: xPos(d.dev) + 4, y: y + 9,
+      fill: 'var(--muted-foreground)', 'font-size': 9.5,
+      'font-family': 'var(--font-mono, monospace)'
+    }, (d.dev >= 0 ? '+' : '') + d.dev.toFixed(2) + '%'));
+
+    // Blind bar
+    const bx1 = Math.min(zeroX, xPos(d.blind)), bw = Math.abs(xPos(d.blind) - zeroX);
+    const bFill = d.blind < 0 ? 'var(--destructive, var(--chart-5))' : (d.blind >= 0.25 ? 'var(--chart-2)' : 'var(--chart-4)');
+    svg1.appendChild(el('rect', {
+      x: bx1, y: y + 12, width: Math.max(2, bw), height: 9, rx: 2,
+      fill: bFill
+    }));
+    const bLabelX = d.blind >= 0 ? xPos(d.blind) + 4 : xPos(d.blind) - 4;
+    svg1.appendChild(el('text', {
+      x: bLabelX, y: y + 20,
+      'text-anchor': d.blind >= 0 ? 'start' : 'end',
+      fill: d.blind < 0 ? 'var(--destructive, var(--chart-5))' : 'var(--foreground)',
+      'font-size': 9.5, 'font-weight': 600,
+      'font-family': 'var(--font-mono, monospace)'
+    }, (d.blind >= 0 ? '+' : '') + d.blind.toFixed(2) + '%'));
+
+    // Right status note
+    svg1.appendChild(el('text', {
+      x: 548, y: y + 15,
+      fill: d.blind < 0 ? 'var(--destructive, var(--chart-5))' : 'var(--muted-foreground)',
+      'font-size': 10
+    }, d.tag));
+  });
+
+  // Chart 2: C1 5-step ablation (vertical grouped bars: 5y Total Net vs 2025 Chop Year)
+  const steps = [
+    { label: 'Step 0', sub: '纯Donchian45', tot: 484.6, y25: -212.2 },
+    { label: 'Step 1', sub: '+双层中枢门控', tot: 428.7, y25: -202.4 },
+    { label: 'Step 2', sub: '+多空非对称', tot: 631.6, y25: -52.5 },
+    { label: 'Step 3', sub: '+新笔中枢垫高', tot: 654.9, y25: -50.2 },
+    { label: 'Step 4 (C1)', sub: '+3R背驰锁利', tot: 621.5, y25: 8.9 },
+  ];
+  const svg2 = document.getElementById('chart-ablation');
+  const topY = 18, botY = 188, h2 = botY - topY;
+  const min2 = -250, max2 = 720;
+  const yPos = v => topY + ((max2 - v) / (max2 - min2)) * h2;
+  const zeroY = yPos(0);
+
+  [-200, 0, 200, 400, 600].forEach(tick => {
+    const y = yPos(tick);
+    svg2.appendChild(el('line', {
+      x1: 52, y1: y, x2: 660, y2: y,
+      stroke: tick === 0 ? 'var(--foreground)' : 'var(--border)',
+      'stroke-width': tick === 0 ? 1.2 : 1,
+      'stroke-dasharray': tick === 0 ? '' : '3 3',
+      opacity: tick === 0 ? 0.55 : 0.7
+    }));
+    svg2.appendChild(el('text', {
+      x: 46, y: y + 3.5, 'text-anchor': 'end',
+      fill: 'var(--muted-foreground)', 'font-size': 10,
+      'font-family': 'var(--font-mono, monospace)'
+    }, tick + '%'));
+  });
+
+  const colW = (660 - 60) / steps.length;
+  steps.forEach((s, i) => {
+    const cx = 60 + i * colW + colW / 2;
+    // Total 5y bar
+    const ty = yPos(s.tot), th = zeroY - ty;
+    svg2.appendChild(el('rect', {
+      x: cx - 34, y: ty, width: 30, height: th, rx: 3,
+      fill: 'var(--chart-1)'
+    }));
+    svg2.appendChild(el('text', {
+      x: cx - 19, y: ty - 4, 'text-anchor': 'middle',
+      fill: 'var(--foreground)', 'font-size': 9.5, 'font-weight': 600,
+      'font-family': 'var(--font-mono, monospace)'
+    }, '+' + Math.round(s.tot) + '%'));
+
+    // 2025 chop bar
+    const y25y = yPos(s.y25);
+    const bTop = Math.min(zeroY, y25y), bH = Math.max(3, Math.abs(y25y - zeroY));
+    svg2.appendChild(el('rect', {
+      x: cx + 2, y: bTop, width: 30, height: bH, rx: 3,
+      fill: s.y25 >= 0 ? 'var(--success, var(--chart-2))' : 'var(--chart-4)'
+    }));
+    svg2.appendChild(el('text', {
+      x: cx + 17, y: s.y25 >= 0 ? bTop - 4 : bTop + bH + 11,
+      'text-anchor': 'middle',
+      fill: s.y25 >= 0 ? 'var(--success, var(--chart-2))' : 'var(--chart-4)',
+      'font-size': 9.5, 'font-weight': 700,
+      'font-family': 'var(--font-mono, monospace)'
+    }, (s.y25 >= 0 ? '+' : '') + s.y25.toFixed(1) + '%'));
+
+    // X labels
+    svg2.appendChild(el('text', {
+      x: cx, y: 206, 'text-anchor': 'middle',
+      fill: 'var(--foreground)', 'font-size': 11, 'font-weight': i === 4 ? 700 : 500
+    }, s.label));
+    svg2.appendChild(el('text', {
+      x: cx, y: 221, 'text-anchor': 'middle',
+      fill: 'var(--muted-foreground)', 'font-size': 10
+    }, s.sub));
+  });
+})();
+</script>
+</body>
+</html>

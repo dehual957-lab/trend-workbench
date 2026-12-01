@@ -17,6 +17,7 @@ import { collectStrokeDivergences, computeDonchianLevels } from '@/lib/chan-dive
 import { analyze } from '@/lib/chan';
 import { translateAnalysis } from '@/lib/analysis-i18n';
 import { formatTrailingRevision, stopDriverDisplay } from '@/lib/live-strategy-format';
+import { translateDecisionHeadline } from '@/lib/live-cockpit';
 import type {CenterLayerMode} from './center-layer-selector';
 
 export interface Layers { strokes: boolean; segments: boolean; centers: boolean; signals: boolean; scenarios: boolean; fractals: boolean; setups: boolean; anchoredVwap?:boolean; donchian?:boolean; divergence?:boolean; live?:boolean }
@@ -426,7 +427,8 @@ export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=
         const rejected=marker.status==='REJECTED_BY_RISK';
         const color=rejected?'var(--chart-target)':long?'var(--chart-long)':short?'var(--chart-short)':'var(--chart-muted)';
         const yy=short?y(candle.low)+18:y(candle.high)-18;
-        const label=`${marker.action} · ${marker.status} · #${marker.decisionId}`;
+        const headline=translateDecisionHeadline({aiAction:marker.action,finalGateStatus:marker.status,rejectReason:null,planDirection:marker.action},t);
+        const label=`${headline.title} (${marker.action} · ${marker.status}) · #${marker.decisionId}`;
         const activate=()=>onLiveDecision?.(marker.decisionId);
         return <g key={`${marker.decisionId}-${marker.timeSec}`} className="live-decision-marker" role="button" tabIndex={0} aria-label={label} onClick={activate} onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();activate();}}}>
           <title>{label}</title>
@@ -509,7 +511,7 @@ export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=
       {priceText(vwap.points[vwap.points.length-1].value)} · {vwap.crossing.level==='segment'?t('线段中枢','Segment center'):t('笔中枢','Stroke center')} {vwap.crossing.direction==='up'?t('上破','break above'):t('下破','break below')} {priceText(vwap.crossing.boundary)} · {t('起点','Anchor')} {stamp(candles[vwap.anchor].time,true,interval,locale)}
     </>:!vwap?t('正在查找最近一次中枢突破','Finding the latest center breakout'):vwap.status==='no-volume'?t('成交量不足，无法计算','Insufficient trading volume'):vwap.status==='incomplete'?t('连续行情不足，无法核对均价','Insufficient continuous history'):t('这段历史未出现已确认突破','No confirmed breakout in this history')}</span></div>}
     {loading&&<div className="chart-loading"><span className="spinner"/><span>{t('正在连接行情源','Connecting to market data')}</span></div>}
-    <div className="chart-bottom"><span style={{flexWrap:'wrap',whiteSpace:'normal'}}><i className="legend-dot blue"/>{t('笔','Strokes')} <i className="legend-dot gold"/>{t('线段','Segments')} {layers.centers&&<><i style={{width:9,height:9,border:'1px solid var(--chart-pen)',background:'var(--chart-pen-tint)',marginLeft:7}}/>{t('笔中枢（局部）','Stroke centers (local)')}<i style={{width:9,height:9,border:'1px solid var(--chart-segment)',background:'var(--chart-segment-tint)',marginLeft:7}}/>{t('线段中枢','Segment centers')}</>}{hasLiveLevels&&<><i className="legend-line" style={{borderColor:'var(--chart-stop)'}}/>{t('实盘均价 / 止损','Live avg / stop')}</>}{!unclear&&<><i className="legend-line"/>{forecast?t('预判参考位','Outlook reference levels'):t('推演路径','Projected path')}</>}</span><span>{back>0&&layers.setups&&!unclear?forecast?t('查看历史中 · 回到最新显示预判','Viewing history · return to latest for outlook'):t('查看历史中 · 回到最新显示交易计划','Viewing history · return to latest for trade plans'):t('本地时间','Local time')}</span></div>
+    <div className="chart-bottom"><span style={{flexWrap:'wrap',whiteSpace:'normal'}}>{layers.strokes&&<><i className="legend-dot blue"/>{t('笔','Strokes')} </>}{layers.segments&&<><i className="legend-dot gold"/>{t('线段','Segments')} </>}{layers.centers&&<><i style={{width:9,height:9,border:'1px solid var(--chart-pen)',background:'var(--chart-pen-tint)',marginLeft:7}}/>{t('笔中枢（局部）','Stroke centers (local)')}<i style={{width:9,height:9,border:'1px solid var(--chart-segment)',background:'var(--chart-segment-tint)',marginLeft:7}}/>{t('线段中枢','Segment centers')}</>}{layers.live!==false&&liveMarkers.length>0&&<><i className="legend-dot blue" style={{background:'var(--chart-long)'}}/>{t('实盘决策点','Live decisions')} </>}{hasLiveLevels&&<><i className="legend-line" style={{borderColor:'var(--chart-stop)'}}/>{t('实盘均价 / 止损','Live avg / stop')}</>}{layers.setups&&!unclear&&<><i className="legend-line"/>{forecast?t('预判参考位','Outlook reference levels'):t('推演路径','Projected path')}</>}</span><span>{back>0&&layers.setups&&!unclear?forecast?t('查看历史中 · 回到最新显示预判','Viewing history · return to latest for outlook'):t('查看历史中 · 回到最新显示交易计划','Viewing history · return to latest for trade plans'):t('本地时间','Local time')}</span></div>
     {total>0&&<div className="chart-history-nav">
       {historyPaging&&<button type="button" onClick={()=>loadOlder(true)} disabled={historyStatus!=='ready'&&historyStatus!=='error'}>
         {historyStatus==='loading'?t('正在加载…','Loading…'):historyStatus==='end'?t('已到行情源的历史起点','Start of available history'):

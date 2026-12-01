@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react';
 import { Activity, AlertTriangle, Gauge, OctagonX, PauseCircle, Radio, ShieldAlert, ShieldCheck } from 'lucide-react';
 
 import { useLanguage } from '@/lib/language';
+import { translateFeedStatus, translateReconcileStatus } from '@/lib/live-cockpit';
 import type { EngineSnapshot, LiveConnectionState } from '@/lib/live-engine-types';
 
 interface Props {
@@ -79,6 +80,8 @@ export default function LiveSafetyBar({ snapshot, status, error, busy, onOpen, o
   const killed = engine?.globalKilled === true;
   const remaining = risk ? Math.max(0, risk.dailyLimitUsd - Math.max(0, -risk.dayLossUsd)) : null;
   const remainingPct = risk && risk.dailyLimitUsd > 0 ? Math.max(0, Math.min(100, (remaining! / risk.dailyLimitUsd) * 100)) : null;
+  const feedCopy = translateFeedStatus(engine?.feedStatus, t);
+  const reconcileCopy = translateReconcileStatus(engine?.reconcileStatus, t);
   const engineTone = status === 'offline' ? 'bad' : stale || status === 'connecting' ? 'warn' : 'ok';
   const feedTone = engine?.feedStatus === 'HEALTHY' ? 'ok' : 'warn';
   const reconcileTone = engine?.reconcileStatus === 'CLEAN' ? 'ok' : 'warn';
@@ -136,8 +139,8 @@ export default function LiveSafetyBar({ snapshot, status, error, busy, onOpen, o
         )}
         <div className="live-lights" aria-label={t('引擎健康灯', 'Engine health lights')}>
           <span className={`live-light ${engineTone}`}><i />{t('引擎', 'Engine')} <small>{statusLabel}</small></span>
-          <span className={`live-light ${feedTone}`}><i />{t('行情', 'Feed')} <small>{engine?.feedStatus === 'HEALTHY' ? t('新鲜', 'fresh') : t('熔断', 'halt')}</small></span>
-          <span className={`live-light ${reconcileTone}`}><i />{t('对账', 'Reconcile')} <small>{engine?.reconcileStatus ?? '—'}</small></span>
+          <span className={`live-light ${feedTone}`} title={feedCopy.hint}><i />{t('行情', 'Feed')} <small>{engine?.feedStatus ? feedCopy.title : '—'}</small></span>
+          <span className={`live-light ${reconcileTone}`} title={reconcileCopy.hint}><i />{t('对账', 'Reconcile')} <small>{engine?.reconcileStatus ? reconcileCopy.title : '—'}</small></span>
           <span className={`live-light ${orphanTone}`} title={positionHealth}><i />{t('持仓', 'Positions')} <small>{positionHealth}</small></span>
         </div>
         <div className="live-account">

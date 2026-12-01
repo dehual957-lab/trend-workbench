@@ -89,7 +89,7 @@ export interface ClosedEvent {
   nowMs: number;
 }
 
-export type ExitReason = 'STOP_LOSS' | 'TP1' | 'TP2' | 'DONCHIAN_HALF' | 'EMERGENCY_CLOSE' | 'MANUAL';
+export type ExitReason = 'STOP_LOSS' | 'TP1' | 'TP2' | 'DONCHIAN_HALF' | 'TIME_STOP_16H' | 'EMERGENCY_CLOSE' | 'MANUAL';
 
 export interface PartialTrimInput {
   intentId: number;
@@ -126,8 +126,12 @@ export interface ExecuteRequest {
   tpMode: ExecutionTpMode;
   filters: ExchangeSymbolFilters;
   riskUsd: number;
-  /** 该 1h K 线的开盘秒（clientOrderId 的确定性组成部分） */
+  /** 该 K 线的开盘秒（clientOrderId 的确定性组成部分） */
   barSec: number;
+  /** 多策略归因元数据（可选，向后兼容） */
+  strategyId?: string | null;
+  coinArchetype?: string | null;
+  maxHoldExitAtMs?: number | null;
 }
 
 export type ExecuteStatus =
@@ -543,6 +547,9 @@ export class ExecutionEngine {
         plannedTp1: request.tp1,
         plannedTp2: request.tp2,
         riskUsd: request.riskUsd,
+        strategyId: request.strategyId ?? null,
+        coinArchetype: request.coinArchetype ?? null,
+        maxHoldExitAtMs: request.maxHoldExitAtMs ?? null,
         state: 'PENDING_SUBMIT',
         nowMs,
       });

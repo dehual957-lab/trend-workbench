@@ -451,6 +451,9 @@ export class LiveState {
           intentId: intent?.id ?? null,
           decisionId: intent?.decision_id ?? null,
           traceId: decision?.trace_id ?? null,
+          strategyId: intent?.strategy_id ?? null,
+          coinArchetype: intent?.coin_archetype ?? null,
+          maxHoldExitAtMs: intent?.max_hold_exit_at_ms ?? null,
           protection,
           qtyMismatch: protection?.qtyMismatch ?? false,
         };

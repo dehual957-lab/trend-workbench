@@ -16,6 +16,25 @@ import type { Reconciler } from '../execution/reconciler.ts';
 import type { RiskLedger } from '../risk/guard.ts';
 import * as ledger from '../db/ledger.ts';
 import { insertEngineEvent, systemTraceId } from '../db/audit.ts';
+import {
+  computeLiveStrategyAttribution,
+  writeStrategyOverrides,
+  type LiveStrategyPerformance,
+  type SymbolStrategyOverride,
+} from '../db/strategy-store.ts';
+import {
+  ALL_MULTI_STRATEGY_IDS,
+  STRATEGY_CATALOG,
+  STRATEGY_PRESETS,
+  type MultiStrategyId,
+  type StrategyPresetId,
+  type StrategyRoutingMode,
+} from '../strategy/archetype.ts';
+import {
+  getEffectiveMultiStrategyConfig,
+  seedArchetypeRegistry,
+  type LiveSymbolStrategyState,
+} from '../strategy/multi-strategy-runner.ts';
 import type { LiveState } from './state.ts';
 
 export interface ControlDeps {
@@ -27,6 +46,7 @@ export interface ControlDeps {
   broker: BrokerAdapter;
   riskLedger: RiskLedger;
   lock: AsyncMutex;
+  archetypeRegistry?: Map<string, LiveSymbolStrategyState>;
   logger?: (line: string) => void;
 }
 
@@ -99,6 +119,158 @@ export function resumeEngine(deps: ControlDeps, nowMs = Date.now()): { resumed: 
   });
   deps.logger?.('[control] resumed');
   return { resumed: true };
+}
+
+export interface StrategiesHubPayload {
+  engineStrategyMode: string;
+  preset: StrategyPresetId | null;
+  routingMode: StrategyRoutingMode;
+  enabledStrategies: MultiStrategyId[];
+  symbolOverrides: Record<string, SymbolStrategyOverride>;
+  updatedAtMs: number | null;
+  hardLimits: {
+    leverage: number;
+    maxConcurrentPositions: number;
+    maxSameDirectionPositions: number;
+    riskPerTradePct: number;
+    maxNotionalPct: number;
+    maxDailyLossPct: number;
+    maxTotalDrawdownPct: number;
+  };
+  catalog: typeof STRATEGY_CATALOG;
+  presets: typeof STRATEGY_PRESETS;
+  symbols: LiveSymbolStrategyState[];
+  livePerformance: Record<string, LiveStrategyPerformance>;
+}
+
+export function buildStrategiesHubView(
+  db: Db,
+  config: RuntimeConfig,
+  registry?: Map<string, LiveSymbolStrategyState>,
+): StrategiesHubPayload {
+  const reg = registry ?? new Map<string, LiveSymbolStrategyState>();
+  seedArchetypeRegistry(config, db, config.live.symbols, reg);
+  const eff = getEffectiveMultiStrategyConfig(config, db);
+  return {
+    engineStrategyMode: config.live.strategy,
+    preset: eff.preset,
+    routingMode: eff.routingMode,
+    enabledStrategies: eff.enabledStrategies,
+    symbolOverrides: eff.symbolOverrides,
+    updatedAtMs: eff.updatedAtMs,
+    hardLimits: {
+      leverage: config.live.leverage,
+      maxConcurrentPositions: config.live.maxConcurrentPositions,
+      maxSameDirectionPositions: config.live.multiStrategy.maxSameDirectionPositions,
+      riskPerTradePct: config.live.riskPerTradePct,
+      maxNotionalPct: config.live.maxNotionalPct,
+      maxDailyLossPct: config.live.maxDailyLossPct,
+      maxTotalDrawdownPct: config.live.maxTotalDrawdownPct,
+    },
+    catalog: STRATEGY_CATALOG,
+    presets: STRATEGY_PRESETS,
+    symbols: config.live.symbols
+      .map((s) => reg.get(s.symbol))
+      .filter((x): x is LiveSymbolStrategyState => x !== undefined),
+    livePerformance: computeLiveStrategyAttribution(db),
+  };
+}
+
+const VALID_STRAT_IDS = new Set<string>(ALL_MULTI_STRATEGY_IDS);
+
+export function updateStrategiesControl(
+  deps: ControlDeps,
+  body: Record<string, unknown>,
+  nowMs = Date.now(),
+): StrategiesHubPayload {
+  const current = getEffectiveMultiStrategyConfig(deps.config, deps.db);
+  let preset: StrategyPresetId | null = current.preset;
+  let routingMode: StrategyRoutingMode = current.routingMode;
+  let enabledStrategies: MultiStrategyId[] = [...current.enabledStrategies];
+  let symbolOverrides: Record<string, SymbolStrategyOverride> = { ...current.symbolOverrides };
+
+  if (typeof body.preset === 'string' && (body.preset === 'M3_QUAD' || body.preset === 'M2_TRIPLE' || body.preset === 'M1_4H_DUAL')) {
+    const spec = STRATEGY_PRESETS[body.preset];
+    preset = body.preset;
+    routingMode = spec.routingMode;
+    enabledStrategies = [...spec.enabledStrategies];
+    if (body.resetSymbolOverrides === true) {
+      symbolOverrides = {};
+    }
+  } else if (body.preset === null) {
+    preset = null;
+  }
+
+  if (body.routingMode === 'ARCHETYPE_AUTO' || body.routingMode === 'MANUAL_MATRIX') {
+    routingMode = body.routingMode;
+  }
+
+  if (Array.isArray(body.enabledStrategies)) {
+    const next = body.enabledStrategies.filter(
+      (id): id is MultiStrategyId => typeof id === 'string' && VALID_STRAT_IDS.has(id),
+    );
+    if (next.length === 0) {
+      throw new Error('至少需要保留 1 个启用策略（如需停机请使用暂停/熔断）');
+    }
+    enabledStrategies = [...new Set(next)];
+    // 若与当前预设不完全匹配则自动标记为自定义
+    if (preset !== null) {
+      const expected = new Set(STRATEGY_PRESETS[preset].enabledStrategies);
+      const same = expected.size === enabledStrategies.length && enabledStrategies.every((x) => expected.has(x));
+      if (!same) preset = null;
+    }
+  }
+
+  if (body.symbolOverrides && typeof body.symbolOverrides === 'object' && !Array.isArray(body.symbolOverrides)) {
+    const allowedSymbols = new Set(deps.config.live.symbols.map((s) => s.symbol));
+    const cleaned: Record<string, SymbolStrategyOverride> = {};
+    for (const [sym, raw] of Object.entries(body.symbolOverrides as Record<string, unknown>)) {
+      if (!allowedSymbols.has(sym) || !raw || typeof raw !== 'object') continue;
+      const obj = raw as Record<string, unknown>;
+      const entry: SymbolStrategyOverride = {};
+      if (typeof obj.enabled === 'boolean') entry.enabled = obj.enabled;
+      if (Array.isArray(obj.strategies)) {
+        entry.strategies = [
+          ...new Set(
+            obj.strategies.filter((id): id is MultiStrategyId => typeof id === 'string' && VALID_STRAT_IDS.has(id)),
+          ),
+        ];
+      }
+      if (entry.enabled !== undefined || entry.strategies !== undefined) {
+        cleaned[sym] = entry;
+      }
+    }
+    symbolOverrides = cleaned;
+  }
+
+  writeStrategyOverrides(deps.db, {
+    preset,
+    routingMode,
+    enabledStrategies,
+    symbolOverrides,
+    nowMs,
+  });
+
+  if (deps.archetypeRegistry) {
+    seedArchetypeRegistry(deps.config, deps.db, deps.config.live.symbols, deps.archetypeRegistry, nowMs);
+  }
+
+  insertEngineEvent(deps.db, {
+    atMs: nowMs,
+    traceId: systemTraceId('STRATEGY_CONFIG_UPDATED', nowMs),
+    kind: 'STRATEGY_CONFIG_UPDATED',
+    detail: {
+      preset,
+      routingMode,
+      enabledStrategies,
+      symbolOverrideCount: Object.keys(symbolOverrides).length,
+    },
+  });
+  deps.logger?.(
+    `[control] strategies updated: preset=${preset ?? 'CUSTOM'} mode=${routingMode} enabled=[${enabledStrategies.join(',')}]`,
+  );
+
+  return buildStrategiesHubView(deps.db, deps.config, deps.archetypeRegistry);
 }
 
 export async function reconcileNow(deps: ControlDeps): Promise<{ clean: boolean; blocking: number }> {

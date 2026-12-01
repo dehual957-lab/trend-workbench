@@ -59,6 +59,8 @@ export interface DecisionInsert {
   aiReasoning?: string | null;
   finalGateStatus: FinalGateStatus;
   rejectReason?: string | null;
+  strategyId?: string | null;
+  coinArchetype?: string | null;
   createdAtMs: number;
 }
 
@@ -89,6 +91,8 @@ export interface DecisionRow {
   ai_reasoning: string | null;
   final_gate_status: string;
   reject_reason: string | null;
+  strategy_id?: string | null;
+  coin_archetype?: string | null;
   label_source: string | null;
   net_pnl_bps: number | null;
   max_favorable_excursion_bps: number | null;
@@ -112,8 +116,8 @@ export function insertDecision(db: Db, input: DecisionInsert): { id: number; dup
       (decision_hash, trace_id, symbol, timeframe, closed_bar_time_ms, model_id, prompt_version, latency_ms,
        prompt_tokens, completion_tokens, plan_direction, plan_entry_mid, plan_stop_loss, plan_tp1, plan_tp2,
        input_snapshot_json, raw_response_text, ai_action, ai_confidence, ai_size_multiplier, ai_tp_mode,
-       ai_risk_flags_json, ai_reasoning, final_gate_status, reject_reason, created_at_ms)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       ai_risk_flags_json, ai_reasoning, final_gate_status, reject_reason, strategy_id, coin_archetype, created_at_ms)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [
       hash,
       nz(input.traceId),
@@ -140,6 +144,8 @@ export function insertDecision(db: Db, input: DecisionInsert): { id: number; dup
       nz(input.aiReasoning),
       input.finalGateStatus,
       nz(input.rejectReason),
+      nz(input.strategyId),
+      nz(input.coinArchetype),
       input.createdAtMs,
     ],
   );
@@ -199,6 +205,9 @@ export interface IntentInsert {
   plannedTp1: number;
   plannedTp2?: number | null;
   riskUsd: number;
+  strategyId?: string | null;
+  coinArchetype?: string | null;
+  maxHoldExitAtMs?: number | null;
   state: IntentState;
   nowMs: number;
 }
@@ -218,6 +227,9 @@ export interface IntentRow {
   initial_stop?: number | null;
   divergence_trim_done?: number;
   stop_driver?: string | null;
+  strategy_id?: string | null;
+  coin_archetype?: string | null;
+  max_hold_exit_at_ms?: number | null;
   planned_tp1: number;
   planned_tp2: number | null;
   risk_usd: number;
@@ -236,8 +248,8 @@ export function insertIntent(db: Db, input: IntentInsert): number | null {
   const result = db.run(
     `INSERT INTO trade_intents
       (decision_id, mode, client_order_id, symbol, side, planned_entry, planned_qty, net_filled_qty,
-       avg_entry_price, planned_stop, initial_stop, divergence_trim_done, stop_driver, planned_tp1, planned_tp2, risk_usd, state, created_at_ms, updated_at_ms)
-     VALUES (?,?,?,?,?,?,?,0,NULL,?,?,0,?,?,?,?,?,?,?)`,
+       avg_entry_price, planned_stop, initial_stop, divergence_trim_done, stop_driver, strategy_id, coin_archetype, max_hold_exit_at_ms, planned_tp1, planned_tp2, risk_usd, state, created_at_ms, updated_at_ms)
+     VALUES (?,?,?,?,?,?,?,0,NULL,?,?,0,?,?,?,?,?,?,?,?,?,?)`,
     [
       input.decisionId,
       input.mode,
@@ -249,6 +261,9 @@ export function insertIntent(db: Db, input: IntentInsert): number | null {
       input.plannedStop,
       input.initialStop ?? input.plannedStop,
       nz(input.stopDriver ?? 'INITIAL'),
+      nz(input.strategyId),
+      nz(input.coinArchetype),
+      nz(input.maxHoldExitAtMs),
       input.plannedTp1,
       nz(input.plannedTp2),
       input.riskUsd,

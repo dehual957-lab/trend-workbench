@@ -6,6 +6,7 @@ import type {
   OfflineReviewReportView,
   PreflightReportView,
   RuntimeConfigView,
+  StrategiesHubView,
 } from './live-engine-types.ts';
 
 export class LiveEngineError extends Error {
@@ -35,9 +36,10 @@ export interface LiveEngineClient {
   fetchOfflineReview(params?: { sinceDays?: number; limit?: number }, signal?: AbortSignal): Promise<OfflineReviewReportView>;
   fetchPreflightLatest(signal?: AbortSignal): Promise<PreflightReportView | null>;
   fetchConfig(signal?: AbortSignal): Promise<RuntimeConfigView>;
+  fetchStrategies(signal?: AbortSignal): Promise<StrategiesHubView>;
   fetchControl(id: number, signal?: AbortSignal): Promise<ControlAuditView>;
   control(
-    action: 'pause' | 'reconcile' | 'kill',
+    action: 'pause' | 'reconcile' | 'kill' | 'strategies',
     payload: Record<string, unknown>,
     idempotencyKey: string,
   ): Promise<{ controlAuditId: number; status: string; result?: unknown }>;
@@ -110,6 +112,7 @@ export function createLiveEngineClient(options: LiveEngineClientOptions = {}): L
       return body.report;
     },
     fetchConfig: (signal) => read<RuntimeConfigView>('/config', { signal }),
+    fetchStrategies: (signal) => read<StrategiesHubView>('/strategies', { signal }),
     fetchControl: (id, signal) => read<ControlAuditView>(`/control/${id}`, { signal }),
     control: async (action, payload, idempotencyKey) => {
       const send = async () => {

@@ -403,6 +403,7 @@ export class BinanceFuturesBroker implements BrokerAdapter {
           low: num(row[3]),
           close: num(row[4]),
           volume: num(row[5]),
+          takerBuyVolume: row[9] !== undefined ? num(row[9]) : undefined,
           closed: closeTime <= nowMs,
         };
       }

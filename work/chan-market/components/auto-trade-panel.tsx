@@ -112,7 +112,12 @@ export default function AutoTradePanel({ snapshot, status, error, busy, client, 
   const higherTimeframe = enabledSymbols[0]?.higherTimeframe ?? '1d';
   const donchian = liveConfig?.donchianTrend;
   const chanC1 = liveConfig?.chanTrendC1;
-  const strategyKernel = strategy === 'chan_trend_c1_4h'
+  const strategyKernel = strategy === 'multi_strategy'
+    ? t(
+      `多策略分型并行（C1 4h突破 + P1 4h回踩 + C4 1h区间套 + F1 1h脉冲轻仓 · ${enabledSymbols.length} 币 3 槽并发）`,
+      `Multi-strategy archetype hub (C1 + P1 + C4 + micro F1 · ${enabledSymbols.length} coins, 3 slots)`,
+    )
+    : strategy === 'chan_trend_c1_4h'
     ? t(
       `4h 缠论装甲趋势 C1（Donchian N${chanC1?.donchianN ?? 45} · 双中枢外门控 · 多头半通道/空头${chanC1?.shortTrailAtr ?? 2.8}ATR · 3R笔背驰半锁利）`,
       `4h Chan-armored trend C1 (Donchian N${chanC1?.donchianN ?? 45} · dual-center gate · long half-ch / short ${chanC1?.shortTrailAtr ?? 2.8}ATR · 3R div trim)`,

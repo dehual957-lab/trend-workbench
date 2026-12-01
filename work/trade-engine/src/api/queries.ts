@@ -55,6 +55,8 @@ interface SlimDecisionRow {
   ai_reasoning: string | null;
   final_gate_status: string;
   reject_reason: string | null;
+  strategy_id?: string | null;
+  coin_archetype?: string | null;
   label_source: string | null;
   net_pnl_bps: number | null;
   max_favorable_excursion_bps: number | null;
@@ -66,7 +68,7 @@ interface SlimDecisionRow {
 const SLIM_COLUMNS = `id, trace_id, symbol, timeframe, closed_bar_time_ms, model_id, prompt_version, latency_ms,
   prompt_tokens, completion_tokens, plan_direction, plan_entry_mid, plan_stop_loss, plan_tp1, plan_tp2,
   ai_action, ai_confidence, ai_size_multiplier, ai_tp_mode, ai_risk_flags_json, ai_reasoning,
-  final_gate_status, reject_reason, label_source, net_pnl_bps, max_favorable_excursion_bps,
+  final_gate_status, reject_reason, strategy_id, coin_archetype, label_source, net_pnl_bps, max_favorable_excursion_bps,
   max_adverse_excursion_bps, settled_at_ms, created_at_ms`;
 
 function toDecisionSummary(row: SlimDecisionRow): DecisionSummary {
@@ -94,6 +96,8 @@ function toDecisionSummary(row: SlimDecisionRow): DecisionSummary {
     aiReasoning: row.ai_reasoning,
     finalGateStatus: row.final_gate_status,
     rejectReason: row.reject_reason,
+    strategyId: row.strategy_id ?? null,
+    coinArchetype: row.coin_archetype ?? null,
     labelSource: row.label_source,
     netPnlBps: row.net_pnl_bps,
     mfeBps: row.max_favorable_excursion_bps,

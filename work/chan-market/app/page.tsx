@@ -408,7 +408,7 @@ function HomeContent(){
             {quote.nativeCandle&&!quote.candle&&<span>{interval} · {t('开','O')} {priceText(quote.nativeCandle.open)}　{t('高','H')} {priceText(quote.nativeCandle.high)}　{t('低','L')} {priceText(quote.nativeCandle.low)}　{t('收','C')} {priceText(quote.nativeCandle.close)}</span>}
           </div>}
           {(data||!error)&&<>
-          <ChanStrategyBar candles={candles} analysis={rawAnalysis} strokeCenters={strokeCenters} interval={interval} higherDirection={rawAnalysis?.confluence?.higher.direction??'neutral'}/>
+          <ChanStrategyBar symbol={selected.symbol} candles={candles} analysis={rawAnalysis} strokeCenters={strokeCenters} interval={interval} higherDirection={rawAnalysis?.confluence?.higher.direction??'neutral'}/>
           <TerminalChart key={history.key||`${selected.id}-${interval}-${imported}`} candles={chartSnapshot} liveBar={liveBar} analysisStart={analysisStart} historyPaging={history.paging} penMode={penMode} analysis={analysis} layers={layers} market={market} source={data?.source} symbol={selected.symbol} interval={interval} loading={loading&&!data} forecast={rawForecast??undefined} dataFresh={displayForecast} strokeCenters={strokeCenters} centerLayer={centerLayer} liveMarkers={liveMarkers} livePosition={livePosition} onLiveDecision={id=>setLiveDecision(id)}/>
           <LinkedTimeframes data={linkedData} higher={cached&&!replayActive?undefined:higherFeed} replayBar={last} replaying={replayActive} asOf={cutoff} imported={imported}/>
           <div className="replay-toolbar"><span><RotateCcw size={13}/>{replay===null?t('历史回放','Replay'):t('正在回放','Replaying')}</span>

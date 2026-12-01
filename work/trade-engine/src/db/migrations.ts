@@ -12,7 +12,7 @@
  */
 import type { Db } from './client.ts';
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 export const CORE_TABLES = [
   'ai_decisions',
@@ -21,6 +21,7 @@ export const CORE_TABLES = [
   'risk_daily_state',
   'engine_health',
   'pending_plans',
+  'runtime_strategy_overrides',
 ] as const;
 
 export const AUDIT_TABLES = [
@@ -294,6 +295,16 @@ CREATE TABLE IF NOT EXISTS plan_cooldowns (
   reason TEXT,
   updated_at_ms INTEGER NOT NULL
 );
+
+-- v6: 多策略并行运行态配置覆盖（重启持久生效，不越权修改 1x 杠杆与回撤熔断）
+CREATE TABLE IF NOT EXISTS runtime_strategy_overrides (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  preset TEXT,
+  routing_mode TEXT NOT NULL DEFAULT 'ARCHETYPE_AUTO',
+  enabled_strategies_json TEXT NOT NULL,
+  symbol_overrides_json TEXT NOT NULL DEFAULT '{}',
+  updated_at_ms INTEGER NOT NULL
+);
 `;
 
 function hasColumn(db: Db, table: string, column: string): boolean {
@@ -326,13 +337,19 @@ export function migrate(db: Db, options: { nowMs?: number } = {}): MigrationRepo
   addColumnIfMissing(db, 'ai_decisions', 'trace_id', 'trace_id TEXT');
   addColumnIfMissing(db, 'ai_decisions', 'plan_id', 'plan_id INTEGER');
   addColumnIfMissing(db, 'ai_decisions', 'plan_anchor_key', 'plan_anchor_key TEXT');
+  addColumnIfMissing(db, 'ai_decisions', 'strategy_id', 'strategy_id TEXT');
+  addColumnIfMissing(db, 'ai_decisions', 'coin_archetype', 'coin_archetype TEXT');
   addColumnIfMissing(db, 'trade_intents', 'plan_id', 'plan_id INTEGER');
   addColumnIfMissing(db, 'trade_intents', 'exit_reason', 'exit_reason TEXT');
   addColumnIfMissing(db, 'trade_intents', 'initial_stop', 'initial_stop REAL');
   addColumnIfMissing(db, 'trade_intents', 'divergence_trim_done', 'divergence_trim_done INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'trade_intents', 'stop_driver', 'stop_driver TEXT');
+  addColumnIfMissing(db, 'trade_intents', 'strategy_id', 'strategy_id TEXT');
+  addColumnIfMissing(db, 'trade_intents', 'coin_archetype', 'coin_archetype TEXT');
+  addColumnIfMissing(db, 'trade_intents', 'max_hold_exit_at_ms', 'max_hold_exit_at_ms INTEGER');
   db.exec('CREATE INDEX IF NOT EXISTS idx_ai_decisions_plan ON ai_decisions (plan_id);');
   db.exec('CREATE INDEX IF NOT EXISTS idx_trade_intents_plan ON trade_intents (plan_id);');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_trade_intents_strategy ON trade_intents (strategy_id, state);');
   addColumnIfMissing(db, 'engine_health', 'manual_pause', 'manual_pause INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'engine_health', 'pause_reason', 'pause_reason TEXT');
   addColumnIfMissing(db, 'engine_health', 'paused_at_ms', 'paused_at_ms INTEGER');

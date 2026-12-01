@@ -73,7 +73,7 @@ function isEnginePath(pathname) {
 }
 
 function isControlPath(pathname) {
-  const match = /^\/api\/engine\/control\/(pause|reconcile|kill)$/.exec(pathname);
+  const match = /^\/api\/engine\/control\/(pause|reconcile|kill|strategies)$/.exec(pathname);
   return match ? match[1] : null;
 }
 

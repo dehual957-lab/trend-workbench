@@ -25,8 +25,10 @@ import {
   stopDriverDisplay,
   strategyDisplay,
 } from '@/lib/live-strategy-format';
+import { strategyShortCode } from '@/lib/strategy-recommender';
+import StrategyHubTab from './strategy-hub-tab';
 
-type Tab = 'positions' | 'ledger' | 'counterfactual' | 'review' | 'config';
+type Tab = 'positions' | 'strategies' | 'ledger' | 'counterfactual' | 'review' | 'config';
 type ReviewAttribution = 'symbol' | 'direction' | 'funding' | 'exit';
 
 interface Props {
@@ -37,7 +39,7 @@ interface Props {
   busy: boolean;
   onClose: () => void;
   onRefresh: () => void;
-  onControl: (action: 'pause' | 'reconcile' | 'kill', payload?: Record<string, unknown>) => Promise<unknown>;
+  onControl: (action: 'pause' | 'reconcile' | 'kill' | 'strategies', payload?: Record<string, unknown>) => Promise<unknown>;
   onDecision: (id: number) => void;
   autoKill?: boolean;
   onAutoKillConsumed?: () => void;
@@ -314,6 +316,7 @@ export default function LiveObservationPanel({
         <nav className="live-tabs" aria-label={t('实盘视图', 'Live views')}>
           {([
             ['positions', t('持仓与风控', 'Positions & risk')],
+            ['strategies', t('策略中心', 'Strategy hub')],
             ['ledger', t('账本绩效', 'Ledger')],
             ['counterfactual', t('反事实复盘', 'Counterfactual')],
             ['config', t('配置与预检', 'Config & preflight')],
@@ -326,6 +329,14 @@ export default function LiveObservationPanel({
         {error && <p className="live-error">{error}</p>}
         {dataError && <p className="live-error">{dataError}</p>}
         {lastResult && <p className="live-notice">{lastResult}</p>}
+
+        {tab === 'strategies' && (
+          <StrategyHubTab
+            client={client}
+            busy={busy || actionBusy}
+            onSaveStrategies={(payload) => onControl('strategies', payload)}
+          />
+        )}
 
         {tab === 'positions' && (
           <div className="live-console-body">
@@ -343,7 +354,12 @@ export default function LiveObservationPanel({
                         const distance = stop ? stopDistancePct(position.direction, position.markPrice, stop.stopPrice) : null;
                         return (
                           <tr key={`${position.symbol}-${position.intentId}`} className={!position.protection?.complete ? 'warn-row' : ''}>
-                            <td>{position.symbol}</td>
+                            <td>
+                              {position.symbol}
+                              {position.strategyId && (
+                                <span className="strategy-mini-badge">{strategyShortCode(position.strategyId)}</span>
+                              )}
+                            </td>
                             <td className={position.direction === 'LONG' ? 'positive' : 'negative'}>{position.direction}</td>
                             <td>{Math.abs(position.positionAmt)}</td>
                             <td>{position.entryPrice}</td>

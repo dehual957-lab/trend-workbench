@@ -28,7 +28,7 @@ export interface LiveEngineState {
   client: LiveEngineClient;
   refresh: () => Promise<void>;
   sendControl: (
-    action: 'pause' | 'reconcile' | 'kill',
+    action: 'pause' | 'reconcile' | 'kill' | 'strategies',
     payload?: Record<string, unknown>,
   ) => Promise<ControlAuditView | null>;
 }
@@ -107,7 +107,7 @@ export function useLiveEngine(): LiveEngineState {
   );
 
   const sendControl = useCallback(
-    async (action: 'pause' | 'reconcile' | 'kill', payload: Record<string, unknown> = {}) => {
+    async (action: 'pause' | 'reconcile' | 'kill' | 'strategies', payload: Record<string, unknown> = {}) => {
       try {
         const accepted = await client.control(action, payload, controlIdempotencyKey());
         const result = await pollControl(accepted.controlAuditId);

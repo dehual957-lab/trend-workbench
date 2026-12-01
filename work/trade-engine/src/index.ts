@@ -58,6 +58,11 @@ import {
   evaluateChanTrendC1Signal,
   type ChanTrendC1SignalMatch,
 } from './strategy/chan-trend-c1.ts';
+import {
+  scanMultiStrategyBar,
+  seedArchetypeRegistry,
+  type LiveSymbolStrategyState,
+} from './strategy/multi-strategy-runner.ts';
 import { CounterfactualSettler } from './training/counterfactual.ts';
 import { createNotifierFromConfig, type Notifier } from './notify/webhook.ts';
 import { LiveState } from './api/state.ts';
@@ -467,13 +472,29 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
               : config.live.strategy === 'donchian_trend_4h'
                 ? config.live.donchianTrend.cooldownBars
                 : config.live.stopCooldownBars;
-          setCooldown(
-            db,
-            `${event.symbol}:${event.direction.toLowerCase()}`,
-            nextBarMs + cooldownBars * intervalMs,
-            'STOP_LOSS',
-            event.nowMs,
-          );
+          if (config.live.strategy === 'multi_strategy') {
+            const intentRow = ledger.getIntent(db, event.intentId);
+            const stratId = intentRow?.strategy_id ?? 'chan_trend_c1_4h';
+            const stratBarMs = stratId === 'chan_trend_c1_4h' || stratId === 'chan_pullback_p1_4h' ? 14_400_000 : 3_600_000;
+            const stratCooldown =
+              stratId === 'chan_mtf_c4_1h'
+                ? config.live.multiStrategy.c4.cooldownBars
+                : stratId === 'impulse_f1_1h'
+                  ? config.live.multiStrategy.f1.cooldownBars
+                  : stratId === 'chan_pullback_p1_4h'
+                    ? config.live.multiStrategy.p1.cooldownBars
+                    : config.live.chanTrendC1.cooldownBars;
+            const nextStratBar = Math.floor(event.nowMs / stratBarMs) * stratBarMs + stratBarMs;
+            setCooldown(db, `${event.symbol}:${stratId}`, nextStratBar + stratCooldown * stratBarMs, 'STOP_LOSS', event.nowMs);
+          } else {
+            setCooldown(
+              db,
+              `${event.symbol}:${event.direction.toLowerCase()}`,
+              nextBarMs + cooldownBars * intervalMs,
+              'STOP_LOSS',
+              event.nowMs,
+            );
+          }
         } catch (error) {
           log(`[plan] 写入止损冷却失败: ${(error as Error).message}`);
         }
@@ -668,11 +689,37 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     return { equityUsd, unrealizedPnlUsd: unrealized };
   }
 
+  const archetypeRegistry = new Map<string, LiveSymbolStrategyState>();
+  seedArchetypeRegistry(config, db, config.live.symbols, archetypeRegistry);
+
   async function scanOnce(barOpenMs: number): Promise<ScanResult[]> {
     return operationLock.run(() => scanOnceInner(barOpenMs));
   }
 
   async function scanOnceInner(barOpenMs: number): Promise<ScanResult[]> {
+    if (config.live.strategy === 'multi_strategy') {
+      const multiResults = await scanMultiStrategyBar(
+        {
+          config,
+          db,
+          broker,
+          engine,
+          guard,
+          riskLedger,
+          state,
+          filters,
+          symbols,
+          log,
+          alert,
+          archetypeRegistry,
+        },
+        barOpenMs,
+      );
+      ledger.updateHealth(db, { lastScanMs: Date.now(), feedStatus: guard.state().status }, Date.now());
+      state.setScanFinished(multiResults.map((item) => `${item.symbol}:${item.outcome}`).join(','));
+      state.touchLoop();
+      return multiResults;
+    }
     const results: ScanResult[] = [];
     for (const item of symbols) {
       try {
@@ -2685,6 +2732,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     broker,
     riskLedger,
     lock: operationLock,
+    archetypeRegistry,
     logger: log,
   };
   let api: ControlApiHandle | null = null;

@@ -30,6 +30,9 @@ function utcClock(ms: number): string {
 }
 
 export function strategyDisplay(strategy: StrategyView | null | undefined, t: StrategyTranslator): string {
+  if (strategy === 'multi_strategy') {
+    return t('多策略分型并行 (C1+P1+C4+F1)', 'Multi-strategy archetype hub');
+  }
   if (strategy === 'chan_trend_c1_4h') {
     return t('4h 缠论装甲趋势 (C1·N45)', '4h Chan-armored trend (C1·N45)');
   }
@@ -46,7 +49,9 @@ export function stopDriverDisplay(driver: string | null | undefined, t: Strategy
   if (driver === 'CENTER_PROTECT') return t('新笔中枢垫高', 'New stroke center');
   if (driver === 'SHORT_TRAIL_2_8') return t('空头 2.8×ATR', 'Short 2.8×ATR');
   if (driver === 'POST_TRIM_TRAIL_1_8') return t('锁利后 1.8×ATR', 'Post-trim 1.8×ATR');
-  if (driver === 'INITIAL') return t('初始 2×ATR', 'Initial 2×ATR');
+  if (driver === 'TRAIL_3_0') return t('P1 3.0×ATR', 'P1 3.0×ATR');
+  if (driver === 'TRAIL_4H_3_0') return t('C4 4h 3.0×ATR', 'C4 4h 3.0×ATR');
+  if (driver === 'INITIAL') return t('初始止损', 'Initial stop');
   return driver ?? '';
 }
 

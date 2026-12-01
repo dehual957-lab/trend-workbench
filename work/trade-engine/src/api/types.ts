@@ -9,7 +9,7 @@ export type ReconcileStatus = 'CLEAN' | 'DIRTY';
 export type StaleReason = 'BLOCKED_EVENT_LOOP' | 'STALE_TRADING_LOOP' | 'STALE_MARKET' | null;
 export type SnapshotSource = 'live' | 'db-snapshot' | 'last-known';
 export type ControlStatus = 'IN_PROGRESS' | 'SUCCEEDED' | 'FAILED';
-export type ControlAction = 'pause' | 'reconcile' | 'kill';
+export type ControlAction = 'pause' | 'reconcile' | 'kill' | 'strategies';
 
 export interface ProtectionOrderView {
   role: 'STOP_LOSS' | 'TP1' | 'TP2';
@@ -50,6 +50,9 @@ export interface PositionView {
   intentId: number | null;
   decisionId: number | null;
   traceId: string | null;
+  strategyId?: string | null;
+  coinArchetype?: string | null;
+  maxHoldExitAtMs?: number | null;
   protection: ProtectionView | null;
   qtyMismatch: boolean;
 }
@@ -76,7 +79,7 @@ export interface RiskView {
 export interface EngineHealthView {
   mode: EngineMode;
   baseUrlHost: string;
-  strategy?: 'chan_forecast' | 'donchian_trend_4h' | 'chan_trend_c1_4h';
+  strategy?: 'chan_forecast' | 'donchian_trend_4h' | 'chan_trend_c1_4h' | 'multi_strategy';
   aiPolicy?: 'LEGACY' | 'OFF' | 'GRAY_ZONE';
   decisionPolicy?: 'AI_VETO' | 'PLAN_FIRST';
   barIntervalMs?: number;
@@ -125,6 +128,8 @@ export interface DecisionSummary {
   aiReasoning: string | null;
   finalGateStatus: string;
   rejectReason: string | null;
+  strategyId?: string | null;
+  coinArchetype?: string | null;
   labelSource: string | null;
   netPnlBps: number | null;
   mfeBps: number | null;

@@ -16,9 +16,11 @@ import { getDecisionDetail, ledgerSummary, listDecisions, latestPreflightView, c
 import { buildOfflineReviewReport } from '../training/offline-reviewer.ts';
 import type { LiveState } from './state.ts';
 import {
+  buildStrategiesHubView,
   killEngine,
   pauseEngine,
   reconcileNow,
+  updateStrategiesControl,
   type ControlDeps,
   type KillResult,
 } from './control.ts';
@@ -39,7 +41,7 @@ export interface ControlApiHandle {
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
-const CONTROL_ACTIONS = new Set(['pause', 'reconcile', 'kill']);
+const CONTROL_ACTIONS = new Set(['pause', 'reconcile', 'kill', 'strategies']);
 
 class ApiError extends Error {
   readonly status: number;
@@ -206,6 +208,9 @@ export async function startControlApi(options: ControlApiOptions): Promise<Contr
         if (pathname === '/api/v1/config') {
           return json(res, 200, configView(config));
         }
+        if (pathname === '/api/v1/strategies') {
+          return json(res, 200, buildStrategiesHubView(db, config, control.archetypeRegistry));
+        }
         if (pathname === '/api/v1/preflight/latest') {
           return json(res, 200, { report: latestPreflightView(db) });
         }
@@ -245,9 +250,9 @@ export async function startControlApi(options: ControlApiOptions): Promise<Contr
       }
 
       if (req.method === 'POST') {
-        const match = /^\/api\/v1\/control\/(pause|reconcile|kill)$/.exec(pathname);
+        const match = /^\/api\/v1\/control\/(pause|reconcile|kill|strategies)$/.exec(pathname);
         if (!match) throw new ApiError(404, 'NOT_FOUND', '未知控制接口');
-        const action = match[1] as 'pause' | 'reconcile' | 'kill';
+        const action = match[1] as 'pause' | 'reconcile' | 'kill' | 'strategies';
         if (!CONTROL_ACTIONS.has(action)) throw new ApiError(404, 'NOT_FOUND', '未知控制动作');
         if (!String(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) {
           throw new ApiError(415, 'JSON_REQUIRED', 'Content-Type 必须是 application/json');
@@ -290,6 +295,33 @@ export async function startControlApi(options: ControlApiOptions): Promise<Contr
             completedAtMs: Date.now(),
           });
           return json(res, 200, { controlAuditId: auditId, status: 'SUCCEEDED', result: { paused: true, reason } });
+        }
+
+        if (action === 'strategies') {
+          lastActionAt.set(action, now);
+          try {
+            const updated = updateStrategiesControl(control, body, now);
+            updateControlAudit(db, auditId, {
+              status: 'SUCCEEDED',
+              ok: true,
+              resultJson: JSON.stringify({
+                preset: updated.preset,
+                routingMode: updated.routingMode,
+                enabledStrategies: updated.enabledStrategies,
+              }),
+              completedAtMs: Date.now(),
+            });
+            return json(res, 200, { controlAuditId: auditId, status: 'SUCCEEDED', result: updated });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            updateControlAudit(db, auditId, {
+              status: 'FAILED',
+              ok: false,
+              resultJson: JSON.stringify({ error: message }),
+              completedAtMs: Date.now(),
+            });
+            throw new ApiError(400, 'INVALID_STRATEGY_CONFIG', message);
+          }
         }
 
         if (action === 'reconcile') {

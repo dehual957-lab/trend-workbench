@@ -1,0 +1,940 @@
+/**
+ * 多策略并发调度与分型路由执行器（4h + 1h 双轨共享调度）。
+ *
+ * 硬安全不变量：
+ *   1. 同一币种全局最多持有 1 个仓位，多个策略绝不互相打架；
+ *   2. 同一根 K 线多策略同时命中时，严格按 priority 降序仲裁，只取最高优先级信号；
+ *   3. 严格执行 maxConcurrentPositions (<=3)、maxSameDirectionPositions (<=2)、
+ *      maxNotionalPct (<=90%)、1× 逐仓及现有 RiskLedger 全部日亏/总回撤/连亏熔断；
+ *   4. 所有持仓动态管理（F1 16h 强平、C4 4h 追踪、C1 半通道/3R减半/中枢护盘、P1 中枢护盘/追踪）
+ *      均在开新仓前优先执行，且每笔决策与意图均持久化 strategy_id 与 coin_archetype。
+ */
+import type { RuntimeConfig, SymbolConfig } from '../config.ts';
+import type { Db } from '../db/client.ts';
+import * as ledger from '../db/ledger.ts';
+import { insertEngineEvent, traceIdFor, upsertDecisionAudit } from '../db/audit.ts';
+import {
+  readStrategyOverrides,
+  type RuntimeStrategyOverrides,
+  type SymbolStrategyOverride,
+} from '../db/strategy-store.ts';
+import type { BrokerAdapter, ExchangeSymbolFilters, Kline } from '../brokers/types.ts';
+import type { ExecutionEngine, ExecutionTpMode } from '../execution/engine.ts';
+import { applyProtectiveStopUpdate } from '../execution/trailing-stop.ts';
+import { evaluateGate, gateLimitsFrom, type RiskLedger } from '../risk/guard.ts';
+import { sizePosition } from '../risk/position-sizer.ts';
+import { isCoolingDown } from '../scanner/plan-store.ts';
+import type { StaleGuard } from '../scanner/stale-guard.ts';
+import { isCatchUpBar } from '../scanner/scheduler.ts';
+import type { LiveState } from '../api/state.ts';
+import type { AiDecision } from '../ai/schema.ts';
+import {
+  archetypeLabels,
+  bannedStrategiesForArchetype,
+  classifyCoinArchetypeFrom4h,
+  recommendedStrategiesForArchetype,
+  resolveStrategiesForSymbol,
+  STRATEGY_CATALOG,
+  type ArchetypeMetrics,
+  type CoinArchetype,
+  type MultiStrategyId,
+  type StrategyRoutingMode,
+} from './archetype.ts';
+import {
+  evaluateChanTrendC1Position,
+  evaluateChanTrendC1Signal,
+} from './chan-trend-c1.ts';
+import {
+  evaluateChanPullbackP1Position,
+  evaluateChanPullbackP1Signal,
+} from './chan-pullback-p1.ts';
+import {
+  evaluateChanMtfC4Position,
+  evaluateChanMtfC4Signal,
+} from './chan-mtf-c4.ts';
+import {
+  evaluateImpulseF1Position,
+  evaluateImpulseF1Signal,
+} from './impulse-f1.ts';
+
+const MS_1H = 3_600_000;
+const MS_4H = 14_400_000;
+
+export interface LiveSymbolStrategyState {
+  symbol: string;
+  enabled: boolean;
+  archetype: CoinArchetype;
+  archetypeLabelZh: string;
+  archetypeLabelEn: string;
+  metrics: ArchetypeMetrics;
+  recommendedStrategies: MultiStrategyId[];
+  bannedStrategies: MultiStrategyId[];
+  activeStrategies: Array<{ strategyId: MultiStrategyId; riskWeight: number; priority: number }>;
+  lastEvaluatedAtMs: number;
+}
+
+export interface MultiStrategyScanOutcome {
+  symbol: string;
+  outcome:
+    | 'EXECUTED'
+    | 'GATE_HOLD'
+    | 'GATE_REJECTED'
+    | 'SKIPPED_NO_PLAN'
+    | 'SKIPPED_STALE'
+    | 'SKIPPED_NO_TARGET_BAR'
+    | 'SKIPPED_NOT_LATEST'
+    | 'SKIPPED_DUPLICATE'
+    | 'EXEC_FAILED'
+    | 'ERROR';
+  decisionId: number | null;
+  gateStatus: string | null;
+  detail: string;
+}
+
+export interface MultiStrategyRunnerDeps {
+  config: RuntimeConfig;
+  db: Db;
+  broker: BrokerAdapter;
+  engine: ExecutionEngine;
+  guard: StaleGuard;
+  riskLedger: RiskLedger;
+  state: LiveState;
+  filters: Map<string, ExchangeSymbolFilters>;
+  symbols: readonly SymbolConfig[];
+  log: (line: string) => void;
+  alert: (level: 'INFO' | 'WARN' | 'CRITICAL', title: string, detail: string) => Promise<void>;
+  archetypeRegistry: Map<string, LiveSymbolStrategyState>;
+}
+
+export function getEffectiveMultiStrategyConfig(
+  config: RuntimeConfig,
+  db: Db,
+): {
+  preset: 'M3_QUAD' | 'M2_TRIPLE' | 'M1_4H_DUAL' | null;
+  routingMode: StrategyRoutingMode;
+  enabledStrategies: MultiStrategyId[];
+  symbolOverrides: Record<string, SymbolStrategyOverride>;
+  updatedAtMs: number | null;
+} {
+  const saved: RuntimeStrategyOverrides | null = readStrategyOverrides(db);
+  if (saved) {
+    return {
+      preset: saved.preset,
+      routingMode: saved.routingMode,
+      enabledStrategies: saved.enabledStrategies,
+      symbolOverrides: saved.symbolOverrides,
+      updatedAtMs: saved.updatedAtMs,
+    };
+  }
+  const base = config.live.multiStrategy;
+  return {
+    preset: base.preset,
+    routingMode: base.routingMode,
+    enabledStrategies: [...base.enabledStrategies],
+    symbolOverrides: base.symbolOverrides,
+    updatedAtMs: null,
+  };
+}
+
+function barTakerBuyShare(bar: Kline | undefined): number | null {
+  if (!bar) return null;
+  if (bar.takerBuyVolume !== undefined && bar.volume > 0 && Number.isFinite(bar.takerBuyVolume)) {
+    return Math.max(0, Math.min(1, bar.takerBuyVolume / bar.volume));
+  }
+  return null;
+}
+
+function latestClosedBarMs(klines: readonly Kline[]): number | null {
+  let max = -1;
+  for (const bar of klines) {
+    if (bar.closed && bar.time > max) max = bar.time;
+  }
+  return max > 0 ? max * 1000 : null;
+}
+
+interface CandidateEntry {
+  symbol: string;
+  strategyId: MultiStrategyId;
+  timeframe: '1h' | '4h';
+  closedBarTimeMs: number;
+  direction: 'LONG' | 'SHORT';
+  entryMid: number;
+  stopLoss: number;
+  tp1: number;
+  atrForGate: number;
+  riskWeight: number;
+  priority: number;
+  archetype: CoinArchetype;
+  maxHoldExitAtMs: number | null;
+  referencePrice: number;
+  reasoning: string;
+  snapshotMeta: Record<string, unknown>;
+}
+
+async function runPool<T, R>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let idx = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (idx < items.length) {
+      const i = idx++;
+      out[i] = await fn(items[i]!);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+/** 初始化或刷新全部币种的性格分型与推荐路由缓存（即使暂无持仓也可供前端读取）。 */
+export function seedArchetypeRegistry(
+  config: RuntimeConfig,
+  db: Db,
+  symbols: readonly SymbolConfig[],
+  registry: Map<string, LiveSymbolStrategyState>,
+  nowMs = Date.now(),
+): void {
+  const eff = getEffectiveMultiStrategyConfig(config, db);
+  for (const sc of symbols) {
+    const existing = registry.get(sc.symbol);
+    const metrics = existing?.metrics ?? classifyCoinArchetypeFrom4h(sc.symbol, []);
+    const arch = metrics.archetype;
+    const lbl = archetypeLabels(arch);
+    const symOverride = eff.symbolOverrides[sc.symbol];
+    const active = resolveStrategiesForSymbol({
+      symbol: sc.symbol,
+      archetype: arch,
+      enabledStrategies: eff.enabledStrategies,
+      routingMode: eff.routingMode,
+      symbolOverride: symOverride,
+      customBudgets: config.live.multiStrategy.strategyBudgets,
+    });
+    registry.set(sc.symbol, {
+      symbol: sc.symbol,
+      enabled: sc.enabled && symOverride?.enabled !== false,
+      archetype: arch,
+      archetypeLabelZh: lbl.zh,
+      archetypeLabelEn: lbl.en,
+      metrics,
+      recommendedStrategies: recommendedStrategiesForArchetype(arch),
+      bannedStrategies: bannedStrategiesForArchetype(arch),
+      activeStrategies: active,
+      lastEvaluatedAtMs: existing?.lastEvaluatedAtMs ?? nowMs,
+    });
+  }
+}
+
+export async function scanMultiStrategyBar(
+  deps: MultiStrategyRunnerDeps,
+  barOpenMs: number,
+): Promise<MultiStrategyScanOutcome[]> {
+  const { config, db, broker, engine, guard, riskLedger, state, filters, symbols, log, alert, archetypeRegistry } = deps;
+  const barCloseMs = barOpenMs + MS_1H;
+  const is4hClose = barCloseMs % MS_4H === 0;
+  const bar4hOpenMs = barCloseMs - MS_4H;
+
+  const eff = getEffectiveMultiStrategyConfig(config, db);
+  const msCfg = config.live.multiStrategy;
+  const c1Params = config.live.chanTrendC1;
+
+  // 拉取 BTC 4h 用于滚动 Beta 计算（轻失败降级）
+  const btc4h = await broker.getKlines('BTCUSDT', '4h', 300).catch(() => [] as Kline[]);
+
+  interface FetchedSymbolData {
+    sc: SymbolConfig;
+    klines1h: Kline[];
+    klines4h: Kline[];
+    referencePrice: number;
+    fundingBps: number;
+    error?: string;
+  }
+
+  const fetchLimit4h = Math.max(360, config.live.analysisWindowBars);
+  const fetched = await runPool(symbols, 4, async (sc): Promise<FetchedSymbolData> => {
+    try {
+      const [k1, k4, premium] = await Promise.all([
+        broker.getKlines(sc.symbol, '1h', 340),
+        broker.getKlines(sc.symbol, '4h', fetchLimit4h),
+        broker.getPremiumIndex(sc.symbol).catch(() => null),
+      ]);
+      const latest1h = k1.filter((b) => b.closed).at(-1);
+      const refPrice = premium && premium.markPrice > 0 ? premium.markPrice : (latest1h?.close ?? 0);
+      return {
+        sc,
+        klines1h: k1,
+        klines4h: k4,
+        referencePrice: refPrice,
+        fundingBps: premium ? premium.fundingRate8h * 10_000 : 0,
+      };
+    } catch (error) {
+      return {
+        sc,
+        klines1h: [],
+        klines4h: [],
+        referencePrice: 0,
+        fundingBps: 0,
+        error: (error as Error).message,
+      };
+    }
+  });
+
+  const dataBySymbol = new Map<string, FetchedSymbolData>();
+  let anySuccess = false;
+  let newestClosedMs = 0;
+  for (const item of fetched) {
+    dataBySymbol.set(item.sc.symbol, item);
+    if (!item.error && item.klines1h.length > 0) {
+      anySuccess = true;
+      const latest = latestClosedBarMs(item.klines1h) ?? 0;
+      if (latest > newestClosedMs) newestClosedMs = latest;
+    }
+  }
+
+  if (anySuccess) {
+    guard.recordSuccess(newestClosedMs > 0 ? newestClosedMs : null, Date.now());
+    state.touchMarket();
+  } else {
+    guard.recordError('multi_strategy 全部标的 K 线拉取失败');
+  }
+  ledger.updateHealth(db, { feedStatus: guard.state().status }, Date.now());
+
+  if (!guard.isHealthy) {
+    return symbols.map((sc) => ({
+      symbol: sc.symbol,
+      outcome: 'SKIPPED_STALE',
+      decisionId: null,
+      gateStatus: null,
+      detail: guard.state().detail,
+    }));
+  }
+
+  // ---------- Phase 1: 优先管理全部已有持仓（无论策略是否后来被关闭，已有仓位必须善始善终） ----------
+  const openIntentsBefore = ledger.openIntents(db);
+  const activePositions = await broker.getPositions().catch(() => []);
+  const results = new Map<string, MultiStrategyScanOutcome>();
+
+  for (const intent of openIntentsBefore) {
+    if (intent.state !== 'EXIT_PROTECTED') {
+      results.set(intent.symbol, {
+        symbol: intent.symbol,
+        outcome: 'SKIPPED_NO_PLAN',
+        decisionId: intent.decision_id,
+        gateStatus: null,
+        detail: `已有未结意图 #${intent.id} (${intent.state})`,
+      });
+      continue;
+    }
+
+    const symData = dataBySymbol.get(intent.symbol);
+    const symFilters = filters.get(intent.symbol);
+    const direction: 'LONG' | 'SHORT' = intent.side === 'BUY' ? 'LONG' : 'SHORT';
+    const pos = activePositions.find(
+      (p) => p.symbol === intent.symbol && Math.abs(p.positionAmt) > 0 && (p.positionAmt > 0 ? 'LONG' : 'SHORT') === direction,
+    );
+    const stratId = (intent.strategy_id || 'chan_trend_c1_4h') as MultiStrategyId;
+    const traceId = traceIdFor(intent.symbol, is4hClose ? '4h' : '1h', barOpenMs);
+
+    if (pos && symData && !symData.error && symFilters) {
+      const posQty = Math.abs(pos.positionAmt);
+      const markPrice = pos.markPrice > 0 ? pos.markPrice : symData.referencePrice;
+      const entryPrice = intent.avg_entry_price ?? pos.entryPrice ?? intent.planned_entry;
+      const initialStop = intent.initial_stop ?? intent.planned_stop;
+
+      try {
+        if (stratId === 'impulse_f1_1h') {
+          const dec = evaluateImpulseF1Position({
+            entryTimeMs: intent.created_at_ms,
+            nowMs: barCloseMs,
+            maxHoldExitAtMs: intent.max_hold_exit_at_ms,
+            maxHoldHours: msCfg.f1.maxHoldHours,
+          });
+          if (dec.action === 'EXIT_MARKET') {
+            insertEngineEvent(db, {
+              atMs: Date.now(),
+              traceId,
+              kind: 'TIME_STOP_16H_EXIT',
+              symbol: intent.symbol,
+              decisionId: intent.decision_id,
+              intentId: intent.id,
+              detail: { strategyId: stratId, heldHours: dec.heldHours, detail: dec.detail },
+            });
+            const flattened = await engine.flattenPosition({
+              intentId: intent.id,
+              symbol: intent.symbol,
+              direction,
+              qty: posQty,
+              reason: 'TIME_STOP_16H',
+              nowMs: Date.now(),
+            });
+            await state.refreshExchange(broker);
+            log(`[multi:F1] ${intent.symbol} 16h 时间退出 flattened=${flattened}`);
+          }
+        } else if (stratId === 'chan_mtf_c4_1h') {
+          const dec = evaluateChanMtfC4Position({
+            direction,
+            entryPrice,
+            currentStop: intent.planned_stop,
+            entryTimeMs: intent.created_at_ms,
+            closedBarTimeMs: barOpenMs,
+            candles1h: symData.klines1h,
+            candles4h: symData.klines4h,
+            params: msCfg.c4,
+          });
+          if (dec.action === 'TIGHTEN_STOP' && dec.stopChanged) {
+            await applyProtectiveStopUpdate({
+              db,
+              broker,
+              intent,
+              candidateStop: dec.nextStop,
+              stopDriver: dec.stopDriver ?? 'TRAIL_4H_3_0',
+              markPrice,
+              positionQty: posQty,
+              filters: symFilters,
+              workingType: config.live.protection.workingType,
+              traceId,
+              logger: log,
+            });
+            await state.refreshExchange(broker);
+          }
+        } else if (stratId === 'chan_pullback_p1_4h' && is4hClose) {
+          const dec = evaluateChanPullbackP1Position({
+            direction,
+            entryPrice,
+            currentStop: intent.planned_stop,
+            entryTimeMs: Math.floor(intent.created_at_ms / MS_4H) * MS_4H,
+            closedBarTimeMs: bar4hOpenMs,
+            candles4h: symData.klines4h,
+            params: msCfg.p1,
+          });
+          if (dec.action === 'TIGHTEN_STOP' && dec.stopChanged) {
+            await applyProtectiveStopUpdate({
+              db,
+              broker,
+              intent,
+              candidateStop: dec.nextStop,
+              stopDriver: dec.stopDriver ?? 'TRAIL_3_0',
+              markPrice,
+              positionQty: posQty,
+              filters: symFilters,
+              workingType: config.live.protection.workingType,
+              traceId,
+              logger: log,
+            });
+            await state.refreshExchange(broker);
+          }
+        } else if (stratId === 'chan_trend_c1_4h' && is4hClose) {
+          const dec = evaluateChanTrendC1Position({
+            direction,
+            entryPrice,
+            initialStop,
+            currentStop: intent.planned_stop,
+            entryTimeMs: Math.floor(intent.created_at_ms / MS_4H) * MS_4H,
+            closedBarTimeMs: bar4hOpenMs,
+            candles4h: symData.klines4h,
+            divergenceTrimDone: Number(intent.divergence_trim_done ?? 0) === 1,
+            params: c1Params,
+          });
+          if (dec.action === 'EXIT_MARKET') {
+            insertEngineEvent(db, {
+              atMs: Date.now(),
+              traceId,
+              kind: 'DONCHIAN_HALF_EXIT',
+              symbol: intent.symbol,
+              decisionId: intent.decision_id,
+              intentId: intent.id,
+              detail: { strategyId: stratId, direction, halfLow: dec.halfLow, detail: dec.detail },
+            });
+            await engine.flattenPosition({
+              intentId: intent.id,
+              symbol: intent.symbol,
+              direction,
+              qty: posQty,
+              reason: 'DONCHIAN_HALF',
+              nowMs: Date.now(),
+            });
+            await state.refreshExchange(broker);
+          } else if (dec.action === 'PARTIAL_TRIM_AND_TIGHTEN') {
+            const trim = await engine.executePartialTrim({
+              intentId: intent.id,
+              symbol: intent.symbol,
+              direction,
+              positionQty: posQty,
+              fraction: dec.trimFraction ?? c1Params.divergenceTrimFraction,
+              markPrice,
+              filters: symFilters,
+              reason: 'stroke_divergence_3r_trim',
+              traceId,
+            });
+            if (trim.status === 'TRIMMED' || trim.status === 'FALLBACK_TIGHTEN_ONLY') {
+              ledger.updateIntent(db, intent.id, { divergenceTrimDone: true }, Date.now());
+              const refreshed = ledger.getIntent(db, intent.id) ?? intent;
+              await applyProtectiveStopUpdate({
+                db,
+                broker,
+                intent: refreshed,
+                candidateStop: dec.nextStop,
+                stopDriver: dec.stopDriver ?? 'POST_TRIM_TRAIL_1_8',
+                allowSamePriceResize: trim.status === 'TRIMMED',
+                markPrice,
+                positionQty: trim.remainingQty > 0 ? trim.remainingQty : posQty,
+                filters: symFilters,
+                workingType: config.live.protection.workingType,
+                traceId,
+                logger: log,
+              });
+              await state.refreshExchange(broker);
+            }
+          } else if (dec.action === 'TIGHTEN_STOP' && dec.stopChanged) {
+            await applyProtectiveStopUpdate({
+              db,
+              broker,
+              intent,
+              candidateStop: dec.nextStop,
+              stopDriver: dec.stopDriver ?? 'CENTER_PROTECT',
+              markPrice,
+              positionQty: posQty,
+              filters: symFilters,
+              workingType: config.live.protection.workingType,
+              traceId,
+              logger: log,
+            });
+            await state.refreshExchange(broker);
+          }
+        }
+      } catch (err) {
+        log(`[multi] ${intent.symbol} 持仓管理异常 (${stratId}): ${(err as Error).message}`);
+      }
+    }
+
+    results.set(intent.symbol, {
+      symbol: intent.symbol,
+      outcome: 'SKIPPED_NO_PLAN',
+      decisionId: intent.decision_id,
+      gateStatus: null,
+      detail: `已有活跃仓位 #${intent.id} (${stratId})，已执行持仓维护`,
+    });
+  }
+
+  // ---------- Phase 2: 评估所有空仓币种的分型路由策略并汇总候选信号 ----------
+  const openSymbolsAfterManage = new Set(ledger.openIntents(db).map((i) => i.symbol));
+  const candidates: CandidateEntry[] = [];
+  const targetSec1h = Math.floor(barOpenMs / 1000);
+
+  for (const sc of symbols) {
+    const sym = sc.symbol;
+    const data = dataBySymbol.get(sym);
+    if (!data || data.error || data.klines1h.length === 0) {
+      if (!results.has(sym)) {
+        results.set(sym, {
+          symbol: sym,
+          outcome: 'SKIPPED_STALE',
+          decisionId: null,
+          gateStatus: null,
+          detail: `行情拉取失败: ${data?.error ?? '无数据'}`,
+        });
+      }
+      continue;
+    }
+
+    // 刷新该币种分型与推荐状态
+    const metrics = classifyCoinArchetypeFrom4h(sym, data.klines4h, btc4h);
+    const arch = metrics.archetype;
+    const lbl = archetypeLabels(arch);
+    const symOverride = eff.symbolOverrides[sym];
+    const assignments = resolveStrategiesForSymbol({
+      symbol: sym,
+      archetype: arch,
+      enabledStrategies: eff.enabledStrategies,
+      routingMode: eff.routingMode,
+      symbolOverride: symOverride,
+      customBudgets: msCfg.strategyBudgets,
+    });
+    archetypeRegistry.set(sym, {
+      symbol: sym,
+      enabled: sc.enabled && symOverride?.enabled !== false,
+      archetype: arch,
+      archetypeLabelZh: lbl.zh,
+      archetypeLabelEn: lbl.en,
+      metrics,
+      recommendedStrategies: recommendedStrategiesForArchetype(arch),
+      bannedStrategies: bannedStrategiesForArchetype(arch),
+      activeStrategies: assignments,
+      lastEvaluatedAtMs: Date.now(),
+    });
+
+    if (openSymbolsAfterManage.has(sym)) continue;
+    if (!sc.enabled || symOverride?.enabled === false || assignments.length === 0) {
+      results.set(sym, {
+        symbol: sym,
+        outcome: 'SKIPPED_NO_PLAN',
+        decisionId: null,
+        gateStatus: null,
+        detail: `分型 ${lbl.zh}，当前未分配启用策略`,
+      });
+      continue;
+    }
+
+    const closed1hTimes = data.klines1h.filter((b) => b.closed).map((b) => b.time);
+    if (!closed1hTimes.includes(targetSec1h)) {
+      results.set(sym, {
+        symbol: sym,
+        outcome: 'SKIPPED_NO_TARGET_BAR',
+        decisionId: null,
+        gateStatus: null,
+        detail: `目标 1h K 线 ${targetSec1h} 未收盘`,
+      });
+      continue;
+    }
+    const latestClosed1h = closed1hTimes.at(-1) ?? null;
+    if (latestClosed1h === null || isCatchUpBar(targetSec1h * 1000, latestClosed1h * 1000)) {
+      results.set(sym, {
+        symbol: sym,
+        outcome: 'SKIPPED_NOT_LATEST',
+        decisionId: null,
+        gateStatus: null,
+        detail: `目标 1h K 线 ${targetSec1h} 非最新收盘 (${latestClosed1h})，跳过补跑开仓`,
+      });
+      continue;
+    }
+
+    const latest1hBar = data.klines1h.find((b) => b.time === targetSec1h);
+    const targetSec4h = Math.floor(bar4hOpenMs / 1000);
+    const latest4hBar = is4hClose ? data.klines4h.find((b) => b.time === targetSec4h && b.closed) : undefined;
+
+    // 按优先级遍历该币种分配的策略，同一币种只取优先级最高的第一个触发信号（严防互相打架）
+    let matchedForSymbol: CandidateEntry | null = null;
+    for (const assign of assignments) {
+      const sid = assign.strategyId;
+      const stratMeta = STRATEGY_CATALOG[sid];
+      if (stratMeta.interval === '4h' && (!is4hClose || !latest4hBar)) continue;
+
+      const coolKey = `${sym}:${sid}`;
+      if (isCoolingDown(db, coolKey, barOpenMs)) continue;
+
+      if (sid === 'chan_trend_c1_4h') {
+        const res = evaluateChanTrendC1Signal({
+          symbol: sym,
+          closedBarTimeMs: bar4hOpenMs,
+          candles4h: data.klines4h,
+          referencePrice: data.referencePrice,
+          params: c1Params,
+        });
+        if (res.hasSignal) {
+          matchedForSymbol = {
+            symbol: sym,
+            strategyId: sid,
+            timeframe: '4h',
+            closedBarTimeMs: bar4hOpenMs,
+            direction: res.direction,
+            entryMid: res.entryMid,
+            stopLoss: res.stopLoss,
+            tp1: res.tp1,
+            atrForGate: res.atr14,
+            riskWeight: assign.riskWeight,
+            priority: assign.priority,
+            archetype: arch,
+            maxHoldExitAtMs: null,
+            referencePrice: data.referencePrice,
+            reasoning: `C1_4H_N45(${lbl.zh}, htf=${res.htfDirection}, dualCenter=OUTSIDE)`,
+            snapshotMeta: { strategy: sid, archetype: arch, upper: res.upper, lower: res.lower, atr14: res.atr14 },
+          };
+          break;
+        }
+      } else if (sid === 'chan_pullback_p1_4h') {
+        const res = evaluateChanPullbackP1Signal({
+          symbol: sym,
+          closedBarTimeMs: bar4hOpenMs,
+          candles4h: data.klines4h,
+          referencePrice: data.referencePrice,
+          takerBuyShare: barTakerBuyShare(latest4hBar),
+          params: msCfg.p1,
+        });
+        if (res.hasSignal) {
+          matchedForSymbol = {
+            symbol: sym,
+            strategyId: sid,
+            timeframe: '4h',
+            closedBarTimeMs: bar4hOpenMs,
+            direction: res.direction,
+            entryMid: res.entryMid,
+            stopLoss: res.stopLoss,
+            tp1: res.tp1,
+            atrForGate: res.atr14,
+            riskWeight: assign.riskWeight,
+            priority: assign.priority,
+            archetype: arch,
+            maxHoldExitAtMs: null,
+            referencePrice: data.referencePrice,
+            reasoning: `P1_4H_PULLBACK(${lbl.zh}, htf=${res.htfDirection}, tbs=${res.takerBuyShare.toFixed(2)})`,
+            snapshotMeta: { strategy: sid, archetype: arch, centerLow: res.centerLow, centerHigh: res.centerHigh, tbs: res.takerBuyShare },
+          };
+          break;
+        }
+      } else if (sid === 'chan_mtf_c4_1h') {
+        const res = evaluateChanMtfC4Signal({
+          symbol: sym,
+          closedBarTimeMs: barOpenMs,
+          candles1h: data.klines1h,
+          candles4h: data.klines4h,
+          referencePrice: data.referencePrice,
+          takerBuyShare1h: barTakerBuyShare(latest1hBar),
+          fundingBps: data.fundingBps,
+          params: msCfg.c4,
+        });
+        if (res.hasSignal) {
+          matchedForSymbol = {
+            symbol: sym,
+            strategyId: sid,
+            timeframe: '1h',
+            closedBarTimeMs: barOpenMs,
+            direction: res.direction,
+            entryMid: res.entryMid,
+            stopLoss: res.stopLoss,
+            tp1: res.tp1,
+            atrForGate: res.atr1h,
+            riskWeight: assign.riskWeight,
+            priority: assign.priority,
+            archetype: arch,
+            maxHoldExitAtMs: null,
+            referencePrice: data.referencePrice,
+            reasoning: `C4_MTF_1H(${lbl.zh}, htf=${res.htfDirection}, tbs=${res.takerBuyShare.toFixed(2)}, fund=${res.fundingBps.toFixed(2)}bp)`,
+            snapshotMeta: { strategy: sid, archetype: arch, atr1h: res.atr1h, atr4h: res.atr4h, fundingBps: res.fundingBps },
+          };
+          break;
+        }
+      } else if (sid === 'impulse_f1_1h') {
+        const res = evaluateImpulseF1Signal({
+          symbol: sym,
+          closedBarTimeMs: barOpenMs,
+          candles1h: data.klines1h,
+          referencePrice: data.referencePrice,
+          params: msCfg.f1,
+        });
+        if (res.hasSignal) {
+          matchedForSymbol = {
+            symbol: sym,
+            strategyId: sid,
+            timeframe: '1h',
+            closedBarTimeMs: barOpenMs,
+            direction: res.direction,
+            entryMid: res.entryMid,
+            stopLoss: res.stopLoss,
+            tp1: res.tp1,
+            atrForGate: res.atr1h,
+            riskWeight: assign.riskWeight,
+            priority: assign.priority,
+            archetype: arch,
+            maxHoldExitAtMs: Date.now() + res.maxHoldMs,
+            referencePrice: data.referencePrice,
+            reasoning: `F1_1H_IMPULSE(${lbl.zh}, |body|/ATR=${res.bodyAtrRatio.toFixed(2)}, hold=${msCfg.f1.maxHoldHours}h)`,
+            snapshotMeta: { strategy: sid, archetype: arch, bodyAtrRatio: res.bodyAtrRatio, maxHoldHours: msCfg.f1.maxHoldHours },
+          };
+          break;
+        }
+      }
+    }
+
+    if (matchedForSymbol) {
+      candidates.push(matchedForSymbol);
+    } else {
+      results.set(sym, {
+        symbol: sym,
+        outcome: 'SKIPPED_NO_PLAN',
+        decisionId: null,
+        gateStatus: null,
+        detail: `${lbl.zh} · 本根无信号 (${assignments.map((a) => STRATEGY_CATALOG[a.strategyId].code).join('+')})`,
+      });
+    }
+  }
+
+  // ---------- Phase 3: 全局优先级排序 + 并发槽/同向/总敞口硬风控执行 ----------
+  candidates.sort((a, b) => b.priority - a.priority || a.symbol.localeCompare(b.symbol));
+
+  if (candidates.length > 0) {
+    const account = await broker.getAccount();
+    const equityUsd = config.live.equitySource === 'EXCHANGE' && account.totalEquityUsd > 0
+      ? account.totalEquityUsd
+      : config.live.accountEquityUsd;
+    const health = ledger.getHealth(db);
+
+    for (const cand of candidates) {
+      const sym = cand.symbol;
+      const symFilters = filters.get(sym);
+      if (!symFilters) {
+        results.set(sym, { symbol: sym, outcome: 'ERROR', decisionId: null, gateStatus: null, detail: '缺少交易所过滤器' });
+        continue;
+      }
+      const traceId = traceIdFor(sym, cand.timeframe, cand.closedBarTimeMs);
+      state.setScanStarted(sym);
+
+      const liveOpen = ledger.openIntents(db);
+      const openSameDir = liveOpen.filter((i) => (i.side === 'BUY' ? 'LONG' : 'SHORT') === cand.direction).length;
+      const usedNotional = liveOpen.reduce((sum, i) => sum + i.planned_qty * (i.avg_entry_price ?? i.planned_entry), 0);
+      const remainingNotionalPct = Math.max(0, config.live.maxNotionalPct - (equityUsd > 0 ? usedNotional / equityUsd : 1));
+      const perSlotMaxNotionalPct = Math.min(remainingNotionalPct, Math.min(0.65, config.live.maxNotionalPct / Math.max(1, Math.min(config.live.maxConcurrentPositions, 2))));
+
+      const risk = riskLedger.snapshot(
+        { equityUsd, unrealizedPnlUsd: account.unrealizedPnlUsd, openPositions: liveOpen.length },
+        Date.now(),
+      );
+      const aiForGate: AiDecision = {
+        action: cand.direction,
+        confidence: 1,
+        sizeMultiplier: 1,
+        tpMode: 'TP1_FULL',
+        riskFlags: [],
+        reasoning: cand.reasoning,
+      };
+
+      const verdict = evaluateGate({
+        nowMs: Date.now(),
+        planDirection: cand.direction,
+        planEntryMid: cand.entryMid,
+        planEntryLow: cand.entryMid,
+        planEntryHigh: cand.entryMid,
+        planStopLoss: cand.stopLoss,
+        planTp1: cand.tp1,
+        markPrice: cand.referencePrice,
+        roundTripCostPct: config.live.estimatedRoundTripCostPct,
+        tickSize: symFilters.tickSize,
+        atr14: cand.atrForGate,
+        ai: aiForGate,
+        aiFallback: false,
+        policy: 'PLAN_FIRST',
+        manualPause: Number(health.manual_pause) === 1,
+        health: { feedStatus: health.feedStatus, reconcileStatus: health.reconcileStatus },
+        risk,
+        limits: gateLimitsFrom(config.live),
+        size: (stopPrice) =>
+          sizePosition({
+            equityUsd,
+            riskPerTradePct: config.live.riskPerTradePct * cand.riskWeight,
+            maxNotionalPct: perSlotMaxNotionalPct,
+            roundTripCostPct: config.live.estimatedRoundTripCostPct,
+            sizeMultiplier: 1,
+            markPrice: cand.referencePrice,
+            stopPrice,
+            filters: symFilters,
+          }),
+      });
+
+      // 额外同向并发硬约束（例如 3 槽上限内同向最多 2 槽，防单边暴跌团灭）
+      let finalStatus = verdict.status;
+      let rejectReason = verdict.reason ? `${verdict.reason}: ${verdict.detail}` : null;
+      if (finalStatus === 'EXECUTED' && openSameDir >= msCfg.maxSameDirectionPositions) {
+        finalStatus = 'REJECTED_BY_RISK';
+        rejectReason = `SAME_DIRECTION_CAP: 当前同向(${cand.direction})已有 ${openSameDir}/${msCfg.maxSameDirectionPositions} 仓`;
+      }
+
+      const tpMode: ExecutionTpMode = 'TRAILING_ONLY';
+      const inserted = ledger.insertDecision(db, {
+        decisionHash: ledger.decisionHash(sym, `${cand.timeframe}:${cand.strategyId}`, cand.closedBarTimeMs, config.ai.promptVersion),
+        traceId,
+        symbol: sym,
+        timeframe: cand.timeframe,
+        closedBarTimeMs: cand.closedBarTimeMs,
+        modelId: `strategy:${cand.strategyId}`,
+        promptVersion: config.ai.promptVersion,
+        latencyMs: 0,
+        planDirection: cand.direction,
+        planEntryMid: cand.entryMid,
+        planStopLoss: cand.stopLoss,
+        planTp1: cand.tp1,
+        planTp2: null,
+        inputSnapshotJson: JSON.stringify(cand.snapshotMeta),
+        rawResponseText: null,
+        aiAction: cand.direction,
+        aiConfidence: 1,
+        aiSizeMultiplier: cand.riskWeight,
+        aiTpMode: tpMode,
+        aiRiskFlagsJson: '[]',
+        aiReasoning: cand.reasoning,
+        finalGateStatus: finalStatus,
+        rejectReason,
+        strategyId: cand.strategyId,
+        coinArchetype: cand.archetype,
+        createdAtMs: Date.now(),
+      });
+
+      upsertDecisionAudit(
+        db,
+        {
+          decisionId: inserted.id,
+          traceId,
+          sizingJson: verdict.sizing ? JSON.stringify(verdict.sizing) : null,
+          gateJson: JSON.stringify({ status: finalStatus, reason: rejectReason, strategyId: cand.strategyId, archetype: cand.archetype }),
+          aiFailureCode: null,
+        },
+        Date.now(),
+      );
+
+      if (inserted.duplicate) {
+        results.set(sym, { symbol: sym, outcome: 'SKIPPED_DUPLICATE', decisionId: inserted.id, gateStatus: finalStatus, detail: '重复决策已幂等跳过' });
+        continue;
+      }
+
+      if (finalStatus !== 'EXECUTED' || !verdict.sizing || !verdict.sizing.ok) {
+        results.set(sym, { symbol: sym, outcome: 'GATE_REJECTED', decisionId: inserted.id, gateStatus: finalStatus, detail: rejectReason ?? '风控拒绝' });
+        continue;
+      }
+
+      const execOutcome = await engine.execute({
+        decisionId: inserted.id,
+        symbol: sym,
+        direction: cand.direction,
+        markPrice: cand.referencePrice,
+        qty: verdict.sizing.qty,
+        stopPrice: verdict.stopPrice ?? cand.stopLoss,
+        tp1: cand.tp1,
+        tp2: null,
+        tpMode,
+        filters: symFilters,
+        riskUsd: verdict.sizing.riskUsd,
+        barSec: Math.floor(cand.closedBarTimeMs / 1000),
+        strategyId: cand.strategyId,
+        coinArchetype: cand.archetype,
+        maxHoldExitAtMs: cand.maxHoldExitAtMs,
+      });
+
+      await state.refreshExchange(broker);
+      insertEngineEvent(db, {
+        atMs: Date.now(),
+        traceId,
+        kind: 'EXECUTION_FINISHED',
+        symbol: sym,
+        decisionId: inserted.id,
+        intentId: execOutcome.intentId ?? undefined,
+        detail: {
+          strategyId: cand.strategyId,
+          archetype: cand.archetype,
+          status: execOutcome.status,
+          filledQty: execOutcome.filledQty,
+          avgEntryPrice: execOutcome.avgEntryPrice,
+        },
+      });
+      await alert(
+        execOutcome.status === 'PROTECTED' ? 'INFO' : 'WARN',
+        `${sym} [${STRATEGY_CATALOG[cand.strategyId].code}] ${cand.direction} ${execOutcome.status}`,
+        `${cand.reasoning} · qty=${execOutcome.filledQty} @ ${execOutcome.avgEntryPrice ?? cand.referencePrice}`,
+      );
+      log(`[multi:${STRATEGY_CATALOG[cand.strategyId].code}] ${sym} ${cand.direction} -> ${execOutcome.status} (intent=${execOutcome.intentId})`);
+
+      results.set(sym, {
+        symbol: sym,
+        outcome: execOutcome.status === 'PROTECTED' ? 'EXECUTED' : 'EXEC_FAILED',
+        decisionId: inserted.id,
+        gateStatus: finalStatus,
+        detail: `${cand.strategyId}: ${execOutcome.detail}`,
+      });
+    }
+  }
+
+  return symbols.map(
+    (sc) =>
+      results.get(sc.symbol) ?? {
+        symbol: sc.symbol,
+        outcome: 'SKIPPED_NO_PLAN',
+        decisionId: null,
+        gateStatus: null,
+        detail: '扫描完成',
+      },
+  );
+}

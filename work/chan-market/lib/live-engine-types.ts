@@ -5,7 +5,11 @@ export type FeedStatus = 'HEALTHY' | 'HALT_NEW_ENTRIES';
 export type ReconcileStatus = 'CLEAN' | 'DIRTY';
 export type StaleReason = 'BLOCKED_EVENT_LOOP' | 'STALE_TRADING_LOOP' | 'STALE_MARKET' | null;
 export type SnapshotSource = 'live' | 'db-snapshot' | 'last-known';
-export type StrategyView = 'chan_forecast' | 'donchian_trend_4h' | 'chan_trend_c1_4h';
+export type StrategyView = 'chan_forecast' | 'donchian_trend_4h' | 'chan_trend_c1_4h' | 'multi_strategy';
+export type MultiStrategyIdView = 'chan_trend_c1_4h' | 'chan_pullback_p1_4h' | 'chan_mtf_c4_1h' | 'impulse_f1_1h';
+export type StrategyPresetIdView = 'M3_QUAD' | 'M2_TRIPLE' | 'M1_4H_DUAL';
+export type StrategyRoutingModeView = 'ARCHETYPE_AUTO' | 'MANUAL_MATRIX';
+export type CoinArchetypeView = 'A_MAJOR_TREND' | 'B_TREND_ALT' | 'C_HIGHVOL_BETA' | 'D_MEAN_REVERT';
 export type AiPolicyView = 'LEGACY' | 'OFF' | 'GRAY_ZONE';
 export type DecisionPolicyView = 'AI_VETO' | 'PLAN_FIRST';
 export type TakeProfitModeView = 'TRAILING_ONLY' | 'TP1_FULL' | 'SPLIT_50_50';
@@ -49,6 +53,9 @@ export interface PositionView {
   intentId: number | null;
   decisionId: number | null;
   traceId: string | null;
+  strategyId?: string | null;
+  coinArchetype?: string | null;
+  maxHoldExitAtMs?: number | null;
   protection: ProtectionView | null;
   qtyMismatch: boolean;
 }
@@ -120,6 +127,8 @@ export interface DecisionSummary {
   aiReasoning: string | null;
   finalGateStatus: string;
   rejectReason: string | null;
+  strategyId?: string | null;
+  coinArchetype?: string | null;
   labelSource: string | null;
   netPnlBps: number | null;
   mfeBps: number | null;
@@ -443,6 +452,96 @@ export interface OfflineReviewReportView {
     value: number | null;
     threshold: number | null;
   }>;
+}
+
+export interface StrategyCatalogEntryView {
+  id: MultiStrategyIdView;
+  code: 'C1' | 'P1' | 'C4' | 'F1';
+  nameZh: string;
+  nameEn: string;
+  interval: '4h' | '1h';
+  familyZh: string;
+  familyEn: string;
+  defaultRiskWeight: number;
+  defaultPriority: number;
+  recommendedArchetypes: CoinArchetypeView[];
+  bannedArchetypes: CoinArchetypeView[];
+  backtestSummary: {
+    positiveCoins: string;
+    meanNet8Pct: number;
+    profitFactor8: number;
+    breakevenSlippageBps: number;
+    noteZh: string;
+    noteEn: string;
+  };
+}
+
+export interface StrategyPresetSpecView {
+  id: StrategyPresetIdView;
+  nameZh: string;
+  nameEn: string;
+  enabledStrategies: MultiStrategyIdView[];
+  routingMode: StrategyRoutingModeView;
+  expectedTradesPerWeek: string;
+  summaryZh: string;
+  summaryEn: string;
+}
+
+export interface LiveSymbolStrategyStateView {
+  symbol: string;
+  enabled: boolean;
+  archetype: CoinArchetypeView;
+  archetypeLabelZh: string;
+  archetypeLabelEn: string;
+  metrics: {
+    medAtr4hPct: number | null;
+    vr12_4h: number | null;
+    vr24_4h: number | null;
+    betaToBtc4h: number | null;
+    reasonZh: string;
+    reasonEn: string;
+  };
+  recommendedStrategies: MultiStrategyIdView[];
+  bannedStrategies: MultiStrategyIdView[];
+  activeStrategies: Array<{ strategyId: MultiStrategyIdView; riskWeight: number; priority: number }>;
+  lastEvaluatedAtMs: number;
+}
+
+export interface LiveStrategyPerformanceView {
+  strategyId: string;
+  closedTrades: number;
+  openPositions: number;
+  wins: number;
+  losses: number;
+  winRatePct: number | null;
+  realizedPnlUsd: number;
+  realizedFeeUsd: number;
+  realizedFundingUsd: number;
+  profitFactor: number | null;
+  avgEntrySlippageBps: number | null;
+  lastTradeAtMs: number | null;
+}
+
+export interface StrategiesHubView {
+  engineStrategyMode: string;
+  preset: StrategyPresetIdView | null;
+  routingMode: StrategyRoutingModeView;
+  enabledStrategies: MultiStrategyIdView[];
+  symbolOverrides: Record<string, { enabled?: boolean; strategies?: MultiStrategyIdView[] }>;
+  updatedAtMs: number | null;
+  hardLimits: {
+    leverage: number;
+    maxConcurrentPositions: number;
+    maxSameDirectionPositions: number;
+    riskPerTradePct: number;
+    maxNotionalPct: number;
+    maxDailyLossPct: number;
+    maxTotalDrawdownPct: number;
+  };
+  catalog: Record<MultiStrategyIdView, StrategyCatalogEntryView>;
+  presets: Record<StrategyPresetIdView, StrategyPresetSpecView>;
+  symbols: LiveSymbolStrategyStateView[];
+  livePerformance: Record<string, LiveStrategyPerformanceView>;
 }
 
 /** 兼容旧版引擎的 unknown 配置：只在对象边界做一次轻量收窄。 */

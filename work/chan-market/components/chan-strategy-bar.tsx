@@ -1,14 +1,16 @@
 "use client";
 
 import { useMemo } from 'react';
-import { Flame, ShieldAlert, TrendingDown, TrendingUp } from 'lucide-react';
+import { Flame, ShieldAlert, Sparkles, TrendingDown, TrendingUp } from 'lucide-react';
 import type { Analysis, Candle, Interval } from '@/lib/market-types';
 import type { StrokeCenter } from '@/lib/center-layers';
 import { evaluateChanFourLights } from '@/lib/chan-divergence';
 import { useLanguage } from '@/lib/language';
+import { recommendStrategiesForChart, strategyShortCode } from '@/lib/strategy-recommender';
 import { priceText } from './terminal-chart';
 
 interface Props {
+  symbol?: string;
   candles: Candle[];
   analysis: Analysis | null;
   strokeCenters: StrokeCenter[];
@@ -17,6 +19,7 @@ interface Props {
 }
 
 export default function ChanStrategyBar({
+  symbol = 'BTCUSDT',
   candles,
   analysis,
   strokeCenters,
@@ -37,6 +40,11 @@ export default function ChanStrategyBar({
       donchianN: 45,
     });
   }, [analysis, candles, strokeCenters, higherDirection]);
+
+  const recommendation = useMemo(
+    () => recommendStrategiesForChart({ symbol, candles, lights }),
+    [symbol, candles, lights],
+  );
 
   if (!lights) return null;
 
@@ -154,6 +162,19 @@ export default function ChanStrategyBar({
             : t('四灯共振 · 空', 'All-lights · SHORT')}
         </span>
       )}
+      <span
+        className={`chan-light ${recommendation.tone === 'warn' ? 'bad' : recommendation.tone}`}
+        data-testid="chan-strategy-recommendation"
+        title={t(
+          `${recommendation.archetypeShortZh} · 推荐：${recommendation.recommended.map(strategyShortCode).join('+')} · 禁用：${recommendation.banned.length > 0 ? recommendation.banned.map(strategyShortCode).join('/') : '无'}`,
+          `${recommendation.archetypeShortEn} · Recommended: ${recommendation.recommended.map(strategyShortCode).join('+')} · Banned: ${recommendation.banned.length > 0 ? recommendation.banned.map(strategyShortCode).join('/') : 'None'}`,
+        )}
+      >
+        <Sparkles size={12} aria-hidden="true" />
+        {t(recommendation.archetypeShortZh, recommendation.archetypeShortEn)}
+        {' · '}
+        {t(recommendation.liveAdviceZh, recommendation.liveAdviceEn)}
+      </span>
     </div>
   );
 }

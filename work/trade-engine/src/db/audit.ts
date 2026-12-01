@@ -32,6 +32,8 @@ export type EngineEventKind =
   | 'PARTIAL_TRIM_FALLBACK_TIGHTEN'
   | 'PARTIAL_TRIM_SKIPPED'
   | 'DONCHIAN_HALF_EXIT'
+  | 'TIME_STOP_16H_EXIT'
+  | 'STRATEGY_CONFIG_UPDATED'
   | 'LIMIT_PLACED'
   | 'LIMIT_CANCELED'
   | 'COUNTER_TREND_SKIPPED'
@@ -60,6 +62,8 @@ export const ENGINE_EVENT_KINDS: readonly EngineEventKind[] = [
   'PARTIAL_TRIM_FALLBACK_TIGHTEN',
   'PARTIAL_TRIM_SKIPPED',
   'DONCHIAN_HALF_EXIT',
+  'TIME_STOP_16H_EXIT',
+  'STRATEGY_CONFIG_UPDATED',
   'LIMIT_PLACED',
   'LIMIT_CANCELED',
   'COUNTER_TREND_SKIPPED',
@@ -73,7 +77,7 @@ export const ENGINE_EVENT_KINDS: readonly EngineEventKind[] = [
 ];
 
 export type ControlStatus = 'IN_PROGRESS' | 'SUCCEEDED' | 'FAILED';
-export type ControlAction = 'pause' | 'resume' | 'reconcile' | 'kill' | 'unlock';
+export type ControlAction = 'pause' | 'resume' | 'reconcile' | 'kill' | 'unlock' | 'strategies';
 
 export interface RuntimeStatusRow {
   id: number;

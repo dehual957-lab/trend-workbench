@@ -52,10 +52,95 @@ export const ChanTrendC1ConfigSchema = z.object({
   cooldownBars: z.number().int().min(0).max(48).default(2),
 });
 
+export const MultiStrategyIdSchema = z.enum([
+  'chan_trend_c1_4h',
+  'chan_pullback_p1_4h',
+  'chan_mtf_c4_1h',
+  'impulse_f1_1h',
+]);
+
+export const MultiStrategyConfigSchema = z.object({
+  preset: z.enum(['M3_QUAD', 'M2_TRIPLE', 'M1_4H_DUAL']).nullable().default('M3_QUAD'),
+  routingMode: z.enum(['ARCHETYPE_AUTO', 'MANUAL_MATRIX']).default('ARCHETYPE_AUTO'),
+  enabledStrategies: z
+    .array(MultiStrategyIdSchema)
+    .default(['chan_trend_c1_4h', 'chan_pullback_p1_4h', 'chan_mtf_c4_1h', 'impulse_f1_1h']),
+  maxSameDirectionPositions: z.number().int().min(1).max(3).default(2),
+  strategyBudgets: z
+    .record(
+      z.string(),
+      z.object({
+        riskWeight: z.number().gt(0).lte(2).optional(),
+        priority: z.number().int().min(1).max(100).optional(),
+      }),
+    )
+    .default({}),
+  symbolOverrides: z
+    .record(
+      z.string(),
+      z.object({
+        enabled: z.boolean().optional(),
+        strategies: z.array(MultiStrategyIdSchema).optional(),
+      }),
+    )
+    .default({}),
+  p1: z
+    .object({
+      zoneAboveAtr: z.number().positive().max(3).default(0.6),
+      zoneBelowAtr: z.number().positive().max(3).default(0.8),
+      takerBuyMin: z.number().min(0.5).max(0.8).default(0.54),
+      slAtr: z.number().positive().max(8).default(1.8),
+      trailAtr: z.number().positive().max(10).default(3.0),
+      centerProtectAtr: z.number().min(0).max(5).default(0.5),
+      cooldownBars: z.number().int().min(0).max(48).default(2),
+    })
+    .default({
+      zoneAboveAtr: 0.6,
+      zoneBelowAtr: 0.8,
+      takerBuyMin: 0.54,
+      slAtr: 1.8,
+      trailAtr: 3.0,
+      centerProtectAtr: 0.5,
+      cooldownBars: 2,
+    }),
+  c4: z
+    .object({
+      slAtr1h: z.number().positive().max(8).default(1.8),
+      trailAtr4h: z.number().positive().max(10).default(3.0),
+      takerBuyMin: z.number().min(0.5).max(0.8).default(0.54),
+      maxLongFundingBps: z.number().positive().max(20).default(3.0),
+      minShortFundingBps: z.number().negative().min(-20).default(-2.0),
+      cooldownBars: z.number().int().min(0).max(48).default(3),
+    })
+    .default({
+      slAtr1h: 1.8,
+      trailAtr4h: 3.0,
+      takerBuyMin: 0.54,
+      maxLongFundingBps: 3.0,
+      minShortFundingBps: -2.0,
+      cooldownBars: 3,
+    }),
+  f1: z
+    .object({
+      bodyAtrMin: z.number().positive().max(6).default(2.2),
+      slAtr: z.number().positive().max(8).default(2.0),
+      maxHoldHours: z.number().int().min(4).max(48).default(16),
+      cooldownBars: z.number().int().min(0).max(48).default(2),
+    })
+    .default({
+      bodyAtrMin: 2.2,
+      slAtr: 2.0,
+      maxHoldHours: 16,
+      cooldownBars: 2,
+    }),
+});
+
 export const LiveConfigFileSchema = z.object({
   configVersion: z.string().min(1),
   mode: z.enum(['PAPER', 'LIVE']).default('PAPER'),
-  strategy: z.enum(['chan_forecast', 'donchian_trend_4h', 'chan_trend_c1_4h']).default('chan_forecast'),
+  strategy: z
+    .enum(['chan_forecast', 'donchian_trend_4h', 'chan_trend_c1_4h', 'multi_strategy'])
+    .default('chan_forecast'),
   aiPolicy: z.enum(['LEGACY', 'OFF', 'GRAY_ZONE']).default('LEGACY'),
   /**
    * AI_VETO：AI 拥有最终否决权（默认，安全模式）。
@@ -109,6 +194,37 @@ export const LiveConfigFileSchema = z.object({
     divergenceTrimFraction: 0.5,
     postTrimTrailAtr: 1.8,
     cooldownBars: 2,
+  }),
+  multiStrategy: MultiStrategyConfigSchema.default({
+    preset: 'M3_QUAD',
+    routingMode: 'ARCHETYPE_AUTO',
+    enabledStrategies: ['chan_trend_c1_4h', 'chan_pullback_p1_4h', 'chan_mtf_c4_1h', 'impulse_f1_1h'],
+    maxSameDirectionPositions: 2,
+    strategyBudgets: {},
+    symbolOverrides: {},
+    p1: {
+      zoneAboveAtr: 0.6,
+      zoneBelowAtr: 0.8,
+      takerBuyMin: 0.54,
+      slAtr: 1.8,
+      trailAtr: 3.0,
+      centerProtectAtr: 0.5,
+      cooldownBars: 2,
+    },
+    c4: {
+      slAtr1h: 1.8,
+      trailAtr4h: 3.0,
+      takerBuyMin: 0.54,
+      maxLongFundingBps: 3.0,
+      minShortFundingBps: -2.0,
+      cooldownBars: 3,
+    },
+    f1: {
+      bodyAtrMin: 2.2,
+      slAtr: 2.0,
+      maxHoldHours: 16,
+      cooldownBars: 2,
+    },
   }),
   minConfidence: z.number().min(0).max(1),
   symbols: z.array(SymbolConfigSchema).min(1),

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { ClipboardCopy, X } from 'lucide-react';
 
 import { useLanguage } from '@/lib/language';
+import { translateDecisionHeadline, translateTpMode } from '@/lib/live-cockpit';
 import type { LiveEngineClient } from '@/lib/live-engine-client';
 import type { DecisionDetail } from '@/lib/live-engine-types';
 
@@ -63,9 +64,10 @@ function sourceLabel(modelId: string, t: Translator): string {
 }
 
 function takeProfitModeLabel(value: string | null, t: Translator): string {
-  if (value === 'TRAILING_ONLY') return t('移动止损跟踪', 'Trailing-stop only');
-  if (value === 'TP1_FULL') return t('固定 TP1 全平', 'Fixed TP1 full exit');
-  if (value === 'SPLIT_50_50') return t('TP1 / TP2 各 50%', 'TP1 / TP2 50-50 split');
+  if (value === 'TRAILING_ONLY' || value === 'TP1_FULL' || value === 'SPLIT_50_50') {
+    const mode = translateTpMode(value, t);
+    return `${mode.title}（${mode.hint}）`;
+  }
   return value ?? '—';
 }
 
@@ -163,7 +165,7 @@ export default function DecisionDetailDrawer({
               <h3>{t('结论', 'Verdict')}</h3>
               <dl className="live-kv">
                 <div><dt>{t('AI 动作', 'AI action')}</dt><dd>{detail.aiAction} ({detail.aiConfidence ?? '—'})</dd></div>
-                <div><dt>{t('门禁', 'Gate')}</dt><dd>{detail.finalGateStatus}</dd></div>
+                <div><dt>{t('门禁', 'Gate')}</dt><dd>{detail ? `${translateDecisionHeadline(detail, t).title} (${detail.finalGateStatus})` : '—'}</dd></div>
                 <div><dt>{t('止盈模式', 'Take-profit mode')}</dt><dd>{takeProfitModeLabel(detail.aiTpMode, t)}</dd></div>
                 <div><dt>{t('仓位倍率', 'Size multiplier')}</dt><dd>{detail.aiSizeMultiplier === null ? '—' : `${detail.aiSizeMultiplier.toFixed(2)}×`}</dd></div>
                 <div><dt>{t('AI / 策略来源', 'AI / strategy source')}</dt><dd>{sourceLabel(detail.modelId, t)}<small className="decision-source-id">{detail.modelId}</small></dd></div>

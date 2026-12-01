@@ -34,10 +34,12 @@ import type {WatchSnapshot} from '@/lib/watch-monitor';
 import FeedStatus from '@/components/feed-status';
 import WorkbenchThemePicker from '@/components/workbench-theme-picker';
 import LiveSafetyBar from '@/components/live-safety-bar';
+import LiveCockpitOverview from '@/components/live-cockpit-overview';
 import LiveObservationPanel from '@/components/live-observation-panel';
 import AutoTradePanel from '@/components/auto-trade-panel';
 import DecisionDetailDrawer from '@/components/decision-detail-drawer';
 import { useLiveEngine } from '@/hooks/use-live-engine';
+import { intervalFromBarMs, parseWorkspaceMode, WORKSPACE_MODE_STORAGE_KEY, type WorkspaceMode } from '@/lib/live-cockpit';
 import { useExecutionNotifications } from '@/hooks/use-execution-notifications';
 import { requestDesktopNotificationPermission } from '@/lib/desktop-notifications';
 import HistoryCoverage from '@/components/history-coverage';
@@ -72,8 +74,10 @@ const PRESETS: Instrument[]=[
 ];
 const MARKETS: {id:Market;title:string;en:string}[]=[{id:'crypto',title:'加密货币',en:'CRYPTO'},{id:'us',title:'美股',en:'US EQUITIES'},{id:'cn',title:'A股',en:'CHINA A'},{id:'commodity',title:'大宗商品',en:'COMMODITIES'}];
 const INTERVALS:Interval[]=['1m','5m','15m','30m','1h','4h','1d','1w','1M'];
+const COCKPIT_INTERVALS:Interval[]=['15m','1h','4h','1d','1w'];
 const TIME_LABEL:Record<Interval,string>={'1m':'1分','5m':'5分','15m':'15分','30m':'30分','1h':'1小时','4h':'4小时','1d':'日线','1w':'周线','1M':'月线'};
 const initialLayers:Layers={anchoredVwap:false,strokes:true,segments:true,centers:true,signals:true,scenarios:false,fractals:false,setups:true,live:true};
+const COCKPIT_LAYERS:Layers={anchoredVwap:false,strokes:false,segments:false,centers:false,signals:false,scenarios:false,fractals:false,setups:false,live:true};
 function displaySymbol(s:string){return s.endsWith('USDT')?s.slice(0,-4)+'/USDT':s;}
 function readableTime(t:number,locale:string){return new Date(t*1000).toLocaleString(locale,{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});}
 function download(name:string,body:string,type:string){const url=URL.createObjectURL(new Blob([body],{type}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
@@ -93,7 +97,13 @@ function HomeContent(){
   },[t]);
   const mt=(text:string)=>marketDisplayText(text,language);
   const instrumentName=(name:string)=>name==='本地导入数据'?t('本地导入数据','Imported local data'):translateInstrumentName(name,language);
-  const [market,setMarket]=useState<Market>('crypto'),[selected,setSelected]=useState<Instrument>(PRESETS[0]),[interval,setInterval]=useState<Interval>('1h');
+  const [market,setMarket]=useState<Market>('crypto'),[selected,setSelected]=useState<Instrument>(PRESETS[0]),[interval,setInterval]=useState<Interval>('4h');
+  const [workspaceMode,setWorkspaceMode]=useState<WorkspaceMode>('cockpit');
+  const isCockpit=workspaceMode==='cockpit';
+  const userPickedInterval=useRef(false);
+  // 视图模式（实盘驾驶舱 / 专业投研）仅保存在浏览器本地；SSR 保持默认实盘驾驶舱。
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(()=>{try{const stored=window.localStorage.getItem(WORKSPACE_MODE_STORAGE_KEY);if(stored)setWorkspaceMode(parseWorkspaceMode(stored));}catch{}},[]);
   const [snapshot,setSnapshot]=useState<ChartSnapshot|null>(null),[fetchLoading,setLoading]=useState(true);
   const [feedError,setFeedError]=useState<{key:string;message:string}|null>(null);
   const [chartFeed]=useState(()=>createChartFeedController());
@@ -142,7 +152,10 @@ function HomeContent(){
   const loading=fetchLoading||(!data&&!error);
   const [watchlist,setWatchlist]=useState<Instrument[]>([PRESETS[0],PRESETS[1],PRESETS[2],PRESETS[6],PRESETS[7],PRESETS[11]]),[watchTab,setWatchTab]=useState<'all'|'favorites'>('all');
   const [searchOpen,setSearchOpen]=useState(false),[searchMarket,setSearchMarket]=useState<Market|'all'>('all'),[query,setQuery]=useState(''),[searchResults,setSearchResults]=useState<Instrument[]>([]),[searching,setSearching]=useState(false),[searchWarning,setSearchWarning]=useState('');
-  const [layers,setLayers]=useState<Layers>(initialLayers);
+  const [proLayers,setProLayers]=useState<Layers>(initialLayers);
+  const [cockpitLayers,setCockpitLayers]=useState<Layers>(COCKPIT_LAYERS);
+  const layers=isCockpit?cockpitLayers:proLayers;
+  const setLayers=isCockpit?setCockpitLayers:setProLayers;
   const [layerMenu,setLayerMenu]=useState(false);
   const [focused,setFocused]=useState(false);
   const focusButton=useRef<HTMLButtonElement>(null);
@@ -216,13 +229,14 @@ function HomeContent(){
   useEffect(()=>{if(searchOpen)setTimeout(()=>searchInput.current?.focus(),70);},[searchOpen]);
   useEffect(()=>{
     if(!searchOpen)return;const controller=new AbortController();const q=query.trim();
+    const activeSearchMarket=isCockpit?'crypto':searchMarket;
     // Search results and loading state synchronize with an external directory.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setSearchWarning('');
-    if(!q){setSearchResults(PRESETS.filter(i=>searchMarket==='all'||i.market===searchMarket));setSearching(false);return;}
-    setSearching(true);const timer=setTimeout(async()=>{try{const res=await fetch(`/api/search?market=${searchMarket}&q=${encodeURIComponent(q)}`,{signal:controller.signal});const result=await res.json() as {results?:Instrument[];warning?:string;error?:string};if(controller.signal.aborted)return;if(!res.ok)throw new Error(result.error||'搜索源暂不可用');setSearchResults(result.results||[]);setSearchWarning(result.warning||'');}catch{if(!controller.signal.aborted){setSearchResults(PRESETS.filter(i=>(searchMarket==='all'||i.market===searchMarket)&&(i.name.toLowerCase().includes(q.toLowerCase())||i.symbol.toLowerCase().includes(q.toLowerCase())||i.market==='commodity'&&searchCommodities(q).some(c=>c.id===i.id))));setSearchWarning('在线搜索暂不可用，当前仅显示常用标的匹配结果。');}}finally{if(!controller.signal.aborted)setSearching(false);}},300);
+    if(!q){setSearchResults(PRESETS.filter(i=>activeSearchMarket==='all'||i.market===activeSearchMarket));setSearching(false);return;}
+    setSearching(true);const timer=setTimeout(async()=>{try{const res=await fetch(`/api/search?market=${activeSearchMarket}&q=${encodeURIComponent(q)}`,{signal:controller.signal});const result=await res.json() as {results?:Instrument[];warning?:string;error?:string};if(controller.signal.aborted)return;if(!res.ok)throw new Error(result.error||'搜索源暂不可用');setSearchResults(result.results||[]);setSearchWarning(result.warning||'');}catch{if(!controller.signal.aborted){setSearchResults(PRESETS.filter(i=>(activeSearchMarket==='all'||i.market===activeSearchMarket)&&(i.name.toLowerCase().includes(q.toLowerCase())||i.symbol.toLowerCase().includes(q.toLowerCase())||i.market==='commodity'&&searchCommodities(q).some(c=>c.id===i.id))));setSearchWarning('在线搜索暂不可用，当前仅显示常用标的匹配结果。');}}finally{if(!controller.signal.aborted)setSearching(false);}},300);
     return()=>{clearTimeout(timer);controller.abort();};
-  },[query,searchMarket,searchOpen]);
+  },[isCockpit,query,searchMarket,searchOpen]);
   useEffect(()=>{
     if(!playing||replay===null)return;
     const timer=window.setTimeout(()=>{
@@ -301,11 +315,33 @@ function HomeContent(){
     setImported(false);setSelected(i);setMarket(i.market);setSearchOpen(false);setQuery('');
   }
   function chooseInterval(i:Interval){
+    userPickedInterval.current=true;
     cancelPendingImport();
     if(i!==interval)chartFeed.cancel();
     setInterval(i);
   }
-  function switchMarket(m:Market){const p=PRESETS.find(i=>i.market===m)!;setWatchTab('all');choose(p);chooseInterval(m==='crypto'?'1h':'1d');}
+  function switchWorkspaceMode(next:WorkspaceMode){
+    setWorkspaceMode(next);
+    try{window.localStorage.setItem(WORKSPACE_MODE_STORAGE_KEY,next);}catch{}
+    if(next==='cockpit'&&selected.market!=='crypto'){
+      cancelPendingImport();
+      chartFeed.cancel();
+      setImported(false);
+      setSelected(PRESETS[0]);
+      setMarket('crypto');
+      const engineInterval=intervalFromBarMs(liveEngine.snapshot?.engine?.barIntervalMs);
+      setInterval(engineInterval??'4h');
+    }
+  }
+  useEffect(()=>{
+    if(userPickedInterval.current||imported||selected.market!=='crypto')return;
+    const engineInterval=intervalFromBarMs(liveEngine.snapshot?.engine?.barIntervalMs);
+    if(engineInterval&&engineInterval!==interval){
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setInterval(engineInterval);
+    }
+  },[imported,interval,liveEngine.snapshot?.engine?.barIntervalMs,selected.market]);
+  function switchMarket(m:Market){setWatchTab('all');choose(PRESETS.find(i=>i.market===m)!);chooseInterval(m==='crypto'?(intervalFromBarMs(liveEngine.snapshot?.engine?.barIntervalMs)??'4h'):'1d');}
   function star(i:Instrument){setWatchlist(prev=>{const next=prev.some(w=>w.id===i.id)?prev.filter(w=>w.id!==i.id):[...prev,i];localStorage.setItem('chan-watchlist-v1',JSON.stringify(next));return next;});}
   function exportCSV(){if(!chartSnapshot.length)return;download(`${selected.symbol}-${interval}${replay!==null?'_replay':''}.csv`,serializeCSV(chartSnapshot),'text/csv;charset=utf-8');notify(t(`已导出 ${chartSnapshot.length} 根K线。`,`Exported ${chartSnapshot.length} bars.`));}
   function exportAnalysis(){if(!analysis||!data)return;download(`${selected.symbol}-${interval}-analysis.json`,JSON.stringify({instrument:data.instrument,interval,source:data.source,adjustment:data.adjustment,asOf:data.asOf,delayNotice:data.delayNotice,lastCandle:candles.at(-1)?.time,ruleVersion:analysis.ruleVersion,penMode,replay:replay!==null,candles,analysis,forecast:rawForecast,feedHealth:health},null,2),'application/json');}
@@ -336,8 +372,10 @@ function HomeContent(){
   else if(supplemental.status==='closed')connectionLabel=t('休市','Market closed');
   else if(supplemental.status==='delayed'||market==='commodity'&&supplemental.status==='unconfigured')connectionLabel=t('延时行情','Delayed feed');
   else if(loading&&!data) connectionLabel=t('连接中','Connecting');
-  return <div className={`observatory trading-workspace${focused?' chart-focus-layout':''}`}>
-    <LiveSafetyBar
+  const cockpitInstruments=useMemo(()=>PRESETS.filter(i=>i.market==='crypto'&&['BTCUSDT','ETHUSDT','SOLUSDT'].includes(i.symbol)),[]);
+  const visibleIntervals=isCockpit?INTERVALS.filter(i=>COCKPIT_INTERVALS.includes(i)||i===interval):INTERVALS;
+  return <div className={`observatory trading-workspace${focused?' chart-focus-layout':''}${isCockpit?' cockpit-layout':''}`}>
+    {!isCockpit&&<LiveSafetyBar
       snapshot={liveEngine.snapshot}
       status={liveEngine.status}
       error={liveEngine.error}
@@ -345,7 +383,7 @@ function HomeContent(){
       onOpen={()=>setLiveOpen(true)}
       onPause={()=>{setLiveAutoPause(true);setLiveOpen(true);}}
       onKill={()=>{setLiveAutoKill(true);setLiveOpen(true);}}
-    />
+    />}
     <header className="topbar">
       <div className="topbar-start">
         <a className="brand" href="/">
@@ -364,39 +402,74 @@ function HomeContent(){
           <span>{t('社区交流','Community')}</span>
         </a>
       </nav>
-      <div className="top-right"><button type="button" className="top-refresh" disabled={loading||imported} aria-busy={loading} aria-label={t('刷新行情','Refresh market data')} title={imported?t('本地导入数据无需在线刷新','Imported data does not need an online refresh'):t('刷新当前标的行情和分析','Refresh this instrument and its analysis')} onClick={()=>void fetchData()}><RefreshCw size={17} className={loading?'spin':''} aria-hidden="true"/><span>{loading?t('刷新中','Refreshing'):t('刷新行情','Refresh')}</span></button><span className={`connection ${error?'warning':''}`}><i/>{connectionLabel}</span><div className="language-switch" role="group" aria-label={t('界面语言','Interface language')}><button aria-pressed={language==='zh'} className={language==='zh'?'active':''} onClick={()=>setLanguage('zh')}>中文</button><button aria-pressed={language==='en'} className={language==='en'?'active':''} onClick={()=>setLanguage('en')}>EN</button></div><WorkbenchThemePicker/></div>
+      <div className="top-right">
+        <div className="workspace-mode-switch" role="group" aria-label={t('页面视图模式','Page view mode')}>
+          <button type="button" aria-pressed={isCockpit} className={isCockpit?'active':''} onClick={()=>switchWorkspaceMode('cockpit')} title={t('实盘优先极简界面','Live-first cockpit')}>
+            <span className="mode-label-full">{t('极简实盘','Live Cockpit')}</span>
+            <span className="mode-label-short">{t('实盘','Cockpit')}</span>
+          </button>
+          <button type="button" aria-pressed={!isCockpit} className={!isCockpit?'active':''} onClick={()=>switchWorkspaceMode('pro')} title={t('完整多市场与缠论投研界面','Full multi-market & Chan research')}>
+            <span className="mode-label-full">{t('专业投研','Pro Research')}</span>
+            <span className="mode-label-short">{t('投研','Pro')}</span>
+          </button>
+        </div>
+        <button type="button" className="top-refresh" disabled={loading||imported} aria-busy={loading} aria-label={t('刷新行情','Refresh market data')} title={imported?t('本地导入数据无需在线刷新','Imported data does not need an online refresh'):t('刷新当前标的行情和分析','Refresh this instrument and its analysis')} onClick={()=>void fetchData()}><RefreshCw size={17} className={loading?'spin':''} aria-hidden="true"/><span>{loading?t('刷新中','Refreshing'):t('刷新行情','Refresh')}</span></button><span className={`connection ${error?'warning':''}`}><i/>{connectionLabel}</span><div className="language-switch" role="group" aria-label={t('界面语言','Interface language')}><button aria-pressed={language==='zh'} className={language==='zh'?'active':''} onClick={()=>setLanguage('zh')}>中文</button><button aria-pressed={language==='en'} className={language==='en'?'active':''} onClick={()=>setLanguage('en')}>EN</button></div><WorkbenchThemePicker/>
+      </div>
     </header>
-    <aside className="sidebar">
+    {!isCockpit&&<aside className="sidebar">
       <div className="sidebar-heading"><span>{t("市场导航","Markets")}</span><Globe2 size={14}/></div>
       <div className="market-menu">{MARKETS.map(m=><button key={m.id} className={market===m.id?'active':''} onClick={()=>switchMarket(m.id)}><span className="market-icon">{m.id==='crypto'?'₿':m.id==='us'?'$':m.id==='commodity'?'◇':'A'}</span><span>{t(m.title,m.en)}<small>{m.en}</small></span>{market===m.id&&<span className="active-marker"/>}</button>)}</div>
       <div className="sidebar-tabs"><button className={watchTab==='all'?'active':''} onClick={()=>setWatchTab('all')}>{t("常用标的","Popular")}</button><button className={watchTab==='favorites'?'active':''} onClick={()=>setWatchTab('favorites')}>{t("我的自选 ","Watchlist ")}<span>{watchlist.length}</span></button></div>
       <div className="watch-list">{watchRows.map(i=><div className={`watch-row ${selected.id===i.id?'selected':''}`} key={i.id}><button onClick={()=>choose(i)}><span className={`asset-symbol ${i.market}`}>{i.symbol==='BTCUSDT'?'₿':i.symbol==='ETHUSDT'?'Ξ':i.symbol.slice(0,1)}</span><span><b>{displaySymbol(i.symbol)}</b><small>{instrumentName(i.name)}</small></span></button><button className="watch-star" onClick={()=>star(i)} title={watchlist.some(w=>w.id===i.id)?t('移出自选','Remove from watchlist'):t('加入自选','Add to watchlist')} aria-label={`${watchlist.some(w=>w.id===i.id)?t('移出自选','Remove from watchlist'):t('加入自选','Add to watchlist')} ${i.symbol}`}><Star size={12} fill={watchlist.some(w=>w.id===i.id)?'currentColor':'none'}/></button></div>)}{!watchRows.length&&<p className="empty-watch">{t("搜索标的后点星号，建立你的观察列表。","Search for an instrument and star it to build your watchlist.")}</p>}</div>
       <button className="add-symbol" onClick={()=>setSearchOpen(true)}><Search size={14}/>{t('搜索更多标的','Find instruments')} <span>/</span></button>
       <button className="auto-trade-entry" onClick={()=>setAutoTradeOpen(true)}><Bot size={15}/>{t('自动交易','Auto trading')}</button>
-    </aside>
+    </aside>}
     <main className="workspace">
+      {isCockpit&&!focused&&<LiveCockpitOverview
+        snapshot={liveEngine.snapshot}
+        status={liveEngine.status}
+        error={liveEngine.error}
+        busy={liveEngine.control?.status==='IN_PROGRESS'}
+        client={liveEngine.client}
+        desktopNotify={desktopNotify}
+        onOpenConsole={()=>setLiveOpen(true)}
+        onOpenAutoTrade={()=>setAutoTradeOpen(true)}
+        onPause={()=>{setLiveAutoPause(true);setLiveOpen(true);}}
+        onKill={()=>{setLiveAutoKill(true);setLiveOpen(true);}}
+        onSelectDecision={id=>setLiveDecision(id)}
+      />}
       <div className="workspace-grid">
         <section className={`chart-panel panel${focused?' chart-focused':''}`}>
-          <div className="quote-heading trading-quote"><div className="instrument-identity"><span className={`asset-big ${market}`}>{selected.symbol==='BTCUSDT'?'₿':selected.symbol==='ETHUSDT'?'Ξ':selected.symbol.slice(0,1)}</span><div><button className="instrument-selector" onClick={()=>setSearchOpen(true)}>{displaySymbol(currentInstrument.symbol)}<ChevronDown size={15}/></button><p>{instrumentName(currentInstrument.name)}<span>{marketVenueSuffix(currentInstrument.exchange,language)}{market==='commodity'&&!imported&&(' · '+(currentInstrument.symbol==='CL=F'?t('美元/桶','USD/bbl'):t('美元/盎司','USD/oz')))}</span></p></div><button className={`favorite-button ${watchlist.some(w=>w.id===selected.id)?'selected':''}`} disabled={imported} onClick={()=>star(selected)} aria-label={t("切换当前标的自选","Toggle watchlist")}><Star size={17} fill={watchlist.some(w=>w.id===selected.id)?'currentColor':'none'}/></button></div><div className="quote-price"><strong>{last?priceText(last.close):'—'}</strong><span className={change>=0?'positive':'negative'}>{last&&prior&&prior.close!==0?`${change>=0?'+':''}${change.toFixed(2)}%`:'—'} <small>{t("较前一根","vs previous bar")}</small></span></div>
-            <MarketBattle key={selectionKey} symbol={selected.symbol} market={selected.market} interval={interval}
-              currency={currentInstrument.currency}
-              chartPrice={quote?{price:quote.price,kind:quote.quality==='realtime'?'realtime':'public'}:
-                data&&last?{price:last.close,kind:push.streaming?'realtime':'candle'}:null}
-              analysis={data&&battleMode!=='unavailable'?rawAnalysis:null} forecast={rawForecast} mode={battleMode}/>
-            <button className="global-search" aria-label={t('搜索标的','Search instruments')} onClick={()=>setSearchOpen(true)}><Search size={17}/><span>{t('搜索代码或名称','Search symbol or name')}</span><kbd>/</kbd></button>
+          <div className="quote-heading trading-quote"><div className="instrument-identity"><span className={`asset-big ${market}`}>{selected.symbol==='BTCUSDT'?'₿':selected.symbol==='ETHUSDT'?'Ξ':selected.symbol.slice(0,1)}</span><div><button className="instrument-selector" onClick={()=>setSearchOpen(true)}>{displaySymbol(currentInstrument.symbol)}<ChevronDown size={15}/></button><p>{instrumentName(currentInstrument.name)}<span>{marketVenueSuffix(currentInstrument.exchange,language)}{market==='commodity'&&!imported&&(' · '+(currentInstrument.symbol==='CL=F'?t('美元/桶','USD/bbl'):t('美元/盎司','USD/oz')))}</span></p></div>{!isCockpit&&<button className={`favorite-button ${watchlist.some(w=>w.id===selected.id)?'selected':''}`} disabled={imported} onClick={()=>star(selected)} aria-label={t("切换当前标的自选","Toggle watchlist")}><Star size={17} fill={watchlist.some(w=>w.id===selected.id)?'currentColor':'none'}/></button>}</div><div className="quote-price"><strong>{last?priceText(last.close):'—'}</strong><span className={change>=0?'positive':'negative'}>{last&&prior&&prior.close!==0?`${change>=0?'+':''}${change.toFixed(2)}%`:'—'} <small>{t("较前一根","vs previous bar")}</small></span></div>
+            {isCockpit?(
+              <div className="cockpit-symbol-pills" role="group" aria-label={t('实盘监控标的切换','Switch crypto pair')}>
+                {cockpitInstruments.map(item=>(
+                  <button type="button" key={item.id} className={selected.symbol===item.symbol?'active':''} onClick={()=>choose(item)}>
+                    {displaySymbol(item.symbol)}
+                  </button>
+                ))}
+              </div>
+            ):(
+              <MarketBattle key={selectionKey} symbol={selected.symbol} market={selected.market} interval={interval}
+                currency={currentInstrument.currency}
+                chartPrice={quote?{price:quote.price,kind:quote.quality==='realtime'?'realtime':'public'}:
+                  data&&last?{price:last.close,kind:push.streaming?'realtime':'candle'}:null}
+                analysis={data&&battleMode!=='unavailable'?rawAnalysis:null} forecast={rawForecast} mode={battleMode}/>
+            )}
+            <button className="global-search" aria-label={t('搜索标的','Search instruments')} onClick={()=>setSearchOpen(true)}><Search size={17}/><span>{isCockpit?t('切换加密标的','Switch crypto pair'):t('搜索代码或名称','Search symbol or name')}</span><kbd>/</kbd></button>
           </div>
-          <div className="chart-toolbar"><div className="interval-buttons">{INTERVALS.map(i=><button key={i} className={interval===i?'active':''} disabled={!available.includes(i)||imported} onClick={()=>chooseInterval(i)}>{t(TIME_LABEL[i],({'1d':'Day','1w':'Week','1M':'Month'} as Partial<Record<Interval,string>>)[i]||i)}</button>)}</div><div className="chart-tools-end">
+          <div className="chart-toolbar"><div className="interval-buttons">{visibleIntervals.map(i=><button key={i} className={interval===i?'active':''} disabled={!available.includes(i)||imported} onClick={()=>chooseInterval(i)}>{t(TIME_LABEL[i],({'1d':'Day','1w':'Week','1M':'Month'} as Partial<Record<Interval,string>>)[i]||i)}</button>)}</div><div className="chart-tools-end">
             <button type="button" className="layer-menu-toggle" aria-expanded={layerMenu} aria-controls="chart-layers" onClick={()=>setLayerMenu(open=>!open)}><Layers3 size={15}/>{t('图层','Layers')}</button>
             <button type="button" className="chart-focus-toggle" ref={focusButton} aria-pressed={focused} onClick={toggleFocus}>{focused?<Minimize2 size={15}/>:<Maximize2 size={15}/>} {focused?t('退出专注','Exit focus'):t('专注看盘','Focus chart')}</button>
-            <div className="chart-actions"><button className="icon-button" disabled={loading||imported} onClick={()=>void fetchData()} title={t("刷新行情","Refresh market data")} aria-label={t("刷新行情","Refresh market data")}><RefreshCw size={14} className={loading?'spin':''}/></button><button className="icon-button" disabled={!data} onClick={exportCSV} title={t("导出历史K线CSV","Export candle history as CSV")} aria-label={t("导出CSV","Export CSV")}><Download size={14}/></button><button className="icon-button" onClick={()=>fileInput.current?.click()} title={t("导入CSV","Import CSV")} aria-label={t("导入CSV","Import CSV")}><Upload size={14}/></button></div></div></div>
-          {layerMenu&&<div id="chart-layers" className="layer-toolbar"><span><Layers3 size={12}/>{t('结构图层','Layers')}</span>{([['setups','点位预判','Outlook'],['strokes','笔','Strokes'],['segments','线段','Segments'],['centers','中枢','Centers'],['signals','历史信号','Signals'],['fractals','分型','Fractals'],['anchoredVwap','突破均价线','Breakout VWAP'],['live','实盘决策','Live decisions']] as const).map(([key,zh,en])=><button type="button" key={key} aria-pressed={layers[key]} className={layers[key]?'active':''} onClick={()=>setLayers(l=>({...l,[key]:!l[key]}))}><span className="layer-state-indicator" aria-hidden="true">{layers[key]&&<Check size={13} strokeWidth={3}/>}</span>{t(zh,en)}</button>)}{layers.centers&&<CenterLayerSelector value={centerLayer} onChange={setCenterLayer}/>}</div>}
+            <div className="chart-actions"><button className="icon-button" disabled={loading||imported} onClick={()=>void fetchData()} title={t("刷新行情","Refresh market data")} aria-label={t("刷新行情","Refresh market data")}><RefreshCw size={14} className={loading?'spin':''}/></button>{!isCockpit&&<><button className="icon-button" disabled={!data} onClick={exportCSV} title={t("导出历史K线CSV","Export candle history as CSV")} aria-label={t("导出CSV","Export CSV")}><Download size={14}/></button><button className="icon-button" onClick={()=>fileInput.current?.click()} title={t("导入CSV","Import CSV")} aria-label={t("导入CSV","Import CSV")}><Upload size={14}/></button></>}</div></div></div>
+          {layerMenu&&<div id="chart-layers" className="layer-toolbar"><span><Layers3 size={12}/>{t('结构图层','Layers')}</span>{([['live','实盘决策','Live decisions'],['setups','点位预判','Outlook'],['strokes','笔','Strokes'],['segments','线段','Segments'],['centers','中枢','Centers'],['signals','历史信号','Signals'],['fractals','分型','Fractals'],['anchoredVwap','突破均价线','Breakout VWAP']] as const).map(([key,zh,en])=><button type="button" key={key} aria-pressed={layers[key]} className={layers[key]?'active':''} onClick={()=>setLayers(l=>({...l,[key]:!l[key]}))}><span className="layer-state-indicator" aria-hidden="true">{layers[key]&&<Check size={13} strokeWidth={3}/>}</span>{t(zh,en)}</button>)}{layers.centers&&<CenterLayerSelector value={centerLayer} onChange={setCenterLayer}/>}</div>}
           {error&&<div className="data-error" role="alert"><AlertTriangle size={20}/><div>
             <b>{displaySymbol(selected.symbol)} · {t(TIME_LABEL[interval],interval)} · {data?t('行情更新失败','Refresh failed'):t('暂无行情','Data unavailable')}</b>
             <p>{marketLoadErrorText(error,language)} {data&&receivedAt&&t(`图中保留 ${readableTime(receivedAt/1000,locale)} 获取的K线，新信号已暂停。`,`Showing candles fetched at ${readableTime(receivedAt/1000,locale)}. New signals are paused.`)}</p>
-            <button disabled={loading} onClick={()=>void fetchData()}>{loading?t('正在重试','Retrying'):t('重新加载','Retry')}</button><button onClick={()=>fileInput.current?.click()}>{t('导入CSV','Import CSV')}</button>
+            <button disabled={loading} onClick={()=>void fetchData()}>{loading?t('正在重试','Retrying'):t('重新加载','Retry')}</button>{!isCockpit&&<button onClick={()=>fileInput.current?.click()}>{t('导入CSV','Import CSV')}</button>}
           </div></div>}
-          {data&&cached&&!replayActive&&!error&&<div className="source-quote-line" role="status">{t('正在显示本机保存的已完成K线，等待最新行情。','Showing completed candles saved on this computer while updating.')}</div>}
-          {data&&(!cached||replayActive)&&(!error||replayActive)&&<FeedStatus data={data} displayBar={last} forecast={rawForecast} health={health} replay={replayActive} imported={imported}/>}
+          {!isCockpit&&data&&cached&&!replayActive&&!error&&<div className="source-quote-line" role="status">{t('正在显示本机保存的已完成K线，等待最新行情。','Showing completed candles saved on this computer while updating.')}</div>}
+          {!isCockpit&&data&&(!cached||replayActive)&&(!error||replayActive)&&<FeedStatus data={data} displayBar={last} forecast={rawForecast} health={health} replay={replayActive} imported={imported}/>}
           {quote&&<div className="source-quote-line">
             <strong>{quote.venue}{quote.contract&&' · '+quote.contract}</strong>
             <span>{quote.quality==='realtime'?t('最新成交','Last trade'):t('最新报价','Latest quote')} {priceText(quote.price)}</span>
@@ -405,34 +478,39 @@ function HomeContent(){
           </div>}
           {(data||!error)&&<>
           <TerminalChart key={history.key||`${selected.id}-${interval}-${imported}`} candles={chartSnapshot} liveBar={liveBar} analysisStart={analysisStart} historyPaging={history.paging} penMode={penMode} analysis={analysis} layers={layers} market={market} source={data?.source} symbol={selected.symbol} interval={interval} loading={loading&&!data} forecast={rawForecast??undefined} dataFresh={displayForecast} strokeCenters={strokeCenters} centerLayer={centerLayer} liveMarkers={liveMarkers} livePosition={livePosition} onLiveDecision={id=>setLiveDecision(id)}/>
-          <LinkedTimeframes data={linkedData} higher={cached&&!replayActive?undefined:higherFeed} replayBar={last} replaying={replayActive} asOf={cutoff} imported={imported}/>
-          <div className="replay-toolbar"><span><RotateCcw size={13}/>{replay===null?t('历史回放','Replay'):t('正在回放','Replaying')}</span>
-            <button aria-label={t("回退一根K线","Previous bar")} disabled={timeline.length<2} onClick={()=>{setPlaying(false);seekReplay(Math.max(1,(replay??timeline.length)-1));}}><StepBack size={14}/></button>
-            <button className={playing?'active':''} aria-label={playing?t('暂停回放','Pause replay'):t('播放历史','Play history')} disabled={timeline.length<2} onClick={()=>{if(replay===null)seekReplay(Math.min(80,timeline.length-1));setPlaying(p=>!p);}}>{playing?<Pause size={14}/>:<Play size={14}/>}</button>
-            <button aria-label={t("前进一根K线","Next bar")} disabled={!data||replay===null} onClick={()=>{setPlaying(false);seekReplay((replay??0)+1);}}><StepForward size={14}/></button>
-            <input aria-label={t("历史回放进度","Replay position")} type="range" min={1} max={timeline.length||1} value={replay??(timeline.length||1)} disabled={!data} onChange={e=>{setPlaying(false);seekReplay(Number(e.target.value));}}/>
-            {replay!==null&&<span className="replay-counter">{chartSnapshot.length} / {timeline.length}</span>}<button className="return-live" disabled={replay===null} onClick={()=>{setReplayTime(null);setPlaying(false);}}>{t("回到最新","Latest")}</button></div>
-          <div className="data-source"><span><Radio size={11}/>{data?mt(data.source):t('等待行情源','Waiting for data')} · {data?mt(data.adjustment):'—'}{replay!==null&&<b> · {t('历史回放','Replay')}</b>}</span>{data&&!imported&&interval==='4h'&&(market==='cn'||market==='us')&&<span>{market==='cn'?t('4H：每交易日一根','4H: one candle per trading day'):t('4H：按纽约常规盘分段，提前收市日缩短','4H: New York regular session, shortened on early closes')}</span>}<span>{chartSnapshot.length?`${readableTime(chartSnapshot[0].time,locale)} — ${readableTime(last!.time,locale)}`:t('数据时间 —','Data time —')}</span></div>
-          {data?.instrument.market==='commodity'&&data.warnings.length>0&&<details className="commodity-data-notes"><summary>{t('历史行情说明','Historical data notes')}</summary>{data.warnings.map(warning=><p key={warning}>{mt(warning)}</p>)}</details>}
-          <HistoryCoverage data={data} earlierBars={Math.max(0,timeline.length-(data?.candles.length??0))}/>
-          {data&&!imported&&(market==='cn'||market==='us')&&interval==='4h'&&<FourHourCoverage data={data} bars={candles} replay={replay!==null}/>}
+          {!isCockpit&&<>
+            <LinkedTimeframes data={linkedData} higher={cached&&!replayActive?undefined:higherFeed} replayBar={last} replaying={replayActive} asOf={cutoff} imported={imported}/>
+            <div className="replay-toolbar"><span><RotateCcw size={13}/>{replay===null?t('历史回放','Replay'):t('正在回放','Replaying')}</span>
+              <button aria-label={t("回退一根K线","Previous bar")} disabled={timeline.length<2} onClick={()=>{setPlaying(false);seekReplay(Math.max(1,(replay??timeline.length)-1));}}><StepBack size={14}/></button>
+              <button className={playing?'active':''} aria-label={playing?t('暂停回放','Pause replay'):t('播放历史','Play history')} disabled={timeline.length<2} onClick={()=>{if(replay===null)seekReplay(Math.min(80,timeline.length-1));setPlaying(p=>!p);}}>{playing?<Pause size={14}/>:<Play size={14}/>}</button>
+              <button aria-label={t("前进一根K线","Next bar")} disabled={!data||replay===null} onClick={()=>{setPlaying(false);seekReplay((replay??0)+1);}}><StepForward size={14}/></button>
+              <input aria-label={t("历史回放进度","Replay position")} type="range" min={1} max={timeline.length||1} value={replay??(timeline.length||1)} disabled={!data} onChange={e=>{setPlaying(false);seekReplay(Number(e.target.value));}}/>
+              {replay!==null&&<span className="replay-counter">{chartSnapshot.length} / {timeline.length}</span>}<button className="return-live" disabled={replay===null} onClick={()=>{setReplayTime(null);setPlaying(false);}}>{t("回到最新","Latest")}</button></div>
+            <div className="data-source"><span><Radio size={11}/>{data?mt(data.source):t('等待行情源','Waiting for data')} · {data?mt(data.adjustment):'—'}{replay!==null&&<b> · {t('历史回放','Replay')}</b>}</span>{data&&!imported&&interval==='4h'&&(market==='cn'||market==='us')&&<span>{market==='cn'?t('4H：每交易日一根','4H: one candle per trading day'):t('4H：按纽约常规盘分段，提前收市日缩短','4H: New York regular session, shortened on early closes')}</span>}<span>{chartSnapshot.length?`${readableTime(chartSnapshot[0].time,locale)} — ${readableTime(last!.time,locale)}`:t('数据时间 —','Data time —')}</span></div>
+            {data?.instrument.market==='commodity'&&data.warnings.length>0&&<details className="commodity-data-notes"><summary>{t('历史行情说明','Historical data notes')}</summary>{data.warnings.map(warning=><p key={warning}>{mt(warning)}</p>)}</details>}
+            <HistoryCoverage data={data} earlierBars={Math.max(0,timeline.length-(data?.candles.length??0))}/>
+            {data&&!imported&&(market==='cn'||market==='us')&&interval==='4h'&&<FourHourCoverage data={data} bars={candles} replay={replay!==null}/>}
+          </>}
+          {isCockpit&&<div className="data-source"><span><Radio size={11}/>{t('图表展示行情 K 线与实盘决策点 / 移动止损线，点击三角或圆点查看决策详情','Chart overlays live engine decisions and trailing stop levels; click markers for details')}</span><span>{chartSnapshot.length?`${readableTime(chartSnapshot[0].time,locale)} — ${readableTime(last!.time,locale)}`:t('数据时间 —','Data time —')}</span></div>}
           </>}
         </section>
-        <aside className="analysis-rail">
+        {!isCockpit&&<aside className="analysis-rail">
           <ConfluencePanel analysis={analysis} loading={loading||pendingContext} interval={interval} market={market} forecast={rawForecast??undefined} dataFresh={displayForecast}
             breakoutFlow={data&&!cached&&!imported&&market==='crypto'&&['BTCUSDT','ETHUSDT'].includes(data.instrument.symbol)&&<BreakoutFlow candles={candles} interval={interval} symbol={data.instrument.symbol} venue={data.instrument.exchange}/>}/>
           <section className="bias-card panel"><div className="card-top"><span><Crosshair size={15}/>{t('多空结构倾向','Long / short bias')}</span></div><div className="bias-label"><span className={`status-dot ${analysis&&analysis.bias.long<50?'bear':''}`}/>{analysis?.bias.label||t('等待结构识别','Waiting for structure')}<small>{replay!==null?t('历史截面','Historical snapshot'):last?.closed===false?t('以已完成K线分析','Closed bars only'):t('当前截面','Current snapshot')}</small></div><div className="bias-numbers"><div><span>{t("多方","Long")}</span><strong className="positive">{analysis?Math.round(analysis.bias.long):'—'}<small>%</small></strong></div><div><span>{market==='cn'?t('看空','Bearish'):t('空方','Short')}</span><strong className="negative">{analysis?Math.round(analysis.bias.short):'—'}<small>%</small></strong></div></div><div className="bias-bar"><span style={{width:`${analysis?.bias.long??50}%`}}/><span style={{width:`${analysis?.bias.short??50}%`}}/></div><p className="bias-note">{rawAnalysis?.bias.label==='样本不足'?t('样本不足，暂按中性显示。','Limited history; showing a neutral bias.'):t('结构倾向 · 非胜率','Structural bias · not win probability')}</p><div className="factor-list">{analysis?.bias.factors.map((f,i)=><div className="factor" key={i} title={f.detail}><span>{f.name}</span><div className="factor-track"><i style={{width:`${Math.min(100,Math.abs(f.value)*4)}%`,background:f.value>=0?'var(--green)':'var(--red)'}}/></div><b className={f.value>=0?'positive':'negative'}>{f.value>0?'+':''}{f.value}</b></div>)||<div className="empty-mini">{t('加载行情后计算结构因子','Factors appear after data loads')}</div>}</div>{market==='cn'&&<p className="market-note">{t('空方表示看空倾向，A股普通账户不能直接裸卖空。','Short expresses bearish bias; ordinary A-share accounts cannot sell naked short.')}</p>}</section>
           <section className="center-card panel"><div className="card-top"><span><Layers3 size={15}/>{t('最近线段中枢','Latest segment center')}</span><span className="mini-tag">{center?`${t('段','S')}${analysis!.centers.length}`:t('待识别','No center yet')}</span></div><div className="structure-stats"><div><small>{t("有效笔","Valid strokes")}</small><b>{analysis?.strokes.filter(s=>s.confirmed).length??'—'}</b></div><div><small>{t("线段","Segments")}</small><b>{analysis?.segments.filter(s=>s.confirmed).length??'—'}</b></div><div><small>{t("线段中枢","Segment centers")}</small><b>{analysis?.centers.length??'—'}</b></div></div><div className="boundary"><span>{t("中枢上沿 ","Center upper ")}<b>ZG</b></span><strong>{center?priceText(center.high):t('尚未形成','Not formed')}</strong></div><div className="boundary"><span>{t("中枢下沿 ","Center lower ")}<b>ZD</b></span><strong>{center?priceText(center.low):t('尚未形成','Not formed')}</strong></div><p className="micro-copy">{center?center.status==='active'?t('观察中枢震荡与次级别离开后的回试。','Track center consolidation and retests after lower-level departures.'):t('最近中枢已被突破，跟踪后续结构。','The latest center has broken; track subsequent structure.'):t('当前区间尚未形成中枢。','No center has formed in this range.')}</p><CenterHistory centers={analysis?.centers??[]} strokeCenters={strokeCenters} candles={candles} interval={interval}/></section>
           <section className="sample-card panel"><div className="card-top"><span><BarChart3 size={15}/>{t('相似样本结果','Similar historical outcomes')}</span><span className="sample-n">n = {cal?.samples??0}</span></div><p className="micro-copy">{t(`相似走势之后 ${cal?.horizon??12} 根K线`,`Next ${cal?.horizon??12} bars after similar structures`)}</p><div className="sample-bar">{cal&&cal.samples>0?<><i style={{width:`${cal.up}%`}}/><i style={{width:`${cal.flat}%`}}/><i style={{width:`${cal.down}%`}}/></>:<i className="no-samples"/>}</div><div className="sample-values"><span><i className="green"/>{t("上涨 ","Up ")}<b>{cal&&cal.samples?`${cal.up.toFixed(0)}%`:'—'}</b></span><span><i className="gray"/>{t("横盘 ","Flat ")}<b>{cal&&cal.samples?`${cal.flat.toFixed(0)}%`:'—'}</b></span><span><i className="red"/>{t("下跌 ","Down ")}<b>{cal&&cal.samples?`${cal.down.toFixed(0)}%`:'—'}</b></span></div><div className="sample-confidence">{cal&&cal.samples>=20?<><CheckCircle2 size={12}/><span>{t('上涨比例95%区间','95% interval for up frequency')} {cal.wilsonLow.toFixed(0)}–{cal.wilsonHigh.toFixed(0)}%</span></>:<><AlertTriangle size={12}/><span>{t("样本不足20个，比例仅供观察","Fewer than 20 samples; descriptive only")}</span></>}</div><p className="micro-copy">{t('历史涨跌分布','Historical price outcomes')}</p></section>
-        </aside>
-        <section className="outlook-panel panel"><div className="outlook-heading"><div className="outlook-tabs"><button className={signalTab==='setups'?'active':''} onClick={()=>setSignalTab('setups')}>{t("后续点位预判 ","Forward outlook ")}<span>{rawForecast?.status==='ready'?rawForecast.direction==='neutral'?t('支撑 / 阻力','Support / resistance'):t('当前周期','Current timeframe'):'—'}</span></button><button className={signalTab==='signals'?'active':''} onClick={()=>setSignalTab('signals')}>{t("历史信号 ","History ")}<span>{analysis?.signals.length??0}</span></button></div><button className="text-button" onClick={exportAnalysis} disabled={!analysis}>{t("导出分析 ","Export analysis ")}<Download size={12}/></button></div>{signalTab==='setups'?<TradeSetups analysis={analysis} loading={loading||pendingContext} forecast={rawForecast??undefined} dataFresh={displayForecast}/>:signalTab==='scenarios'?<div className="scenario-grid">{(analysis?.scenarios||[{side:'long',title:t('向上延伸','Upward extension'),trigger:t('加载行情后显示触发条件','Trigger rules appear after data loads'),invalidation:'—',target:'—'},{side:'range',title:t('中枢震荡','Center consolidation'),trigger:t('加载行情后显示结构区间','Structure range appears after data loads'),invalidation:'—',target:'—'},{side:'short',title:t('向下演化','Downward extension'),trigger:t('加载行情后显示触发条件','Trigger rules appear after data loads'),invalidation:'—',target:'—'}]).map((s,i)=><article className={`scenario ${s.side}`} key={s.side}><div className="scenario-title"><span className="scenario-icon">{s.side==='long'?<ArrowUpRight size={18}/>:s.side==='short'?<ArrowDownRight size={18}/>:<Activity size={18}/>}</span><h3>{s.title}</h3><span>0{i+1}</span></div><div className="scenario-line"><span>{t("触发","Trigger")}</span><p>{s.trigger}</p></div><div className="scenario-line"><span>{t("观察","Target")}</span><p>{s.target}</p></div><div className="scenario-invalidation">{t('失效','Invalidation')} · {s.invalidation}</div></article>)}</div>:<div className="signals-table">{analysis?.signals.length?<table><thead><tr><th>{t("结构极值时间","Extreme time")}</th><th>{t("结构信号","Structure signal")}</th><th>{t("价格","Price")}</th><th>{t("状态","Status")}</th></tr></thead><tbody>{[...analysis.signals].reverse().slice(0,30).map((s,i)=><tr key={i}><td>{readableTime(s.time,locale)}</td><td className={s.side==='long'?'positive':'negative'}>{s.label}</td><td>{priceText(s.price)}</td><td><span className="signal-status">{s.confirmed?t('结构确认','Confirmed structure'):t('候选信号','Candidate')}</span></td></tr>)}</tbody></table>:<p className="empty-signals">{t("当前历史窗口未发现满足条件的结构信号。","No qualifying structure signals in this history window.")}</p>}</div>}<div className="scenario-footer"><span>{t('预判随当前周期行情更新；历史记录保留发布时点位','Outlooks update with this timeframe; historical records retain published levels')}</span></div></section>
+        </aside>}
+        {!isCockpit&&<section className="outlook-panel panel"><div className="outlook-heading"><div className="outlook-tabs"><button className={signalTab==='setups'?'active':''} onClick={()=>setSignalTab('setups')}>{t("后续点位预判 ","Forward outlook ")}<span>{rawForecast?.status==='ready'?rawForecast.direction==='neutral'?t('支撑 / 阻力','Support / resistance'):t('当前周期','Current timeframe'):'—'}</span></button><button className={signalTab==='signals'?'active':''} onClick={()=>setSignalTab('signals')}>{t("历史信号 ","History ")}<span>{analysis?.signals.length??0}</span></button></div><button className="text-button" onClick={exportAnalysis} disabled={!analysis}>{t("导出分析 ","Export analysis ")}<Download size={12}/></button></div>{signalTab==='setups'?<TradeSetups analysis={analysis} loading={loading||pendingContext} forecast={rawForecast??undefined} dataFresh={displayForecast}/>:signalTab==='scenarios'?<div className="scenario-grid">{(analysis?.scenarios||[{side:'long',title:t('向上延伸','Upward extension'),trigger:t('加载行情后显示触发条件','Trigger rules appear after data loads'),invalidation:'—',target:'—'},{side:'range',title:t('中枢震荡','Center consolidation'),trigger:t('加载行情后显示结构区间','Structure range appears after data loads'),invalidation:'—',target:'—'},{side:'short',title:t('向下演化','Downward extension'),trigger:t('加载行情后显示触发条件','Trigger rules appear after data loads'),invalidation:'—',target:'—'}]).map((s,i)=><article className={`scenario ${s.side}`} key={s.side}><div className="scenario-title"><span className="scenario-icon">{s.side==='long'?<ArrowUpRight size={18}/>:s.side==='short'?<ArrowDownRight size={18}/>:<Activity size={18}/>}</span><h3>{s.title}</h3><span>0{i+1}</span></div><div className="scenario-line"><span>{t("触发","Trigger")}</span><p>{s.trigger}</p></div><div className="scenario-line"><span>{t("观察","Target")}</span><p>{s.target}</p></div><div className="scenario-invalidation">{t('失效','Invalidation')} · {s.invalidation}</div></article>)}</div>:<div className="signals-table">{analysis?.signals.length?<table><thead><tr><th>{t("结构极值时间","Extreme time")}</th><th>{t("结构信号","Structure signal")}</th><th>{t("价格","Price")}</th><th>{t("状态","Status")}</th></tr></thead><tbody>{[...analysis.signals].reverse().slice(0,30).map((s,i)=><tr key={i}><td>{readableTime(s.time,locale)}</td><td className={s.side==='long'?'positive':'negative'}>{s.label}</td><td>{priceText(s.price)}</td><td><span className="signal-status">{s.confirmed?t('结构确认','Confirmed structure'):t('候选信号','Candidate')}</span></td></tr>)}</tbody></table>:<p className="empty-signals">{t("当前历史窗口未发现满足条件的结构信号。","No qualifying structure signals in this history window.")}</p>}</div>}<div className="scenario-footer"><span>{t('预判随当前周期行情更新；历史记录保留发布时点位','Outlooks update with this timeframe; historical records retain published levels')}</span></div></section>}
       </div>
-      <footer className="workspace-footer"><span>{push.streaming?t('当前K线随推送更新，结构信号按已完成K线确认。','The current candle updates live. Structure signals use completed candles.'):data?mt(data.delayNotice):t('加密货币 · 美股 · A股 · 大宗商品','Crypto · US equities · A-shares · Commodities')}</span></footer>
-      <LiveEngineStatus/>
-      <WatchMonitor watchlist={watchlist} interval={interval} enabled={monitorEnabled&&live} onEnabledChange={setMonitorEnabled} onSnapshot={onWatchSnapshot}/>
-      <ForecastActivity journal={journal} data={data} notices={notices} saved={journalSaved}/>
-      <DirectionScorecard records={directionRecords} saved={directionSaved} data={data} forecast={rawForecast}/>
-      <ForecastValidationPanel/>
+      <footer className="workspace-footer"><span>{isCockpit?t('实盘驾驶舱已聚焦 4h 趋势策略与风控状态；如需多市场及缠论投研工具，可随时在右上角切回「专业投研」。','Live Cockpit focuses on 4h trend status and risk limits; switch to Pro Research anytime in the top bar.'):push.streaming?t('当前K线随推送更新，结构信号按已完成K线确认。','The current candle updates live. Structure signals use completed candles.'):data?mt(data.delayNotice):t('加密货币 · 美股 · A股 · 大宗商品','Crypto · US equities · A-shares · Commodities')}</span></footer>
+      {!isCockpit&&<>
+        <LiveEngineStatus/>
+        <WatchMonitor watchlist={watchlist} interval={interval} enabled={monitorEnabled&&live} onEnabledChange={setMonitorEnabled} onSnapshot={onWatchSnapshot}/>
+        <ForecastActivity journal={journal} data={data} notices={notices} saved={journalSaved}/>
+        <DirectionScorecard records={directionRecords} saved={directionSaved} data={data} forecast={rawForecast}/>
+        <ForecastValidationPanel/>
+      </>}
     </main>
     <input type="file" accept=".csv,text/csv" ref={fileInput} hidden onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void importFile(f);}}/>
     {liveOpen&&<LiveObservationPanel
@@ -465,7 +543,7 @@ function HomeContent(){
     />}
     <DecisionDetailDrawer decisionId={liveDecision} client={liveEngine.client} onClose={()=>setLiveDecision(null)}/>
     {toast&&<div className="toast" role="status"><Check size={16}/>{toast}</div>}
-    {searchOpen&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setSearchOpen(false);}}><div className="search-modal" role="dialog" aria-modal="true" aria-labelledby="search-title"><div className="modal-search-input"><Search size={21}/><input ref={searchInput} id="search-title" value={query} onChange={e=>setQuery(e.target.value)} placeholder={t('搜索代码或名称，如 BTC、黄金、原油…','Search by name or symbol, e.g. BTC, Gold, WTI…')}/><button onClick={()=>setSearchOpen(false)} aria-label={t("关闭搜索","Close search")}><X size={20}/></button></div><div className="search-markets"><button className={searchMarket==='all'?'active':''} onClick={()=>setSearchMarket('all')}>{t('全市场','All markets')}</button>{MARKETS.map(m=><button key={m.id} className={searchMarket===m.id?'active':''} onClick={()=>setSearchMarket(m.id)}>{t(m.title,m.en)}</button>)}<span>{query?t('搜索结果','Results'):t('常用标的','Popular')}</span></div>{searchWarning&&<p className="search-warning">{mt(searchWarning)}</p>}<div className="search-results">{searching?<div className="search-empty"><span className="spinner"/>{t('正在搜索行情目录','Searching market directories')}</div>:searchResults.length?searchResults.map(i=><button key={i.id} onClick={()=>choose(i)}><span className="search-result-symbol">{displaySymbol(i.symbol)}</span><span className="search-result-name">{instrumentName(i.name)}</span><small>{t(MARKETS.find(m=>m.id===i.market)!.title,MARKETS.find(m=>m.id===i.market)!.en)}{marketVenueSuffix(i.exchange,language)}</small><ChevronRight size={15}/></button>):<div className="search-empty">{t("未找到匹配标的。请尝试完整代码、英文名或六位股票代码。","No matching instruments. Try the company name, full ticker or six-digit A-share code.")}</div>}</div><div className="search-foot"><span>{t("按市场查找，避免同名代码混淆","Search all markets or filter by exchange group")}</span><kbd>{t("ESC 关闭","ESC Close")}</kbd></div></div></div>}
+    {searchOpen&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setSearchOpen(false);}}><div className="search-modal" role="dialog" aria-modal="true" aria-labelledby="search-title"><div className="modal-search-input"><Search size={21}/><input ref={searchInput} id="search-title" value={query} onChange={e=>setQuery(e.target.value)} placeholder={isCockpit?t('搜索加密交易对，如 BTC、ETH、SOL…','Search crypto pairs, e.g. BTC, ETH, SOL…'):t('搜索代码或名称，如 BTC、黄金、原油…','Search by name or symbol, e.g. BTC, Gold, WTI…')}/><button onClick={()=>setSearchOpen(false)} aria-label={t("关闭搜索","Close search")}><X size={20}/></button></div>{!isCockpit&&<div className="search-markets"><button className={searchMarket==='all'?'active':''} onClick={()=>setSearchMarket('all')}>{t('全市场','All markets')}</button>{MARKETS.map(m=><button key={m.id} className={searchMarket===m.id?'active':''} onClick={()=>setSearchMarket(m.id)}>{t(m.title,m.en)}</button>)}<span>{query?t('搜索结果','Results'):t('常用标的','Popular')}</span></div>}{searchWarning&&<p className="search-warning">{mt(searchWarning)}</p>}<div className="search-results">{searching?<div className="search-empty"><span className="spinner"/>{t('正在搜索行情目录','Searching market directories')}</div>:searchResults.length?searchResults.map(i=><button key={i.id} onClick={()=>choose(i)}><span className="search-result-symbol">{displaySymbol(i.symbol)}</span><span className="search-result-name">{instrumentName(i.name)}</span><small>{t(MARKETS.find(m=>m.id===i.market)!.title,MARKETS.find(m=>m.id===i.market)!.en)}{marketVenueSuffix(i.exchange,language)}</small><ChevronRight size={15}/></button>):<div className="search-empty">{t("未找到匹配标的。请尝试完整代码、英文名或六位股票代码。","No matching instruments. Try the company name, full ticker or six-digit A-share code.")}</div>}</div><div className="search-foot"><span>{isCockpit?t('极简实盘模式仅显示加密货币标的','Live Cockpit filters to cryptocurrency pairs'):t("按市场查找，避免同名代码混淆","Search all markets or filter by exchange group")}</span><kbd>{t("ESC 关闭","ESC Close")}</kbd></div></div></div>}
   </div>;
 }
 

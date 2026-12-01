@@ -24,6 +24,12 @@ import {
   stopDistancePct,
   strategyDisplay,
 } from '@/lib/live-strategy-format';
+import {
+  translateDecisionHeadline,
+  translateReconcileStatus,
+  translateStatusCode,
+  translateTpMode,
+} from '@/lib/live-cockpit';
 
 type Tab = 'positions' | 'ledger' | 'counterfactual' | 'review' | 'config';
 type ReviewAttribution = 'symbol' | 'direction' | 'funding' | 'exit';
@@ -93,9 +99,11 @@ function decisionModeLabel(
 function protectionLabel(protection: ProtectionView | null, t: (zh: string, en: string) => string): string {
   if (!protection) return t('缺失', 'Missing');
   if (!protection.complete) return t('不完整', 'Incomplete');
-  return protection.tpMode === 'TRAILING_ONLY'
-    ? t('完整 · 移动止损', 'Complete · trailing stop')
-    : t('完整 · SL+TP', 'Complete · SL+TP');
+  if (protection.tpMode === 'TRAILING_ONLY') {
+    const mode = translateTpMode('TRAILING_ONLY', t);
+    return `${t('完整', 'Complete')} · ${mode.title}（${mode.hint}）`;
+  }
+  return t('完整 · SL+TP', 'Complete · SL+TP');
 }
 
 function reviewSlices(report: OfflineReviewReportView, attribution: ReviewAttribution): OfflineReviewSliceView[] {
@@ -409,7 +417,14 @@ export default function LiveObservationPanel({
             </section>
 
             <section className="live-console-block">
-              <div className="live-block-head"><h3>{t('最近对账', 'Latest reconcile')}</h3><span>{snapshot?.lastReconcile?.clean ? t('干净', 'clean') : t('需关注', 'attention')}</span></div>
+              <div className="live-block-head">
+                <h3>{t('最近对账', 'Latest reconcile')}</h3>
+                <span>
+                  {snapshot?.lastReconcile
+                    ? translateReconcileStatus(snapshot.lastReconcile.clean ? 'CLEAN' : 'DIRTY', t).title
+                    : t('未核对', 'pending')}
+                </span>
+              </div>
               {snapshot?.lastReconcile ? (
                 <>
                   <p className="live-sub">
@@ -444,20 +459,26 @@ export default function LiveObservationPanel({
                       <thead><tr><th>{t('时间', 'Time')}</th><th>{t('标的', 'Symbol')}</th><th>{t('周期', 'TF')}</th><th>{t('动作', 'Action')}</th><th>{t('模式 / 倍率', 'Mode / size')}</th><th>{t('门禁', 'Gate')}</th><th>{t('风险标记', 'Risk flags')}</th><th>{t('置信度', 'Conf.')}</th><th>{t('耗时', 'Latency')}</th><th /></tr></thead>
                       <tbody>
                         {filteredDecisions.length === 0 && <tr><td colSpan={10} className="live-empty">{t('该标的暂无决策记录。', 'No decisions for this symbol.')}</td></tr>}
-                        {filteredDecisions.slice(0, 12).map((decision) => (
+                        {filteredDecisions.slice(0, 12).map((decision) => {
+                          const headline = translateDecisionHeadline(decision, t);
+                          return (
                           <tr key={decision.id}>
                             <td>{timeText(decision.createdAtMs, locale)}</td>
                             <td>{decision.symbol}</td>
                             <td>{decision.timeframe}</td>
                             <td>{decision.aiAction}</td>
                             <td>{decisionModeLabel(decision, aiPolicy, t)}</td>
-                            <td>{decision.finalGateStatus}</td>
+                            <td title={headline.hint}>
+                              <span>{headline.title}</span>
+                              <small className="live-code-sub">{decision.finalGateStatus}</small>
+                            </td>
                             <td><span className={`live-risk-count ${decision.aiRiskFlags.length ? 'warn' : ''}`}>{decision.aiRiskFlags.length}</span></td>
                             <td>{decision.aiConfidence ?? '—'}</td>
                             <td>{decision.latencyMs}ms</td>
                             <td><button type="button" className="live-link" onClick={() => onDecision(decision.id)}>{t('详情', 'Detail')}</button></td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -506,7 +527,15 @@ export default function LiveObservationPanel({
                 <section className="live-console-block">
                   <div className="live-block-head"><h3>{t('决策分布', 'Decision mix')}</h3></div>
                   <ul className="live-status-list">
-                    {ledger.decisionsByStatus.map((item) => <li key={item.status}><span>{item.status}</span><b>{item.count}</b></li>)}
+                    {ledger.decisionsByStatus.map((item) => {
+                      const translated = translateStatusCode(item.status, t);
+                      return (
+                        <li key={item.status} title={translated.hint}>
+                          <span>{translated.title} <small>({item.status})</small></span>
+                          <b>{item.count}</b>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </section>
               </>

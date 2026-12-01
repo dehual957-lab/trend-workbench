@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { Activity, Bell, Bot, ChevronRight, PauseCircle, ShieldCheck, Wallet, X } from 'lucide-react';
 
 import { useLanguage } from '@/lib/language';
+import { translateDecisionHeadline } from '@/lib/live-cockpit';
 import type { LiveEngineClient } from '@/lib/live-engine-client';
 import {
   parseLiveConfigDetail,
@@ -230,7 +231,9 @@ export default function AutoTradePanel({ snapshot, status, error, busy, client, 
             <section className="auto-trade-card">
               <div className="auto-trade-card-head"><span>{t('最近决策', 'Recent decisions')}</span></div>
               <ul className="auto-trade-decisions">
-                {snapshot.recentDecisions.slice(0, 3).map((item) => (
+                {snapshot.recentDecisions.slice(0, 3).map((item) => {
+                  const headline = translateDecisionHeadline(item, t);
+                  return (
                   <li key={item.id}>
                     <button
                       type="button"
@@ -240,12 +243,13 @@ export default function AutoTradePanel({ snapshot, status, error, busy, client, 
                       aria-label={t(`查看决策 #${item.id}`, `View decision #${item.id}`)}
                     >
                       <b>{item.symbol.replace('USDT', '/USDT')}</b>
-                      <span>{item.timeframe} · {item.aiAction} · {item.finalGateStatus}</span>
+                      <span title={headline.hint}>{item.timeframe} · {headline.title}</span>
                       <time>{clock(item.closedBarTimeMs, locale)}</time>
                       {onSelectDecision && <ChevronRight size={14} />}
                     </button>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             </section>
           )}

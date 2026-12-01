@@ -367,3 +367,61 @@ test('cancelOrder：-2014 不得被当作「已撤销」吞掉', async () => {
     return true;
   });
 });
+
+test('getOpenAlgoOrders：404 与 -2013 必须抛出异常（禁止静默返回空列表诱发对账误强平）', async () => {
+  const fetch404 = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/fapi/v1/openOrders')) return new Response(JSON.stringify([]), { status: 200 });
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+  const broker404 = new BinanceFuturesBroker({ apiKey: 'k', apiSecret: SECRET, baseUrl: 'https://example.invalid', mode: 'LIVE', fetchImpl: fetch404 });
+  await assert.rejects(() => broker404.getOpenOrders('SOLUSDT'), (error: unknown) => {
+    assert.ok(error instanceof BrokerError);
+    assert.equal((error as BrokerError).httpStatus, 404);
+    return true;
+  });
+
+  const fetch2013 = (async () =>
+    new Response(JSON.stringify({ code: -2013, msg: 'Order does not exist.' }), { status: 400 })) as typeof fetch;
+  const broker2013 = new BinanceFuturesBroker({ apiKey: 'k', apiSecret: SECRET, baseUrl: 'https://example.invalid', mode: 'LIVE', fetchImpl: fetch2013 });
+  await assert.rejects(() => broker2013.getOpenAlgoOrders('SOLUSDT'), (error: unknown) => {
+    assert.ok(error instanceof BrokerError);
+    assert.equal((error as BrokerError).code, -2013);
+    return true;
+  });
+});
+
+test('getKlines：按交易所校正时钟 (now + timeOffsetMs) 判定 closed，避免本机时钟偏快导致误判已收盘', async () => {
+  const localNowMs = 1_764_500_005_000;
+  const serverTimeMs = localNowMs - 5_000; // 本机比交易所快 5s -> timeOffsetMs = -5000
+  const barOpenMs = 1_764_496_400_000;
+  // 该 K 线 closeTime 落后本机 2s，但仍在交易所时间之后 3s -> 必须判定为未闭合 (closed=false)
+  const barCloseMs = localNowMs - 2_000;
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/fapi/v1/time')) {
+      return new Response(JSON.stringify({ serverTime: serverTimeMs }), { status: 200 });
+    }
+    if (url.includes('/fapi/v1/klines')) {
+      return new Response(
+        JSON.stringify([[barOpenMs, '100', '105', '99', '104', '1000', barCloseMs, '100000', 10, '550']]),
+        { status: 200 },
+      );
+    }
+    return new Response('nope', { status: 404 });
+  }) as typeof fetch;
+
+  const broker = new BinanceFuturesBroker({
+    apiKey: 'k',
+    apiSecret: SECRET,
+    baseUrl: 'https://example.invalid',
+    mode: 'PAPER',
+    fetchImpl,
+    now: () => localNowMs,
+  });
+  await broker.syncTime();
+  assert.equal(broker.currentTimeOffsetMs, -5_000);
+  const klines = await broker.getKlines('ETHUSDT', '1h', 1);
+  assert.equal(klines.length, 1);
+  assert.equal(klines[0]!.closed, false, '本机时钟偏快时不得把交易所尚未收盘的 K 线误标为 closed=true');
+});

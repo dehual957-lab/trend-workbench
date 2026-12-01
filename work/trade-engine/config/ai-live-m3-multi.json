@@ -60,12 +60,7 @@
       "impulse_f1_1h"
     ],
     "maxSameDirectionPositions": 2,
-    "strategyBudgets": {
-      "chan_trend_c1_4h": { "riskWeight": 1.0, "priority": 32 },
-      "chan_pullback_p1_4h": { "riskWeight": 1.0, "priority": 30 },
-      "chan_mtf_c4_1h": { "riskWeight": 0.85, "priority": 28 },
-      "impulse_f1_1h": { "riskWeight": 0.6, "priority": 15 }
-    },
+    "strategyBudgets": {},
     "symbolOverrides": {},
     "p1": {
       "zoneAboveAtr": 0.6,

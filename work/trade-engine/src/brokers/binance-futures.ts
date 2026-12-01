@@ -430,14 +430,9 @@ export class BinanceFuturesBroker implements BrokerAdapter {
   /** 条件单（STOP_MARKET / TAKE_PROFIT_MARKET）在 /fapi/v1/openAlgoOrders 里。 */
   async getOpenAlgoOrders(symbol?: string): Promise<OrderSnapshot[]> {
     const params: Record<string, ParamValue> = symbol ? { symbol } : {};
-    try {
-      const rows = await this.request<Array<Record<string, unknown>>>('GET', '/fapi/v1/openAlgoOrders', params, { signed: true });
-      return (Array.isArray(rows) ? rows : []).map(normalizeAlgoOrder);
-    } catch (error) {
-      // 没有该端点的环境（老版本 / 本地仿真）退化为「无条件单」，不阻断对账
-      if (error instanceof BrokerError && (error.httpStatus === 404 || error.code === -2013)) return [];
-      throw error;
-    }
+    // 严禁将 404/-2013 静默吞成空列表，否则对账器会误判“有保护仓位裸奔”并触发强平；抛出异常让对账器安全置 DIRTY
+    const rows = await this.request<Array<Record<string, unknown>>>('GET', '/fapi/v1/openAlgoOrders', params, { signed: true });
+    return (Array.isArray(rows) ? rows : []).map(normalizeAlgoOrder);
   }
 
   async getKlines(symbol: string, interval: '1h' | '4h' | '5m', limit: number, endTimeMs?: number): Promise<Kline[]> {
@@ -448,7 +443,7 @@ export class BinanceFuturesBroker implements BrokerAdapter {
       '/fapi/v1/klines',
       params,
     );
-    const nowMs = this.now();
+    const nowMs = this.now() + this.timeOffsetMs;
     return (rows ?? []).map((row) => {
       if (Array.isArray(row)) {
         const closeTime = num(row[6]);

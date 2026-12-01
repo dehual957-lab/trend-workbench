@@ -308,11 +308,11 @@ export function evaluateChanPullbackP1Position(input: {
   let nextStop = input.currentStop;
   let driver: 'INITIAL' | 'CENTER_PROTECT' | 'TRAIL_3_0' | null = null;
   const consider = (cand: number | null, d: 'CENTER_PROTECT' | 'TRAIL_3_0') => {
-    if (cand === null || !Number.isFinite(cand)) return;
-    if (input.direction === 'LONG' && cand > nextStop && cand < latest.close) {
+    if (cand === null || !Number.isFinite(cand) || !(cand > 0)) return;
+    if (input.direction === 'LONG' && cand > nextStop) {
       nextStop = cand;
       driver = d;
-    } else if (input.direction === 'SHORT' && cand < nextStop && cand > latest.close) {
+    } else if (input.direction === 'SHORT' && cand < nextStop) {
       nextStop = cand;
       driver = d;
     }

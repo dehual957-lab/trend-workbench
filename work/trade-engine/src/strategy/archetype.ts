@@ -594,10 +594,20 @@ export function resolveStrategiesForSymbol(params: {
         defaultPriority = 34;
       }
       if (archetype === 'C_HIGHVOL_BETA' && strategyId === 'chan_trend_c1_4h') defaultWeight = 0.9;
+      const customWeight =
+        budget?.riskWeight !== undefined &&
+        (routingMode !== 'ARCHETYPE_AUTO' || Math.abs(budget.riskWeight - entry.defaultRiskWeight) > 1e-9)
+          ? budget.riskWeight
+          : defaultWeight;
+      const customPriority =
+        budget?.priority !== undefined &&
+        (routingMode !== 'ARCHETYPE_AUTO' || budget.priority !== entry.defaultPriority)
+          ? budget.priority
+          : defaultPriority;
       return {
         strategyId,
-        riskWeight: budget?.riskWeight ?? defaultWeight,
-        priority: budget?.priority ?? defaultPriority,
+        riskWeight: customWeight,
+        priority: customPriority,
       };
     })
     .sort((a, b) => b.priority - a.priority);

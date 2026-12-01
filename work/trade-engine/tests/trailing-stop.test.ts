@@ -170,7 +170,7 @@ test('ratchetTrailingStop：新止损挂单失败时绝不撤销旧止损单，�
   }
 });
 
-test('ratchetTrailingStop：新止损已穿越 markPrice 时跳过不误挂', async () => {
+test('ratchetTrailingStop：新止损已穿越 markPrice 时返回 BREACHED_FLATTEN 并记录审计事件', async () => {
   const fx = await createEngineFixture();
   try {
     const engine = new ExecutionEngine({ db: fx.db, broker: fx.broker, mode: 'PAPER', sleep: async () => {} });
@@ -199,12 +199,15 @@ test('ratchetTrailingStop：新止损已穿越 markPrice 时跳过不误挂', as
       positionQty: 0.043,
       filters,
     });
-    assert.equal(res.status, 'SKIPPED');
+    assert.equal(res.status, 'BREACHED_FLATTEN');
     assert.equal(res.reason, 'CROSSED_MARK_PRICE');
+    assert.ok(res.nextStop! > 3500);
     assert.equal(getIntent(fx.db, intent.id)!.planned_stop, 3408.34);
     const openOrders = await fx.broker.getOpenOrders('ETHUSDT');
     assert.equal(openOrders.length, 1);
     assert.equal(openOrders[0]!.clientOrderId, `${intent.client_order_id}_SL`);
+    const events = listEngineEvents(fx.db, { limit: 20 });
+    assert.ok(events.some((e) => e.kind === 'TRAILING_STOP_BREACHED'));
   } finally {
     await fx.close();
   }

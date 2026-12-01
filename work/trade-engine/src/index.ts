@@ -1693,7 +1693,22 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
               logger: log,
               alert,
             });
-            if (ratchet.status === 'UPDATED') {
+            if (ratchet.status === 'BREACHED_FLATTEN') {
+              const flattened = await engine.flattenPosition({
+                intentId: protectedIntent.id,
+                symbol,
+                direction,
+                qty: Math.abs(pos.positionAmt),
+                reason: 'STOP_LOSS',
+                nowMs: Date.now(),
+              });
+              await state.refreshExchange(broker);
+              void alert(
+                'WARN',
+                `移动止损穿透即平 ${symbol}`,
+                `新止损 ${ratchet.nextStop} 已穿透标记价 ${markPrice}，flatten=${flattened}`,
+              ).catch(() => {});
+            } else if (ratchet.status === 'UPDATED') {
               await state.refreshExchange(broker);
             }
           }
@@ -2286,7 +2301,8 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
               });
               if (trim.status === 'TRIMMED' || trim.status === 'FALLBACK_TIGHTEN_ONLY') {
                 const refreshedIntent = ledger.getIntent(db, protectedIntent.id) ?? protectedIntent;
-                await applyProtectiveStopUpdate({
+                const remainingQty = trim.remainingQty > 0 ? trim.remainingQty : posQty;
+                const stopRes = await applyProtectiveStopUpdate({
                   db,
                   broker,
                   intent: refreshedIntent,
@@ -2296,7 +2312,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
                   extremePrice: decision.extremePrice,
                   atr14: decision.atr14,
                   markPrice,
-                  positionQty: trim.remainingQty > 0 ? trim.remainingQty : posQty,
+                  positionQty: remainingQty,
                   filters: symbolFilters,
                   workingType: config.live.protection.workingType,
                   traceId,
@@ -2304,11 +2320,22 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
                   logger: log,
                   alert,
                 });
+                if (stopRes.status === 'BREACHED_FLATTEN') {
+                  const flattened = await engine.flattenPosition({
+                    intentId: refreshedIntent.id,
+                    symbol,
+                    direction,
+                    qty: remainingQty,
+                    reason: 'STOP_LOSS',
+                    nowMs: Date.now(),
+                  });
+                  log(`[c1] ${symbol} 3R 减仓后剩余止损穿透即平 flattened=${flattened}`);
+                }
                 await state.refreshExchange(broker);
                 await alert(
                   'INFO',
                   `3R笔背驰锁利 ${symbol}`,
-                  `${trim.status} | ${trim.detail} | 新止损=${decision.nextStop.toFixed(4)} (${decision.stopDriver ?? 'POST_TRIM_TRAIL_1_8'})`,
+                  `${trim.status} | ${trim.detail} | 新止损=${decision.nextStop.toFixed(4)} (${decision.stopDriver ?? 'POST_TRIM_TRAIL_1_8'}) | stop=${stopRes.status}`,
                 );
               }
             } else if (decision.action === 'TIGHTEN_STOP' && decision.stopChanged) {
@@ -2329,7 +2356,22 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
                 logger: log,
                 alert,
               });
-              if (ratchet.status === 'UPDATED') {
+              if (ratchet.status === 'BREACHED_FLATTEN') {
+                const flattened = await engine.flattenPosition({
+                  intentId: protectedIntent.id,
+                  symbol,
+                  direction,
+                  qty: posQty,
+                  reason: 'STOP_LOSS',
+                  nowMs: Date.now(),
+                });
+                await state.refreshExchange(broker);
+                void alert(
+                  'WARN',
+                  `C1 保护止损穿透即平 ${symbol}`,
+                  `新止损 ${ratchet.nextStop} 已穿透标记价 ${markPrice}，flatten=${flattened}`,
+                ).catch(() => {});
+              } else if (ratchet.status === 'UPDATED') {
                 await state.refreshExchange(broker);
               }
             }

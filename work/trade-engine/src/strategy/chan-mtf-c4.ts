@@ -244,7 +244,6 @@ export function evaluateChanMtfC4Position(input: {
   if (atr4h === undefined || !Number.isFinite(atr4h) || atr4h <= 0) {
     return { action: 'HOLD', nextStop: input.currentStop, stopChanged: false, stopDriver: null, atr4h: null, detail: 'C4 ATR4h 无效' };
   }
-  const latest1h = closed1h[closed1h.length - 1]!;
   const held1h = closed1h.filter((b) => b.time * 1000 >= input.entryTimeMs - 3_600_000);
   const highestHigh = held1h.reduce((m, b) => Math.max(m, b.high), input.entryPrice);
   const lowestLow = held1h.reduce((m, b) => Math.min(m, b.low), input.entryPrice);
@@ -252,12 +251,14 @@ export function evaluateChanMtfC4Position(input: {
 
   let nextStop = input.currentStop;
   let changed = false;
-  if (input.direction === 'LONG' && cand > input.currentStop && cand < latest1h.close) {
-    nextStop = cand;
-    changed = true;
-  } else if (input.direction === 'SHORT' && cand < input.currentStop && cand > latest1h.close) {
-    nextStop = cand;
-    changed = true;
+  if (Number.isFinite(cand) && cand > 0) {
+    if (input.direction === 'LONG' && cand > input.currentStop) {
+      nextStop = cand;
+      changed = true;
+    } else if (input.direction === 'SHORT' && cand < input.currentStop) {
+      nextStop = cand;
+      changed = true;
+    }
   }
   return {
     action: changed ? 'TIGHTEN_STOP' : 'HOLD',

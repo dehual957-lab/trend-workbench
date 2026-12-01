@@ -415,4 +415,41 @@ describe('multi-strategy archetype routing & plugins', () => {
     assert.equal(listDailyArchetypeReviews(db, 10).length, 3);
     db.close();
   });
+
+  it('preserves C_HIGHVOL_BETA C4 > C1 priority & archetype weights even when catalog defaults are passed', () => {
+    const cfgPath = path.resolve(import.meta.dirname, '..', 'config', 'ai-live-m3-multi.json');
+    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    const parsed = LiveConfigFileSchema.parse(raw);
+    assert.deepEqual(parsed.multiStrategy.strategyBudgets, {});
+
+    // Even if a config passes catalog base defaults, ARCHETYPE_AUTO preserves C4(34) > C1(32) on C_HIGHVOL_BETA
+    const routedC = resolveStrategiesForSymbol({
+      symbol: '1000PEPEUSDT',
+      archetype: 'C_HIGHVOL_BETA',
+      enabledStrategies: parsed.multiStrategy.enabledStrategies,
+      routingMode: 'ARCHETYPE_AUTO',
+      customBudgets: {
+        chan_trend_c1_4h: { riskWeight: 1.0, priority: 32 },
+        chan_mtf_c4_1h: { riskWeight: 0.85, priority: 28 },
+      },
+    });
+    assert.equal(routedC[0]!.strategyId, 'chan_mtf_c4_1h');
+    assert.equal(routedC[0]!.priority, 34);
+    assert.equal(routedC[0]!.riskWeight, 0.9);
+    assert.equal(routedC[1]!.strategyId, 'chan_trend_c1_4h');
+    assert.equal(routedC[1]!.priority, 32);
+
+    // Explicit non-default override still works
+    const routedOverride = resolveStrategiesForSymbol({
+      symbol: '1000PEPEUSDT',
+      archetype: 'C_HIGHVOL_BETA',
+      enabledStrategies: parsed.multiStrategy.enabledStrategies,
+      routingMode: 'ARCHETYPE_AUTO',
+      customBudgets: {
+        chan_mtf_c4_1h: { riskWeight: 0.5, priority: 20 },
+      },
+    });
+    assert.equal(routedOverride[0]!.strategyId, 'chan_trend_c1_4h');
+    assert.equal(routedOverride.find((x) => x.strategyId === 'chan_mtf_c4_1h')!.priority, 20);
+  });
 });

@@ -68,7 +68,7 @@ export interface ApplyProtectiveStopUpdateInput {
 }
 
 export interface RatchetTrailingStopOutcome {
-  status: 'UPDATED' | 'UNCHANGED' | 'SKIPPED' | 'FAILED';
+  status: 'UPDATED' | 'UNCHANGED' | 'SKIPPED' | 'BREACHED_FLATTEN' | 'FAILED';
   previousStop: number;
   nextStop: number | null;
   clientOrderId: string | null;
@@ -161,11 +161,29 @@ export async function applyProtectiveStopUpdate(
 
   const crossesMark = direction === 'LONG' ? roundedNew >= input.markPrice : roundedNew <= input.markPrice;
   if (crossesMark) {
+    const traceId = input.traceId ?? systemTraceId('TRAILING_STOP', nowMs);
+    insertEngineEvent(db, {
+      atMs: nowMs,
+      traceId,
+      kind: 'TRAILING_STOP_BREACHED',
+      symbol: intent.symbol,
+      decisionId: intent.decision_id,
+      intentId: intent.id,
+      detail: {
+        direction,
+        previousStop,
+        candidateStop: roundedNew,
+        markPrice: input.markPrice,
+        stopDriver: input.stopDriver ?? null,
+        extremePrice: input.extremePrice ?? null,
+        atr14: input.atr14 ?? null,
+      },
+    });
     log(
-      `[trailing] ${intent.symbol} 跳过移动止损：新止损 ${roundedNew} 已穿透标记价 ${input.markPrice}（保留原止损 ${previousStop}）`,
+      `[trailing] ${intent.symbol} 新止损 ${roundedNew} 已穿透标记价 ${input.markPrice}（原止损 ${previousStop}），返回 BREACHED_FLATTEN 交由调用方立即市价平仓`,
     );
     return {
-      status: 'SKIPPED',
+      status: 'BREACHED_FLATTEN',
       previousStop,
       nextStop: roundedNew,
       clientOrderId: null,

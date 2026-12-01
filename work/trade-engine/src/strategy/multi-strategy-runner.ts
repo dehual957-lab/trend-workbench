@@ -172,6 +172,7 @@ interface CandidateEntry {
   archetype: CoinArchetype;
   archetypeLabelZh: string;
   maxHoldExitAtMs: number | null;
+  signalClosePrice: number;
   referencePrice: number;
   reasoning: string;
   snapshotMeta: Record<string, unknown>;
@@ -233,6 +234,17 @@ export function seedArchetypeRegistry(
 const kline4hCache = new Map<string, { bucketMs: number; klines: Kline[] }>();
 const ARCHETYPE_LOOKBACK_4H_BARS = 1080; // 180 天 4h K 线（单次 Binance REST 请求上限 1500，缓存 4h 复用）
 
+/** 校验 4h K 线集合确实包含目标已闭合 4h 桶，避免收线延迟时把未闭合数据写入缓存污染后续 3 小时。 */
+function hasClosed4hBar(klines: readonly Kline[], expectedClosed4hOpenMs: number): boolean {
+  const latestMs = latestClosedBarMs(klines);
+  return latestMs !== null && latestMs >= expectedClosed4hOpenMs;
+}
+
+/** 清空 4h 缓存（主要用于测试隔离或强制冷刷新）。 */
+export function clearKline4hCache(): void {
+  kline4hCache.clear();
+}
+
 /** 启动后异步预热全部币种的 180 天滚动 ATR4h%/Beta 与宏观 60d VR12，并填好 4h 缓存，避免重启后界面空等整点。 */
 export async function warmupArchetypeRegistry(params: {
   config: RuntimeConfig;
@@ -245,13 +257,16 @@ export async function warmupArchetypeRegistry(params: {
   const { config, db, broker, symbols, registry, log } = params;
   const nowMs = Date.now();
   const latest4hBucketMs = Math.floor(nowMs / MS_4H) * MS_4H;
+  const expectedClosed4hOpenMs = latest4hBucketMs - MS_4H;
   const limit4h = Math.max(ARCHETYPE_LOOKBACK_4H_BARS, config.live.analysisWindowBars);
   const eff = getEffectiveMultiStrategyConfig(config, db);
 
   const btc4h = await broker
     .getKlines('BTCUSDT', '4h', limit4h)
     .then((bars) => {
-      if (bars.length > 0) kline4hCache.set('BTCUSDT', { bucketMs: latest4hBucketMs, klines: bars });
+      if (bars.length > 0 && hasClosed4hBar(bars, expectedClosed4hOpenMs)) {
+        kline4hCache.set('BTCUSDT', { bucketMs: latest4hBucketMs, klines: bars });
+      }
       return bars;
     })
     .catch(() => [] as Kline[]);
@@ -262,7 +277,9 @@ export async function warmupArchetypeRegistry(params: {
     try {
       const k4 = await broker.getKlines(sc.symbol, '4h', limit4h);
       if (k4.length === 0) return;
-      kline4hCache.set(sc.symbol, { bucketMs: latest4hBucketMs, klines: k4 });
+      if (hasClosed4hBar(k4, expectedClosed4hOpenMs)) {
+        kline4hCache.set(sc.symbol, { bucketMs: latest4hBucketMs, klines: k4 });
+      }
       const metrics = classifyCoinArchetypeFrom4h(sc.symbol, k4, btc4h, Date.now());
       const arch = metrics.archetype;
       const lbl = archetypeLabels(arch);
@@ -301,10 +318,12 @@ export async function scanMultiStrategyBar(
   barOpenMs: number,
 ): Promise<MultiStrategyScanOutcome[]> {
   const { config, db, broker, engine, guard, riskLedger, state, filters, symbols, log, alert, archetypeRegistry } = deps;
+  const scanStartedAtMs = Date.now();
   const barCloseMs = barOpenMs + MS_1H;
   const is4hClose = barCloseMs % MS_4H === 0;
   const bar4hOpenMs = barCloseMs - MS_4H;
   const latest4hBucketMs = Math.floor(barCloseMs / MS_4H) * MS_4H;
+  const expectedClosed4hOpenMs = latest4hBucketMs - MS_4H;
 
   const eff = getEffectiveMultiStrategyConfig(config, db);
   const msCfg = config.live.multiStrategy;
@@ -332,15 +351,17 @@ export async function scanMultiStrategyBar(
     }
   };
 
-  // 并行拉取 BTC 4h（命中同 4h 桶缓存时 0 次请求）与全部 16 币行情（并发 6，非 4h 收线复用 4h 缓存，延迟拉取 premiumIndex）
+  // 并行拉取 BTC 4h（命中同 4h 桶且已闭合缓存时 0 次请求）与全部 16 币行情（并发 6，非 4h 收线复用已闭合 4h 缓存，延迟拉取 premiumIndex）
   const cachedBtc4h = kline4hCache.get('BTCUSDT');
   const btc4hPromise =
-    !is4hClose && cachedBtc4h && cachedBtc4h.bucketMs === latest4hBucketMs
+    !is4hClose && cachedBtc4h && cachedBtc4h.bucketMs === latest4hBucketMs && hasClosed4hBar(cachedBtc4h.klines, expectedClosed4hOpenMs)
       ? Promise.resolve(cachedBtc4h.klines)
       : broker
           .getKlines('BTCUSDT', '4h', fetchLimit4h)
           .then((bars) => {
-            if (bars.length > 0) kline4hCache.set('BTCUSDT', { bucketMs: latest4hBucketMs, klines: bars });
+            if (bars.length > 0 && hasClosed4hBar(bars, expectedClosed4hOpenMs)) {
+              kline4hCache.set('BTCUSDT', { bucketMs: latest4hBucketMs, klines: bars });
+            }
             return bars;
           })
           .catch(() => cachedBtc4h?.klines ?? ([] as Kline[]));
@@ -350,17 +371,23 @@ export async function scanMultiStrategyBar(
     runPool(symbols, 6, async (sc): Promise<FetchedSymbolData> => {
       try {
         const cached4h = kline4hCache.get(sc.symbol);
-        const need4hFetch = is4hClose || !cached4h || cached4h.bucketMs !== latest4hBucketMs;
+        const cacheValid =
+          !is4hClose &&
+          cached4h !== undefined &&
+          cached4h.bucketMs === latest4hBucketMs &&
+          hasClosed4hBar(cached4h.klines, expectedClosed4hOpenMs);
         const k1Promise = broker.getKlines(sc.symbol, '1h', 340).then((k1) => {
           reportFirstFresh(k1);
           return k1;
         });
-        const k4Promise = need4hFetch
-          ? broker.getKlines(sc.symbol, '4h', fetchLimit4h).then((k4) => {
-              if (k4.length > 0) kline4hCache.set(sc.symbol, { bucketMs: latest4hBucketMs, klines: k4 });
+        const k4Promise = cacheValid
+          ? Promise.resolve(cached4h.klines)
+          : broker.getKlines(sc.symbol, '4h', fetchLimit4h).then((k4) => {
+              if (k4.length > 0 && hasClosed4hBar(k4, expectedClosed4hOpenMs)) {
+                kline4hCache.set(sc.symbol, { bucketMs: latest4hBucketMs, klines: k4 });
+              }
               return k4;
-            })
-          : Promise.resolve(cached4h.klines);
+            });
         const [k1, k4] = await Promise.all([k1Promise, k4Promise]);
         const latest1h = k1.filter((b) => b.closed).at(-1);
         return {
@@ -402,20 +429,67 @@ export async function scanMultiStrategyBar(
   }
   ledger.updateHealth(db, { feedStatus: guard.state().status }, Date.now());
 
-  if (!guard.isHealthy) {
-    return symbols.map((sc) => ({
-      symbol: sc.symbol,
-      outcome: 'SKIPPED_STALE',
-      decisionId: null,
-      gateStatus: null,
-      detail: guard.state().detail,
-    }));
-  }
-
-  // ---------- Phase 1: 优先管理全部已有持仓（无论策略是否后来被关闭，已有仓位必须善始善终） ----------
+  // ---------- Phase 1: 优先管理全部已有持仓（不受行情健康门控阻断，已有仓位必须善始善终） ----------
   const openIntentsBefore = ledger.openIntents(db);
   const activePositions = await broker.getPositions().catch(() => []);
   const results = new Map<string, MultiStrategyScanOutcome>();
+  let phase1Mutated = false;
+
+  const fireAlert = (level: 'INFO' | 'WARN' | 'CRITICAL', title: string, detail: string) => {
+    void alert(level, title, detail).catch((err) => {
+      log(`[multi:alert] 异步通知失败 (${title}): ${(err as Error).message}`);
+    });
+  };
+
+  const applyStopOrFlatten = async (params: {
+    intent: ledger.IntentRow;
+    direction: 'LONG' | 'SHORT';
+    stratId: MultiStrategyId;
+    candidateStop: number;
+    stopDriver: string;
+    allowSamePriceResize?: boolean;
+    markPrice: number;
+    positionQty: number;
+    filters: ExchangeSymbolFilters;
+    traceId: string;
+  }) => {
+    const res = await applyProtectiveStopUpdate({
+      db,
+      broker,
+      intent: params.intent,
+      candidateStop: params.candidateStop,
+      stopDriver: params.stopDriver,
+      allowSamePriceResize: params.allowSamePriceResize,
+      markPrice: params.markPrice,
+      positionQty: params.positionQty,
+      filters: params.filters,
+      workingType: config.live.protection.workingType,
+      traceId: params.traceId,
+      logger: log,
+    });
+    if (res.status === 'BREACHED_FLATTEN') {
+      const flattened = await engine.flattenPosition({
+        intentId: params.intent.id,
+        symbol: params.intent.symbol,
+        direction: params.direction,
+        qty: params.positionQty,
+        reason: 'STOP_LOSS',
+        nowMs: Date.now(),
+      });
+      phase1Mutated = true;
+      log(
+        `[multi:${STRATEGY_CATALOG[params.stratId].code}] ${params.intent.symbol} 新止损 ${res.nextStop} 穿透标记价 ${params.markPrice}，穿透即平 flattened=${flattened}`,
+      );
+      fireAlert(
+        'WARN',
+        `移动止损穿透即平 ${params.intent.symbol} [${STRATEGY_CATALOG[params.stratId].code}]`,
+        `新止损 ${res.nextStop} 已穿透标记价 ${params.markPrice}（driver=${params.stopDriver}），reduceOnly 平仓=${flattened}`,
+      );
+    } else if (res.status === 'UPDATED') {
+      phase1Mutated = true;
+    }
+    return res;
+  };
 
   for (const intent of openIntentsBefore) {
     if (intent.state !== 'EXIT_PROTECTED') {
@@ -449,42 +523,48 @@ export async function scanMultiStrategyBar(
     const stratId = (intent.strategy_id || 'chan_trend_c1_4h') as MultiStrategyId;
     const traceId = traceIdFor(intent.symbol, is4hClose ? '4h' : '1h', barOpenMs);
 
-    if (pos && symData && !symData.error && symFilters) {
+    // F1 16h 时间退出仅依赖持仓时钟，即使单币行情拉取失败或行情门禁熔断也必须准点平仓
+    if (pos && stratId === 'impulse_f1_1h') {
+      const posQty = Math.abs(pos.positionAmt);
+      try {
+        const dec = evaluateImpulseF1Position({
+          entryTimeMs: intent.created_at_ms,
+          nowMs: barCloseMs,
+          maxHoldExitAtMs: intent.max_hold_exit_at_ms,
+          maxHoldHours: msCfg.f1.maxHoldHours,
+        });
+        if (dec.action === 'EXIT_MARKET') {
+          insertEngineEvent(db, {
+            atMs: Date.now(),
+            traceId,
+            kind: 'TIME_STOP_16H_EXIT',
+            symbol: intent.symbol,
+            decisionId: intent.decision_id,
+            intentId: intent.id,
+            detail: { strategyId: stratId, heldHours: dec.heldHours, detail: dec.detail },
+          });
+          const flattened = await engine.flattenPosition({
+            intentId: intent.id,
+            symbol: intent.symbol,
+            direction,
+            qty: posQty,
+            reason: 'TIME_STOP_16H',
+            nowMs: Date.now(),
+          });
+          phase1Mutated = true;
+          log(`[multi:F1] ${intent.symbol} 16h 时间退出 flattened=${flattened}`);
+        }
+      } catch (err) {
+        log(`[multi] ${intent.symbol} 持仓管理异常 (${stratId}): ${(err as Error).message}`);
+      }
+    } else if (pos && symData && !symData.error && symFilters) {
       const posQty = Math.abs(pos.positionAmt);
       const markPrice = pos.markPrice > 0 ? pos.markPrice : symData.referencePrice;
       const entryPrice = intent.avg_entry_price ?? pos.entryPrice ?? intent.planned_entry;
       const initialStop = intent.initial_stop ?? intent.planned_stop;
 
       try {
-        if (stratId === 'impulse_f1_1h') {
-          const dec = evaluateImpulseF1Position({
-            entryTimeMs: intent.created_at_ms,
-            nowMs: barCloseMs,
-            maxHoldExitAtMs: intent.max_hold_exit_at_ms,
-            maxHoldHours: msCfg.f1.maxHoldHours,
-          });
-          if (dec.action === 'EXIT_MARKET') {
-            insertEngineEvent(db, {
-              atMs: Date.now(),
-              traceId,
-              kind: 'TIME_STOP_16H_EXIT',
-              symbol: intent.symbol,
-              decisionId: intent.decision_id,
-              intentId: intent.id,
-              detail: { strategyId: stratId, heldHours: dec.heldHours, detail: dec.detail },
-            });
-            const flattened = await engine.flattenPosition({
-              intentId: intent.id,
-              symbol: intent.symbol,
-              direction,
-              qty: posQty,
-              reason: 'TIME_STOP_16H',
-              nowMs: Date.now(),
-            });
-            await state.refreshExchange(broker);
-            log(`[multi:F1] ${intent.symbol} 16h 时间退出 flattened=${flattened}`);
-          }
-        } else if (stratId === 'chan_mtf_c4_1h') {
+        if (stratId === 'chan_mtf_c4_1h') {
           const dec = evaluateChanMtfC4Position({
             direction,
             entryPrice,
@@ -496,20 +576,17 @@ export async function scanMultiStrategyBar(
             params: msCfg.c4,
           });
           if (dec.action === 'TIGHTEN_STOP' && dec.stopChanged) {
-            await applyProtectiveStopUpdate({
-              db,
-              broker,
+            await applyStopOrFlatten({
               intent,
+              direction,
+              stratId,
               candidateStop: dec.nextStop,
               stopDriver: dec.stopDriver ?? 'TRAIL_4H_3_0',
               markPrice,
               positionQty: posQty,
               filters: symFilters,
-              workingType: config.live.protection.workingType,
               traceId,
-              logger: log,
             });
-            await state.refreshExchange(broker);
           }
         } else if (stratId === 'chan_pullback_p1_4h' && is4hClose) {
           const dec = evaluateChanPullbackP1Position({
@@ -522,20 +599,17 @@ export async function scanMultiStrategyBar(
             params: msCfg.p1,
           });
           if (dec.action === 'TIGHTEN_STOP' && dec.stopChanged) {
-            await applyProtectiveStopUpdate({
-              db,
-              broker,
+            await applyStopOrFlatten({
               intent,
+              direction,
+              stratId,
               candidateStop: dec.nextStop,
               stopDriver: dec.stopDriver ?? 'TRAIL_3_0',
               markPrice,
               positionQty: posQty,
               filters: symFilters,
-              workingType: config.live.protection.workingType,
               traceId,
-              logger: log,
             });
-            await state.refreshExchange(broker);
           }
         } else if (stratId === 'chan_trend_c1_4h' && is4hClose) {
           const dec = evaluateChanTrendC1Position({
@@ -567,7 +641,7 @@ export async function scanMultiStrategyBar(
               reason: 'DONCHIAN_HALF',
               nowMs: Date.now(),
             });
-            await state.refreshExchange(broker);
+            phase1Mutated = true;
           } else if (dec.action === 'PARTIAL_TRIM_AND_TIGHTEN') {
             const trim = await engine.executePartialTrim({
               intentId: intent.id,
@@ -581,39 +655,34 @@ export async function scanMultiStrategyBar(
               traceId,
             });
             if (trim.status === 'TRIMMED' || trim.status === 'FALLBACK_TIGHTEN_ONLY') {
+              phase1Mutated = true;
               ledger.updateIntent(db, intent.id, { divergenceTrimDone: true }, Date.now());
               const refreshed = ledger.getIntent(db, intent.id) ?? intent;
-              await applyProtectiveStopUpdate({
-                db,
-                broker,
+              await applyStopOrFlatten({
                 intent: refreshed,
+                direction,
+                stratId,
                 candidateStop: dec.nextStop,
                 stopDriver: dec.stopDriver ?? 'POST_TRIM_TRAIL_1_8',
                 allowSamePriceResize: trim.status === 'TRIMMED',
                 markPrice,
                 positionQty: trim.remainingQty > 0 ? trim.remainingQty : posQty,
                 filters: symFilters,
-                workingType: config.live.protection.workingType,
                 traceId,
-                logger: log,
               });
-              await state.refreshExchange(broker);
             }
           } else if (dec.action === 'TIGHTEN_STOP' && dec.stopChanged) {
-            await applyProtectiveStopUpdate({
-              db,
-              broker,
+            await applyStopOrFlatten({
               intent,
+              direction,
+              stratId,
               candidateStop: dec.nextStop,
               stopDriver: dec.stopDriver ?? 'CENTER_PROTECT',
               markPrice,
               positionQty: posQty,
               filters: symFilters,
-              workingType: config.live.protection.workingType,
               traceId,
-              logger: log,
             });
-            await state.refreshExchange(broker);
           }
         }
       } catch (err) {
@@ -640,10 +709,35 @@ export async function scanMultiStrategyBar(
     });
   }
 
+  if (phase1Mutated) {
+    await state.refreshExchange(broker);
+  }
+
+  // 行情健康门控仅阻断新开仓，绝不阻断上述 Phase 1 已有持仓保护与时间退出
+  if (!guard.isHealthy) {
+    return symbols.map(
+      (sc) =>
+        results.get(sc.symbol) ?? {
+          symbol: sc.symbol,
+          outcome: 'SKIPPED_STALE',
+          decisionId: null,
+          gateStatus: null,
+          detail: guard.state().detail,
+        },
+    );
+  }
+
   // ---------- Phase 2: 评估所有空仓币种的分型路由策略并汇总候选信号 ----------
   const openSymbolsAfterManage = new Set(ledger.openIntents(db).map((i) => i.symbol));
   const candidates: CandidateEntry[] = [];
   const targetSec1h = Math.floor(barOpenMs / 1000);
+  const premiumBySymbol = new Map<string, Awaited<ReturnType<BrokerAdapter['getPremiumIndex']>> | null>();
+  const getLivePremium = async (sym: string) => {
+    if (premiumBySymbol.has(sym)) return premiumBySymbol.get(sym) ?? null;
+    const prem = await broker.getPremiumIndex(sym).catch(() => null);
+    premiumBySymbol.set(sym, prem);
+    return prem;
+  };
 
   for (const sc of symbols) {
     const sym = sc.symbol;
@@ -798,6 +892,7 @@ export async function scanMultiStrategyBar(
             archetype: arch,
             archetypeLabelZh: lbl.zh,
             maxHoldExitAtMs: null,
+            signalClosePrice: data.referencePrice,
             referencePrice: data.referencePrice,
             reasoning: `C1_4H_N45(${lbl.zh}, htf=${res.htfDirection}, dualCenter=OUTSIDE)`,
             snapshotMeta: { strategy: sid, archetype: arch, upper: res.upper, lower: res.lower, atr14: res.atr14 },
@@ -832,6 +927,7 @@ export async function scanMultiStrategyBar(
             archetype: arch,
             archetypeLabelZh: lbl.zh,
             maxHoldExitAtMs: null,
+            signalClosePrice: data.referencePrice,
             referencePrice: data.referencePrice,
             reasoning: `P1_4H_PULLBACK(${lbl.zh}, htf=${res.htfDirection}, tbs=${res.takerBuyShare.toFixed(2)})`,
             snapshotMeta: { strategy: sid, archetype: arch, centerLow: res.centerLow, centerHigh: res.centerHigh, tbs: res.takerBuyShare },
@@ -852,6 +948,23 @@ export async function scanMultiStrategyBar(
           params: msCfg.c4,
         });
         if (res.hasSignal) {
+          // 懒加载并校验实时资金费率：若拥挤或拉取失败则不 break，允许评估该币种后续低优先级策略
+          const livePrem = await getLivePremium(sym);
+          if (!livePrem || !(livePrem.markPrice > 0)) {
+            strategyAudits.push({ strategyId: sid, code, status: 'PREMIUM_UNAVAILABLE', detail: 'fail-closed' });
+            log(`[multi:C4] ${sym} 无法获取实时资金费率/标记价(premiumIndex)，fail-closed 跳过 C4，继续评估后备策略`);
+            continue;
+          }
+          const liveFundingBps = livePrem.fundingRate8h * 10_000;
+          const crowdedLong = res.direction === 'LONG' && liveFundingBps > msCfg.c4.maxLongFundingBps;
+          const crowdedShort = res.direction === 'SHORT' && liveFundingBps < msCfg.c4.minShortFundingBps;
+          if (crowdedLong || crowdedShort) {
+            strategyAudits.push({ strategyId: sid, code, status: 'FUNDING_CROWDED', detail: `${liveFundingBps.toFixed(2)}bps` });
+            log(
+              `[multi:C4] ${sym} ${res.direction} 资金费率拥挤(${liveFundingBps.toFixed(2)}bps 超出 [${msCfg.c4.minShortFundingBps}, ${msCfg.c4.maxLongFundingBps}])，跳过 C4 并继续评估后备策略`,
+            );
+            continue;
+          }
           strategyAudits.push({ strategyId: sid, code, status: 'SIGNAL', detail: res.direction });
           matchedForSymbol = {
             symbol: sym,
@@ -868,9 +981,10 @@ export async function scanMultiStrategyBar(
             archetype: arch,
             archetypeLabelZh: lbl.zh,
             maxHoldExitAtMs: null,
+            signalClosePrice: data.referencePrice,
             referencePrice: data.referencePrice,
-            reasoning: `C4_MTF_1H(${lbl.zh}, htf=${res.htfDirection}, tbs=${res.takerBuyShare.toFixed(2)}, fund=${res.fundingBps.toFixed(2)}bp)`,
-            snapshotMeta: { strategy: sid, archetype: arch, atr1h: res.atr1h, atr4h: res.atr4h, fundingBps: res.fundingBps },
+            reasoning: `C4_MTF_1H(${lbl.zh}, htf=${res.htfDirection}, tbs=${res.takerBuyShare.toFixed(2)}, fund=${liveFundingBps.toFixed(2)}bp)`,
+            snapshotMeta: { strategy: sid, archetype: arch, atr1h: res.atr1h, atr4h: res.atr4h, fundingBps: liveFundingBps },
             strategyAudits,
           };
           break;
@@ -901,6 +1015,7 @@ export async function scanMultiStrategyBar(
             archetype: arch,
             archetypeLabelZh: lbl.zh,
             maxHoldExitAtMs: Date.now() + res.maxHoldMs,
+            signalClosePrice: data.referencePrice,
             referencePrice: data.referencePrice,
             reasoning: `F1_1H_IMPULSE(${lbl.zh}, |body|/ATR=${res.bodyAtrRatio.toFixed(2)}, hold=${msCfg.f1.maxHoldHours}h)`,
             snapshotMeta: { strategy: sid, archetype: arch, bodyAtrRatio: res.bodyAtrRatio, maxHoldHours: msCfg.f1.maxHoldHours },
@@ -957,6 +1072,8 @@ export async function scanMultiStrategyBar(
         : effectiveEquityUsd;
     const health = ledger.getHealth(db);
 
+    let phase3Mutated = false;
+
     for (const cand of candidates) {
       const sym = cand.symbol;
       const symFilters = filters.get(sym);
@@ -974,35 +1091,25 @@ export async function scanMultiStrategyBar(
         continue;
       }
 
-      // 仅对触发信号的少量候选实时拉取 premiumIndex：拿到最新标记价 + 对 C4 执行资金费率拥挤度复核
-      const livePremium = await broker.getPremiumIndex(sym).catch(() => null);
-      if (livePremium && livePremium.markPrice > 0) {
-        cand.referencePrice = livePremium.markPrice;
+      // 实时标记价 fail-closed：拉取失败绝不退化为陈旧收盘价，防止追高门失效
+      const livePremium = await getLivePremium(sym);
+      if (!livePremium || !(livePremium.markPrice > 0)) {
+        log(`[multi] ${sym} 无法获取实时标记价(premiumIndex)，fail-closed 跳过开仓`);
+        results.set(sym, {
+          symbol: sym,
+          outcome: 'SKIPPED_STALE',
+          decisionId: null,
+          gateStatus: null,
+          detail: '实时标记价(premiumIndex)拉取失败，fail-closed 跳过开仓',
+          archetype: cand.archetype,
+          archetypeLabelZh: cand.archetypeLabelZh,
+          strategies: cand.strategyAudits,
+        });
+        continue;
       }
-      if (cand.strategyId === 'chan_mtf_c4_1h' && livePremium) {
-        const liveFundingBps = livePremium.fundingRate8h * 10_000;
-        const crowdedLong = cand.direction === 'LONG' && liveFundingBps > msCfg.c4.maxLongFundingBps;
-        const crowdedShort = cand.direction === 'SHORT' && liveFundingBps < msCfg.c4.minShortFundingBps;
-        if (crowdedLong || crowdedShort) {
-          cand.strategyAudits = cand.strategyAudits.map((item) =>
-            item.strategyId === 'chan_mtf_c4_1h'
-              ? { ...item, status: 'FUNDING_CROWDED', detail: `${liveFundingBps.toFixed(2)}bps` }
-              : item,
-          );
-          results.set(sym, {
-            symbol: sym,
-            outcome: 'SKIPPED_NO_PLAN',
-            decisionId: null,
-            gateStatus: null,
-            detail: `C4 顺向资金费率拥挤(${liveFundingBps.toFixed(2)}bps 超出 [${msCfg.c4.minShortFundingBps}, ${msCfg.c4.maxLongFundingBps}])，跳过`,
-            archetype: cand.archetype,
-            archetypeLabelZh: cand.archetypeLabelZh,
-            strategies: cand.strategyAudits,
-          });
-          continue;
-        }
-        cand.snapshotMeta = { ...cand.snapshotMeta, fundingBps: liveFundingBps };
-      }
+      cand.referencePrice = livePremium.markPrice;
+      const liveFundingBps = livePremium.fundingRate8h * 10_000;
+      cand.snapshotMeta = { ...cand.snapshotMeta, fundingBps: liveFundingBps };
 
       const traceId = traceIdFor(sym, cand.timeframe, cand.closedBarTimeMs);
       state.setScanStarted(sym);
@@ -1143,6 +1250,7 @@ export async function scanMultiStrategyBar(
         continue;
       }
 
+      const submitAtMs = Date.now();
       const execOutcome = await engine.execute({
         decisionId: inserted.id,
         symbol: sym,
@@ -1160,10 +1268,19 @@ export async function scanMultiStrategyBar(
         coinArchetype: cand.archetype,
         maxHoldExitAtMs: cand.maxHoldExitAtMs,
       });
+      const filledAtMs = Date.now();
+      phase3Mutated = true;
 
-      await state.refreshExchange(broker);
+      const signalClose = cand.signalClosePrice;
+      const fillPrice = execOutcome.avgEntryPrice;
+      const signalToFillSlippageBps =
+        signalClose > 0 && fillPrice !== null && fillPrice > 0
+          ? ((cand.direction === 'LONG' ? fillPrice - signalClose : signalClose - fillPrice) / signalClose) * 10_000
+          : null;
+      const isFundingSettlementHour = Math.floor(barCloseMs / MS_1H) % 8 === 0;
+
       insertEngineEvent(db, {
-        atMs: Date.now(),
+        atMs: filledAtMs,
         traceId,
         kind: 'EXECUTION_FINISHED',
         symbol: sym,
@@ -1175,9 +1292,25 @@ export async function scanMultiStrategyBar(
           status: execOutcome.status,
           filledQty: execOutcome.filledQty,
           avgEntryPrice: execOutcome.avgEntryPrice,
+          tca: {
+            barCloseMs,
+            scanStartedAtMs,
+            submitAtMs,
+            filledAtMs,
+            signalToSubmitLagMs: submitAtMs - barCloseMs,
+            scanToSubmitLagMs: submitAtMs - scanStartedAtMs,
+            submitToFillMs: filledAtMs - submitAtMs,
+            markAtSignal: signalClose,
+            markAtSubmit: cand.referencePrice,
+            avgFillPrice: fillPrice,
+            signalToFillSlippageBps:
+              signalToFillSlippageBps === null ? null : Number(signalToFillSlippageBps.toFixed(2)),
+            fundingBps: Number(liveFundingBps.toFixed(3)),
+            isFundingSettlementHour,
+          },
         },
       });
-      await alert(
+      fireAlert(
         execOutcome.status === 'PROTECTED' ? 'INFO' : 'WARN',
         `${sym} [${STRATEGY_CATALOG[cand.strategyId].code}] ${cand.direction} ${execOutcome.status}`,
         `${cand.reasoning} · qty=${execOutcome.filledQty} @ ${execOutcome.avgEntryPrice ?? cand.referencePrice}`,
@@ -1194,6 +1327,10 @@ export async function scanMultiStrategyBar(
         archetypeLabelZh: cand.archetypeLabelZh,
         strategies: cand.strategyAudits,
       });
+    }
+
+    if (phase3Mutated) {
+      await state.refreshExchange(broker);
     }
   }
 

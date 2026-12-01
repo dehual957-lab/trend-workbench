@@ -627,12 +627,17 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     logger: log,
   });
   feed.subscribe((event) => {
+    const prevFeedStatus = guard.state().status;
     if (event.type === 'frame') {
       guard.recordFrame(event.atMs);
       state.touchMarket();
     }
     if (event.type === 'stalled') guard.recordWsStall(event.reason);
     if (event.type === 'recovered') log('[feed] WS 有帧了，等待连续健康证据');
+    const nextFeedStatus = guard.state().status;
+    if (nextFeedStatus !== prevFeedStatus) {
+      ledger.updateHealth(db, { feedStatus: nextFeedStatus }, Date.now());
+    }
   });
   feed.start();
 

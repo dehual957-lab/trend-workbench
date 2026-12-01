@@ -346,9 +346,9 @@ export async function reconcileNow(deps: ControlDeps): Promise<{ clean: boolean;
       detail: { trigger: 'manual' },
     });
     try {
-      const report = await deps.reconciler.runCycle('periodic');
+      const snapshot = await deps.state.captureExchange(deps.broker);
+      const report = await deps.reconciler.runCycle('periodic', snapshot);
       deps.state.recordReconcile(report, 'manual');
-      await deps.state.refreshExchange(deps.broker);
       deps.logger?.(`[control] reconcile clean=${report.clean} blocking=${report.blocking}`);
       insertEngineEvent(deps.db, {
         atMs: Date.now(),
@@ -454,14 +454,12 @@ export async function killEngine(
       result.errors.push(...cancel.errors);
 
       deps.state.setPhase('RECONCILING');
-      const report = await deps.reconciler.runCycle('periodic');
+      const snapshot = await deps.state.captureExchange(deps.broker);
+      const report = await deps.reconciler.runCycle('periodic', snapshot);
       result.reconcileClean = report.clean;
       deps.state.recordReconcile(report, 'kill');
 
-      await deps.state.refreshExchange(deps.broker);
-      const positions = (await deps.broker.getPositions()).filter(
-        (position) => Math.abs(position.positionAmt) > 0,
-      );
+      const positions = snapshot.positions.filter((position) => Math.abs(position.positionAmt) > 0);
       const intents = ledger.openIntents(deps.db);
 
       for (const position of positions) {

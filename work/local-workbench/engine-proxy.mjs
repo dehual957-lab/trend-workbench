@@ -111,6 +111,35 @@ export function readOfflineSnapshot(dbPath, riskConfig) {
       )
       .all();
     const reconcile = db.prepare('SELECT * FROM reconcile_reports ORDER BY id DESC LIMIT 1').get();
+    // 旧库可能还没有 engine_events（或尚未升级到 v8），离线模式退化为空扫描审计。
+    let scanEvents = [];
+    try {
+      scanEvents = db
+        .prepare(`SELECT id, at_ms, detail_json FROM engine_events WHERE kind = 'SCAN_COMPLETED' ORDER BY id DESC LIMIT 5`)
+        .all();
+    } catch {
+      scanEvents = [];
+    }
+    const recentScans = scanEvents.flatMap((row) => {
+      const detail = safeJson(row.detail_json);
+      if (!detail || typeof detail.barCloseMs !== 'number') return [];
+      return [
+        {
+          id: row.id,
+          atMs: row.at_ms,
+          barOpenMs: Number(detail.barOpenMs ?? 0),
+          barCloseMs: Number(detail.barCloseMs),
+          timeframe: detail.timeframe ?? '',
+          trigger: detail.trigger ?? '',
+          startedAtMs: Number(detail.startedAtMs ?? row.at_ms),
+          finishedAtMs: Number(detail.finishedAtMs ?? row.at_ms),
+          durationMs: Number(detail.durationMs ?? 0),
+          counts: detail.counts ?? {},
+          strategyCounts: detail.strategyCounts ?? {},
+          symbols: Array.isArray(detail.symbols) ? detail.symbols : [],
+        },
+      ];
+    });
     const ordersByClientId = new Map(exchangeOrders.map((order) => [order.clientOrderId, order]));
     const ordersByIntent = new Map();
     for (const order of orders) {
@@ -309,6 +338,7 @@ export function readOfflineSnapshot(dbPath, riskConfig) {
         settledAtMs: row.settled_at_ms,
         createdAtMs: row.created_at_ms,
       })),
+      recentScans,
       capturedAt: saved?.captured_at_ms ?? null,
     };
   } catch {

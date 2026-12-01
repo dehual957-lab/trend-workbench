@@ -18,7 +18,7 @@ import {
   upsertRuntimeStatus,
   type EnginePhase,
 } from '../db/audit.ts';
-import { listDecisions, recentExecutionEvents, reconcileReportViews } from './queries.ts';
+import { listDecisions, recentExecutionEvents, recentScanEvents, reconcileReportViews } from './queries.ts';
 import type {
   EngineHealthView,
   EngineSnapshot,
@@ -35,6 +35,15 @@ export interface ExchangeState {
   positions: PositionSnapshot[];
   orders: OrderSnapshot[];
   capturedAtMs: number | null;
+}
+
+/** 一次对账只允许读取一次交易所状态；失败项以 errors 返回，由 Reconciler 保持 DIRTY。 */
+export interface ExchangeCapture {
+  account: AccountSnapshot | null;
+  positions: PositionSnapshot[];
+  orders: OrderSnapshot[];
+  capturedAtMs: number;
+  errors: string[];
 }
 
 interface StateOptions {
@@ -168,8 +177,14 @@ export class LiveState {
     this.persist(this.clock());
   }
 
-  setScanStarted(symbol: string): void {
+  /** 每轮扫描开始时立刻记录，保证 16 币全部无信号时也能看到扫描确实执行过。 */
+  beginScan(): void {
     this.lastScanStartedMs = this.clock();
+    this.setPhase('SCANNING', null);
+  }
+
+  setScanStarted(symbol: string): void {
+    // 逐币种的阶段切换只更新当前标的；扫描开始时间由 beginScan() 统一记录，避免被候选币种覆盖。
     this.setPhase('SCANNING', symbol);
   }
 
@@ -228,6 +243,48 @@ export class LiveState {
     } catch (error) {
       this.log(`[state] 刷新交易所快照失败: ${(error as Error).message}`);
     }
+  }
+
+  /**
+   * 对账周期专用：account + positions + openOrders 只读一次，返回给 Reconciler 复用。
+   * 任一接口失败都记录在 errors 中（对账必须保持 DIRTY），且不会用空数组覆盖界面最后一份有效快照。
+   */
+  async captureExchange(broker: {
+    getAccount(): Promise<AccountSnapshot>;
+    getPositions(): Promise<PositionSnapshot[]>;
+    getOpenOrders(): Promise<OrderSnapshot[]>;
+  }): Promise<ExchangeCapture> {
+    const capturedAtMs = this.clock();
+    const [accountResult, positionsResult, ordersResult] = await Promise.allSettled([
+      broker.getAccount(),
+      broker.getPositions(),
+      broker.getOpenOrders(),
+    ]);
+    const errors: string[] = [];
+    const describe = (label: string, result: PromiseSettledResult<unknown>): string | null => {
+      if (result.status === 'fulfilled') return null;
+      return `${label}: ${(result.reason as Error)?.message ?? String(result.reason)}`;
+    };
+    for (const message of [
+      describe('account', accountResult),
+      describe('positions', positionsResult),
+      describe('orders', ordersResult),
+    ]) {
+      if (message) errors.push(message);
+    }
+    const capture: ExchangeCapture = {
+      account: accountResult.status === 'fulfilled' ? accountResult.value : null,
+      positions: positionsResult.status === 'fulfilled' ? positionsResult.value : [],
+      orders: ordersResult.status === 'fulfilled' ? ordersResult.value : [],
+      capturedAtMs,
+      errors,
+    };
+    if (errors.length === 0) {
+      this.setExchangeSnapshot(capture.account, capture.positions, capture.orders);
+    } else {
+      this.log(`[state] 交易所快照读取失败（本轮对账保持 DIRTY）: ${errors.join(' | ')}`);
+    }
+    return capture;
   }
 
   recordReconcile(report: ReconcileReport, trigger: string): void {
@@ -340,6 +397,7 @@ export class LiveState {
         : null,
       lastReconcile,
       recentDecisions: listDecisions(this.db, { limit: 20 }),
+      recentScans: recentScanEvents(this.db, 5),
       recentExecutions: recentExecutionEvents(this.db, 8),
       capturedAt: this.exchange.capturedAtMs,
     };

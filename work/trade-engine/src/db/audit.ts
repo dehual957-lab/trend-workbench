@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 
 import type { Db } from './client.ts';
 import type { ReconcileReport } from '../execution/reconciler.ts';
+import type { ScanCompletedPayload } from '../scanner/scan-audit.ts';
 
 export const ENGINE_PHASES = ['IDLE', 'SCANNING', 'DECIDING', 'EXECUTING', 'RECONCILING', 'HALTED'] as const;
 export type EnginePhase = (typeof ENGINE_PHASES)[number];
@@ -19,6 +20,7 @@ export type EngineEventKind =
   | 'BOOT'
   | 'SHUTDOWN'
   | 'SCAN_STARTED'
+  | 'SCAN_COMPLETED'
   | 'STALE_TARGET_SKIPPED'
   | 'FEATURE_READY'
   | 'GRAY_ZONE_CHECKED'
@@ -49,6 +51,7 @@ export const ENGINE_EVENT_KINDS: readonly EngineEventKind[] = [
   'BOOT',
   'SHUTDOWN',
   'SCAN_STARTED',
+  'SCAN_COMPLETED',
   'STALE_TARGET_SKIPPED',
   'FEATURE_READY',
   'GRAY_ZONE_CHECKED',
@@ -278,6 +281,41 @@ export function insertEngineEvent(db: Db, input: EngineEventInput): number {
     ],
   );
   return result.lastInsertRowid;
+}
+
+/**
+ * 幂等写入 SCAN_COMPLETED：trace_id 固定为 `scan:<barCloseMs>`，
+ * 依赖 v8 部分唯一索引挡住重启/补跑导致的重复扫描事件。
+ */
+export function insertScanCompletedEvent(
+  db: Db,
+  payload: ScanCompletedPayload,
+): { inserted: boolean; id: number | null; traceId: string } {
+  const traceId = `scan:${payload.barCloseMs}`;
+  const result = db.run(
+    `INSERT OR IGNORE INTO engine_events (at_ms, trace_id, kind, symbol, decision_id, intent_id, detail_json)
+     VALUES (?, ?, 'SCAN_COMPLETED', NULL, NULL, NULL, ?)`,
+    [payload.finishedAtMs, traceId, JSON.stringify(payload)],
+  );
+  return {
+    inserted: result.changes > 0,
+    id: result.changes > 0 ? result.lastInsertRowid : null,
+    traceId,
+  };
+}
+
+export function listScanCompletedEvents(
+  db: Db,
+  limit = 5,
+): Array<{ id: number; at_ms: number; trace_id: string | null; detail_json: string | null }> {
+  return db.all(
+    `SELECT id, at_ms, trace_id, detail_json
+       FROM engine_events
+      WHERE kind = 'SCAN_COMPLETED'
+      ORDER BY id DESC
+      LIMIT ?`,
+    [Math.max(1, Math.min(50, limit))],
+  );
 }
 
 export function listEngineEvents(

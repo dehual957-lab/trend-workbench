@@ -75,11 +75,17 @@ import { AsyncMutex, type ControlDeps } from './api/control.ts';
 import { startControlApi, type ControlApiHandle } from './api/server.ts';
 import {
   insertEngineEvent,
+  insertScanCompletedEvent,
   pruneAuditRows,
   systemTraceId,
   traceIdFor,
   upsertDecisionAudit,
 } from './db/audit.ts';
+import {
+  buildScanCompletedPayload,
+  formatScanLogLine,
+  type ScanSymbolAudit,
+} from './scanner/scan-audit.ts';
 
 /** PLAN_FIRST 下 AI 结果尚未返回时使用的占位决策（仅用于门禁签名，AI 层已被策略跳过）。 */
 const ADVISORY_STUB: AiDecision = {
@@ -124,7 +130,7 @@ export interface RuntimeHandle {
   log: EngineLogger;
   shutdown: (reason: string) => Promise<void>;
   /** 测试/运维用：立刻跑一次指定收盘 K 线的扫描 */
-  scanOnce: (barOpenMs: number) => Promise<ScanResult[]>;
+  scanOnce: (barOpenMs: number, trigger?: string) => Promise<ScanResult[]>;
   riskLedger: RiskLedger;
   notifier: Notifier;
   state: LiveState;
@@ -622,10 +628,11 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   }
 
   // ── 启动自愈对账 ────────────────────────────────────────────────────
-  const startupReport = await reconciler.runStartup();
+  // 启动、定时与手工对账统一只读一次 account/positions/openOrders，同一份快照同时喂给对账与界面。
+  const startupSnapshot = await state.captureExchange(broker);
+  const startupReport = await reconciler.runStartup(startupSnapshot);
   log(`[boot] 启动对账 clean=${startupReport.clean} blocking=${startupReport.blocking} adopted=${startupReport.adoptedEntries} reattached=${startupReport.reattachedStops}`);
   state.recordReconcile(startupReport, 'startup');
-  await state.refreshExchange(broker);
   state.start();
   state.markIdle();
 
@@ -717,11 +724,38 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   const archetypeRegistry = new Map<string, LiveSymbolStrategyState>();
   seedArchetypeRegistry(config, db, config.live.symbols, archetypeRegistry);
 
-  async function scanOnce(barOpenMs: number): Promise<ScanResult[]> {
-    return operationLock.run(() => scanOnceInner(barOpenMs));
+  async function scanOnce(barOpenMs: number, trigger = 'scheduled'): Promise<ScanResult[]> {
+    return operationLock.run(() => scanOnceInner(barOpenMs, trigger));
   }
 
-  async function scanOnceInner(barOpenMs: number): Promise<ScanResult[]> {
+  function recordScanAudit(input: {
+    barOpenMs: number;
+    barCloseMs: number;
+    timeframe: string;
+    trigger: string;
+    startedAtMs: number;
+    symbols: ScanSymbolAudit[];
+  }): void {
+    const payload = buildScanCompletedPayload({ ...input, finishedAtMs: Date.now() });
+    for (const item of payload.symbols) log(`[scan] ${formatScanLogLine(item)}`);
+    const countsText = Object.entries(payload.counts)
+      .map(([key, value]) => `${key}=${value}`)
+      .join(',');
+    try {
+      const { inserted } = insertScanCompletedEvent(db, payload);
+      log(
+        `[scan] SCAN_COMPLETED bar=${new Date(payload.barCloseMs).toISOString()} trigger=${payload.trigger} ` +
+          `durationMs=${payload.durationMs} ${countsText} inserted=${inserted}`,
+      );
+    } catch (error) {
+      log(`[scan] 写入 SCAN_COMPLETED 失败: ${(error as Error).message}`);
+    }
+    return;
+  }
+
+  async function scanOnceInner(barOpenMs: number, trigger = 'scheduled'): Promise<ScanResult[]> {
+    const scanStartedAtMs = Date.now();
+    state.beginScan();
     if (config.live.strategy === 'multi_strategy') {
       const multiResults = await scanMultiStrategyBar(
         {
@@ -741,7 +775,27 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
         barOpenMs,
       );
       ledger.updateHealth(db, { lastScanMs: Date.now(), feedStatus: guard.state().status }, Date.now());
-      state.setScanFinished(multiResults.map((item) => `${item.symbol}:${item.outcome}`).join(','));
+      recordScanAudit({
+        barOpenMs,
+        barCloseMs: barOpenMs + 3_600_000,
+        timeframe: '1h',
+        trigger,
+        startedAtMs: scanStartedAtMs,
+        symbols: multiResults.map((item) => ({
+          symbol: item.symbol,
+          outcome: item.outcome,
+          detail: item.detail,
+          archetype: item.archetype ?? null,
+          archetypeLabelZh: item.archetypeLabelZh ?? null,
+          strategies: item.strategies ?? [],
+        })),
+      });
+      const summary = multiResults
+        .reduce<Record<string, number>>((acc, item) => {
+          acc[item.outcome] = (acc[item.outcome] ?? 0) + 1;
+          return acc;
+        }, {});
+      state.setScanFinished(Object.entries(summary).map(([key, value]) => `${key}:${value}`).join(','));
       state.touchLoop();
       return multiResults;
     }
@@ -764,6 +818,22 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       }
     }
     ledger.updateHealth(db, { lastScanMs: Date.now(), feedStatus: guard.state().status }, Date.now());
+    const barMs = config.live.scheduler.barIntervalMs === 14_400_000 ? 14_400_000 : 3_600_000;
+    recordScanAudit({
+      barOpenMs,
+      barCloseMs: barOpenMs + barMs,
+      timeframe: barMs === 14_400_000 ? '4h' : '1h',
+      trigger,
+      startedAtMs: scanStartedAtMs,
+      symbols: results.map((item) => ({
+        symbol: item.symbol,
+        outcome: item.outcome,
+        detail: item.detail,
+        archetype: null,
+        archetypeLabelZh: null,
+        strategies: [],
+      })),
+    });
     state.setScanFinished(results.map((item) => `${item.symbol}:${item.outcome}`).join(','));
     state.touchLoop();
     return results;
@@ -2686,9 +2756,9 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
           }
         }
         ledger.updateHealth(db, { feedStatus: guard.state().status }, Date.now());
-        const report = await reconciler.runCycle('periodic');
+        const snapshot = await state.captureExchange(broker);
+        const report = await reconciler.runCycle('periodic', snapshot);
         state.recordReconcile(report, 'periodic');
-        await state.refreshExchange(broker);
         log(`[reconcile] periodic clean=${report.clean} blocking=${report.blocking}`);
       } catch (error) {
         log(`[reconcile] periodic 异常: ${(error as Error).message}`);
@@ -2837,7 +2907,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     const targetBar = expectedLatestClosedBarOpenMs(Date.now(), config.live.scheduler.barIntervalMs);
     setTimeout(() => {
       log(`[scan] 启动扫描触发 TRADE_ENGINE_SCAN_ON_START_MS=${scanOnStartMs} bar=${new Date(targetBar).toISOString()}`);
-      void scanOnce(targetBar);
+      void scanOnce(targetBar, 'startup');
     }, scanOnStartMs);
   }
 

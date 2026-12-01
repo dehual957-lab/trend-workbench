@@ -231,6 +231,37 @@ export interface ReconcileReportView {
   createdAtMs: number;
 }
 
+export interface ScanStrategyAuditView {
+  strategyId: string;
+  code: string;
+  status: string;
+  detail?: string | null;
+}
+
+export interface ScanSymbolAuditView {
+  symbol: string;
+  outcome: string;
+  detail: string;
+  archetype: string | null;
+  archetypeLabelZh: string | null;
+  strategies: ScanStrategyAuditView[];
+}
+
+export interface ScanEventView {
+  id: number;
+  atMs: number;
+  barOpenMs: number;
+  barCloseMs: number;
+  timeframe: string;
+  trigger: string;
+  startedAtMs: number;
+  finishedAtMs: number;
+  durationMs: number;
+  counts: Record<string, number>;
+  strategyCounts: Record<string, number>;
+  symbols: ScanSymbolAuditView[];
+}
+
 export interface EngineSnapshot {
   source: SnapshotSource;
   stale: boolean;
@@ -248,6 +279,7 @@ export interface EngineSnapshot {
   risk: RiskView | null;
   lastReconcile: ReconcileReportView | null;
   recentDecisions: DecisionSummary[];
+  recentScans: ScanEventView[];
   recentExecutions: ExecutionEventView[];
   capturedAt: number | null;
 }

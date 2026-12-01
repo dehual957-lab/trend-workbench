@@ -133,6 +133,8 @@ test('offline snapshot: read-only SQLite fallback marks source/stale and keeps o
         ai_risk_flags_json TEXT, ai_reasoning TEXT, final_gate_status TEXT, reject_reason TEXT, label_source TEXT,
         net_pnl_bps REAL, max_favorable_excursion_bps REAL, max_adverse_excursion_bps REAL, settled_at_ms INTEGER,
         created_at_ms INTEGER);
+      CREATE TABLE engine_events (id INTEGER PRIMARY KEY, at_ms INTEGER, trace_id TEXT, kind TEXT, symbol TEXT,
+        decision_id INTEGER, intent_id INTEGER, detail_json TEXT);
       INSERT INTO runtime_status VALUES (1, 'PAPER', 'https://testnet.binancefuture.com', 'IDLE', 1, 1, 1, NULL, NULL, NULL, NULL);
       INSERT INTO engine_health VALUES (1, 'HEALTHY', 'CLEAN', 1, 1, NULL, 0, NULL);
       INSERT INTO risk_daily_state VALUES ('2026-11-30', 200, 0, 0, 0, 0, 0, NULL, 1);
@@ -143,6 +145,22 @@ test('offline snapshot: read-only SQLite fallback marks source/stale and keeps o
       positions: [{ symbol: 'ETHUSDT', positionAmt: 0.5, entryPrice: 3000, markPrice: 3010, unrealizedPnl: 5, leverage: 1, marginType: 'isolated', positionSide: 'BOTH', updateTimeMs: 1 }],
       orders: [],
     }));
+    db.prepare('INSERT INTO engine_events (id, at_ms, trace_id, kind, symbol, decision_id, intent_id, detail_json) VALUES (1, 2, ?, ?, NULL, NULL, NULL, ?)').run(
+      'scan:3600000',
+      'SCAN_COMPLETED',
+      JSON.stringify({
+        barOpenMs: 0,
+        barCloseMs: 3_600_000,
+        timeframe: '1h',
+        trigger: 'scheduled',
+        startedAtMs: 1,
+        finishedAtMs: 2,
+        durationMs: 1,
+        counts: { SKIPPED_NO_PLAN: 1 },
+        strategyCounts: { NO_4H_ZONE: 1 },
+        symbols: [{ symbol: 'ETHUSDT', outcome: 'SKIPPED_NO_PLAN', detail: '无信号', archetype: null, archetypeLabelZh: null, strategies: [{ strategyId: 'chan_mtf_c4_1h', code: 'C4', status: 'NO_4H_ZONE' }] }],
+      }),
+    );
   } finally {
     db.close();
   }
@@ -167,6 +185,9 @@ test('offline snapshot: read-only SQLite fallback marks source/stale and keeps o
   assert.equal(snapshot.engine.aiPolicy, 'OFF');
   assert.equal(snapshot.engine.decisionPolicy, 'PLAN_FIRST');
   assert.equal(snapshot.engine.barIntervalMs, 14_400_000);
+  assert.equal(snapshot.recentScans.length, 1);
+  assert.equal(snapshot.recentScans[0].strategyCounts.NO_4H_ZONE, 1);
+  assert.equal(snapshot.recentScans[0].symbols[0].strategies[0].code, 'C4');
 });
 
 test('offline snapshot: TRAILING_ONLY 暴露 tpMode 且优先选中活跃止损单 _SLR1', async () => {

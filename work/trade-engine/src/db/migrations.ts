@@ -12,7 +12,7 @@
  */
 import type { Db } from './client.ts';
 
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 export const CORE_TABLES = [
   'ai_decisions',
@@ -323,6 +323,11 @@ CREATE TABLE IF NOT EXISTS archetype_daily_reviews (
   summary_zh TEXT NOT NULL,
   items_json TEXT NOT NULL
 );
+
+-- v8: 扫描审计幂等键。同一根已收盘 K 线只保留一条 SCAN_COMPLETED，
+-- 重启或补跑不会重复写入；其余事件类型不受影响。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_engine_events_scan_completed
+  ON engine_events (trace_id) WHERE kind = 'SCAN_COMPLETED';
 `;
 
 function hasColumn(db: Db, table: string, column: string): boolean {

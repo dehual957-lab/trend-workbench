@@ -43,6 +43,12 @@ export interface BinanceFuturesOptions {
   logger?: (line: string) => void;
   /** /sapi 提现权限探测的宿主（fapi 与 sapi 不同域） */
   restrictionsBaseUrl?: string;
+  /** 只读 GET 的最大尝试次数（含首次），默认 3；写操作永不自动重试。 */
+  readRetryAttempts?: number;
+  /** 只读 GET 指数退避基准毫秒，默认 200ms。 */
+  readRetryBaseDelayMs?: number;
+  /** 测试用：可注入的 sleep，默认 setTimeout。 */
+  sleepImpl?: (ms: number) => Promise<void>;
 }
 
 export interface RawSymbolInfo {
@@ -144,6 +150,9 @@ export class BinanceFuturesBroker implements BrokerAdapter {
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => number;
   private readonly logger: (line: string) => void;
+  private readonly readRetryAttempts: number;
+  private readonly readRetryBaseDelayMs: number;
+  private readonly sleepImpl: (ms: number) => Promise<void>;
   private timeOffsetMs = 0;
 
   constructor(options: BinanceFuturesOptions) {
@@ -160,6 +169,9 @@ export class BinanceFuturesBroker implements BrokerAdapter {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.now = options.now ?? (() => Date.now());
     this.logger = options.logger ?? (() => {});
+    this.readRetryAttempts = Math.max(1, Math.trunc(options.readRetryAttempts ?? 3));
+    this.readRetryBaseDelayMs = Math.max(0, options.readRetryBaseDelayMs ?? 200);
+    this.sleepImpl = options.sleepImpl ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
 
   get baseHost(): string {
@@ -206,7 +218,51 @@ export class BinanceFuturesBroker implements BrokerAdapter {
     return this.timeOffsetMs;
   }
 
+  /**
+   * 只读 GET 允许有限重试：跨境链路偶发超时/502 时，单次失败不应直接把对账打成 DIRTY。
+   * 写操作（POST/DELETE）绝不自动重试——重复下单风险由状态机（先查单）兜底。
+   */
   private async request<T>(
+    method: 'GET' | 'POST' | 'DELETE',
+    path: string,
+    params: Record<string, ParamValue> = {},
+    options: { signed?: boolean; baseUrlOverride?: string } = {},
+  ): Promise<T> {
+    if (method !== 'GET') return this.requestOnce<T>(method, path, params, options);
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= this.readRetryAttempts; attempt += 1) {
+      try {
+        return await this.requestOnce<T>(method, path, params, options);
+      } catch (error) {
+        lastError = error;
+        const retriable = this.isRetriableReadError(error);
+        if (!retriable || attempt >= this.readRetryAttempts) break;
+        if (error instanceof BrokerError && error.code === -1021) {
+          // recvWindow 校验失败说明本地时钟已漂移：重签时间戳前先重新校准。
+          try {
+            await this.measureClockOffset();
+          } catch (syncError) {
+            this.logger(`[binance] -1021 后重新校时失败: ${(syncError as Error).message}`);
+          }
+        }
+        const delayMs = this.readRetryBaseDelayMs * 2 ** (attempt - 1);
+        this.logger(
+          `[binance] GET ${path} 第 ${attempt}/${this.readRetryAttempts} 次失败（${(error as Error).message}），` +
+            `${delayMs}ms 后重试`,
+        );
+        if (delayMs > 0) await this.sleepImpl(delayMs);
+      }
+    }
+    throw lastError;
+  }
+
+  private isRetriableReadError(error: unknown): boolean {
+    if (!(error instanceof BrokerError)) return false;
+    if (error.code === -1021) return true;
+    return error.kind === 'TIMEOUT' || error.kind === 'NETWORK' || error.kind === 'SERVER';
+  }
+
+  private async requestOnce<T>(
     method: 'GET' | 'POST' | 'DELETE',
     path: string,
     params: Record<string, ParamValue> = {},

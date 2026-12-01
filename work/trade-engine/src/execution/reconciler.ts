@@ -87,6 +87,16 @@ export interface ReconcilerDeps {
 
 export type ReconcileStatus = 'CLEAN' | 'DIRTY';
 
+/**
+ * 一个对账周期由调用方只读一次交易所状态后传入，避免 Reconciler 与界面刷新各读一遍。
+ * errors 非空（账户/仓位/挂单任一失败）时本轮必须保持 DIRTY。
+ */
+export interface ReconcileExchangeSnapshot {
+  positions: PositionSnapshot[];
+  orders: OrderSnapshot[];
+  errors?: string[];
+}
+
 export class Reconciler {
   private readonly db: Db;
   private readonly broker: BrokerAdapter;
@@ -128,14 +138,14 @@ export class Reconciler {
   }
 
   /** 启动自愈：先 DIRTY，跑完再决定是否 CLEAN。 */
-  async runStartup(): Promise<ReconcileReport> {
+  async runStartup(snapshot?: ReconcileExchangeSnapshot): Promise<ReconcileReport> {
     updateHealth(this.db, { reconcileStatus: 'DIRTY' }, this.clock());
     this.log('[reconcile] 启动自愈开始，reconcile_status=DIRTY');
-    const report = await this.runCycle('startup');
+    const report = await this.runCycle('startup', snapshot);
     return report;
   }
 
-  async runCycle(trigger: 'startup' | 'periodic' = 'periodic'): Promise<ReconcileReport> {
+  async runCycle(trigger: 'startup' | 'periodic' = 'periodic', snapshot?: ReconcileExchangeSnapshot): Promise<ReconcileReport> {
     const startedAtMs = this.clock();
     const issues: ReconcileIssue[] = [];
     const nakedRecoveries: Array<{ intentId: number; nakedMs: number }> = [];
@@ -146,20 +156,58 @@ export class Reconciler {
 
     let positions: PositionSnapshot[] = [];
     let exchangeOrders: OrderSnapshot[] = [];
-    try {
-      positions = (await this.broker.getPositions()).filter((position) => Math.abs(position.positionAmt) > 0);
-      exchangeOrders = await this.broker.getOpenOrders();
-    } catch (error) {
-      const message = describeError(error);
-      issues.push({
-        kind: 'ENTRY_PENDING',
-        symbol: '*',
-        intentId: null,
-        detail: `交易所状态不可读: ${message}`,
-        resolution: '保持 DIRTY，等待下一轮',
-        blocking: true,
-      });
-      return this.finish(startedAtMs, issues, { adoptedEntries, reattachedStops, cancelledOrphans, flattened, nakedRecoveries, positions, exchangeOrders }, trigger);
+    if (snapshot) {
+      positions = snapshot.positions.filter((position) => Math.abs(position.positionAmt) > 0);
+      exchangeOrders = snapshot.orders;
+      const errors = snapshot.errors ?? [];
+      if (errors.length > 0) {
+        // 账户/仓位/挂单任一读取失败都保持 DIRTY，但继续用已拿到的数据做安全修复。
+        const missingExchangeState = errors.some((item) => /^(positions|orders):/.test(item));
+        issues.push({
+          kind: 'ENTRY_PENDING',
+          symbol: '*',
+          intentId: null,
+          detail: `交易所状态读取失败（保持 DIRTY）: ${errors.join(' | ')}`,
+          resolution: '等待下一轮；本轮不清零',
+          blocking: true,
+        });
+        if (missingExchangeState) {
+          const report = this.finish(
+            startedAtMs,
+            issues,
+            { adoptedEntries, reattachedStops, cancelledOrphans, flattened, nakedRecoveries, positions, exchangeOrders },
+            trigger,
+          );
+          this.persistHealth(report, issues);
+          this.lastReport = report;
+          return report;
+        }
+      }
+    } else {
+      try {
+        positions = (await this.broker.getPositions()).filter((position) => Math.abs(position.positionAmt) > 0);
+        exchangeOrders = await this.broker.getOpenOrders();
+      } catch (error) {
+        const message = describeError(error);
+        issues.push({
+          kind: 'ENTRY_PENDING',
+          symbol: '*',
+          intentId: null,
+          detail: `交易所状态不可读: ${message}`,
+          resolution: '保持 DIRTY，等待下一轮',
+          blocking: true,
+        });
+        const report = this.finish(
+          startedAtMs,
+          issues,
+          { adoptedEntries, reattachedStops, cancelledOrphans, flattened, nakedRecoveries, positions, exchangeOrders },
+          trigger,
+        );
+        // 旧实现这里直接 return，periodic 失败时 engine_health 会停留在上一轮的 CLEAN。
+        this.persistHealth(report, issues);
+        this.lastReport = report;
+        return report;
+      }
     }
 
     const filtersBySymbol = await this.loadFilters([...new Set(openIntents(this.db).map((intent) => intent.symbol))], issues);
@@ -292,20 +340,32 @@ export class Reconciler {
       trigger,
     );
     const blocking = report.blocking;
-    updateHealth(
-      this.db,
-      {
-        reconcileStatus: blocking === 0 ? 'CLEAN' : 'DIRTY',
-        lastReconcileMs: report.finishedAtMs,
-        lastError: blocking === 0 ? null : issues.filter((issue) => issue.blocking).map((issue) => `${issue.kind}:${issue.detail}`).join(' | ').slice(0, 500),
-      },
-      report.finishedAtMs,
-    );
+    this.persistHealth(report, issues);
     if (blocking === 0 && getHealth(this.db).reconcileStatus !== 'CLEAN') {
       this.log('[reconcile] 对账清零，reconcile_status=CLEAN');
     }
     this.lastReport = report;
     return report;
+  }
+
+  /** 对账结果落 engine_health；失败路径也必须调用，避免上一轮 CLEAN 被误当成最新状态。 */
+  private persistHealth(report: ReconcileReport, issues: ReconcileIssue[]): void {
+    updateHealth(
+      this.db,
+      {
+        reconcileStatus: report.blocking === 0 ? 'CLEAN' : 'DIRTY',
+        lastReconcileMs: report.finishedAtMs,
+        lastError:
+          report.blocking === 0
+            ? null
+            : issues
+                .filter((issue) => issue.blocking)
+                .map((issue) => `${issue.kind}:${issue.detail}`)
+                .join(' | ')
+                .slice(0, 500),
+      },
+      report.finishedAtMs,
+    );
   }
 
   private async reconcileIntent(

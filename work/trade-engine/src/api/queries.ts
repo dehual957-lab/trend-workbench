@@ -3,7 +3,8 @@
  */
 import type { Db } from '../db/client.ts';
 import type { RuntimeConfig } from '../config.ts';
-import { listReconcileReports, latestPreflightReport } from '../db/audit.ts';
+import { listReconcileReports, listScanCompletedEvents, latestPreflightReport } from '../db/audit.ts';
+import type { ScanCompletedPayload } from '../scanner/scan-audit.ts';
 import type {
   DecisionDetail,
   DecisionSummary,
@@ -15,6 +16,7 @@ import type {
   PreflightReportView,
   ReconcileReportView,
   RuntimeConfigView,
+  ScanEventView,
 } from './types.ts';
 
 function safeJson<T = unknown>(value: string | null): T | null {
@@ -441,6 +443,30 @@ export function reconcileReportViews(db: Db, limit = 20): ReconcileReportView[] 
       createdAtMs: row.created_at_ms,
     };
   });
+}
+
+/** 最近扫描审计：直接读 SCAN_COMPLETED 事件，不依赖是否产生了成交决策。 */
+export function recentScanEvents(db: Db, limit = 5): ScanEventView[] {
+  const events: ScanEventView[] = [];
+  for (const row of listScanCompletedEvents(db, limit)) {
+    const detail = safeJson<Partial<ScanCompletedPayload>>(row.detail_json);
+    if (!detail || typeof detail.barCloseMs !== 'number') continue;
+    events.push({
+      id: row.id,
+      atMs: row.at_ms,
+      barOpenMs: Number(detail.barOpenMs ?? 0),
+      barCloseMs: Number(detail.barCloseMs),
+      timeframe: typeof detail.timeframe === 'string' ? detail.timeframe : '',
+      trigger: typeof detail.trigger === 'string' ? detail.trigger : '',
+      startedAtMs: Number(detail.startedAtMs ?? row.at_ms),
+      finishedAtMs: Number(detail.finishedAtMs ?? row.at_ms),
+      durationMs: Number(detail.durationMs ?? 0),
+      counts: detail.counts ?? {},
+      strategyCounts: detail.strategyCounts ?? {},
+      symbols: Array.isArray(detail.symbols) ? detail.symbols : [],
+    });
+  }
+  return events;
 }
 
 /** 最近的真实下单执行事件：前端据此弹桌面通知，按 id 去重。 */

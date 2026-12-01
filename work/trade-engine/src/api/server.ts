@@ -12,7 +12,7 @@ import path from 'node:path';
 import type { Db } from '../db/client.ts';
 import type { RuntimeConfig } from '../config.ts';
 import { createControlAudit, getControlAudit, updateControlAudit } from '../db/audit.ts';
-import { getDecisionDetail, ledgerSummary, listDecisions, latestPreflightView, configView, reconcileReportViews } from './queries.ts';
+import { getDecisionDetail, ledgerSummary, listDecisions, latestPreflightView, configView, recentScanEvents, reconcileReportViews } from './queries.ts';
 import { buildOfflineReviewReport } from '../training/offline-reviewer.ts';
 import type { LiveState } from './state.ts';
 import {
@@ -204,6 +204,9 @@ export async function startControlApi(options: ControlApiOptions): Promise<Contr
         }
         if (pathname === '/api/v1/reconcile/reports') {
           return json(res, 200, reconcileReportViews(db, numberParam(url, 'limit', 20)));
+        }
+        if (pathname === '/api/v1/scans') {
+          return json(res, 200, { scans: recentScanEvents(db, numberParam(url, 'limit', 5)) });
         }
         if (pathname === '/api/v1/config') {
           return json(res, 200, configView(config));

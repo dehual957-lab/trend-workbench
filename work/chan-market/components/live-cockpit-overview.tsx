@@ -23,11 +23,16 @@ import {
   computePositionStopImpact,
   computeSafetyBudgets,
   formatScanCountdown,
-  translateDecisionHeadline,
   translateFeedStatus,
   translateReconcileStatus,
 } from '@/lib/live-cockpit';
-import { parseLiveConfigDetail, type EngineSnapshot, type LiveConnectionState, type RuntimeConfigView } from '@/lib/live-engine-types';
+import {
+  parseLiveConfigDetail,
+  type EngineSnapshot,
+  type LiveConnectionState,
+  type RuntimeConfigView,
+  type ScanEventView,
+} from '@/lib/live-engine-types';
 import type { LiveEngineClient } from '@/lib/live-engine-client';
 import { nextBarCloseSchedule, strategyDisplay } from '@/lib/live-strategy-format';
 
@@ -81,6 +86,40 @@ function barFillTone(safePct: number | null, tripped: boolean): 'ok' | 'warn' | 
   if (safePct <= 25) return 'bad';
   if (safePct <= 55) return 'warn';
   return 'ok';
+}
+
+function scanDotClass(scan: ScanEventView): string {
+  const failed = (scan.counts.EXEC_FAILED ?? 0) + (scan.counts.ERROR ?? 0);
+  if (failed > 0) return 'bad';
+  if ((scan.counts.EXECUTED ?? 0) > 0) return 'ok';
+  if ((scan.counts.GATE_REJECTED ?? 0) > 0) return 'warn';
+  return '';
+}
+
+/** 无成交时给出一眼的「为什么没开仓」：每个币种取第一个非命中策略状态。 */
+function scanReasonPreview(scan: ScanEventView): string {
+  const parts: string[] = [];
+  for (const item of scan.symbols) {
+    const status =
+      item.strategies.find((strategy) => strategy.status !== 'SIGNAL' && strategy.status !== 'LOWER_PRIORITY_SKIPPED')?.status ??
+      item.strategies[0]?.status ??
+      item.outcome;
+    parts.push(`${item.symbol.replace(/USDT$/, '')}:${status}`);
+    if (parts.length >= 4) break;
+  }
+  return parts.join(' · ');
+}
+
+function scanDetailTitle(scan: ScanEventView): string {
+  return scan.symbols
+    .map(
+      (item) =>
+        `${item.symbol} ${item.outcome}` +
+        (item.strategies.length > 0
+          ? ` [${item.strategies.map((strategy) => `${strategy.code}:${strategy.status}`).join(', ')}]`
+          : ''),
+    )
+    .join('\n');
 }
 
 export default function LiveCockpitOverview({
@@ -158,8 +197,8 @@ export default function LiveCockpitOverview({
     [snapshot],
   );
   const orphanCount = snapshot?.orphanCount ?? unmanagedPositions.length;
-  const recentDecisions = useMemo(
-    () => (snapshot?.recentDecisions ?? []).slice(0, 5),
+  const recentScans = useMemo(
+    () => (snapshot?.recentScans ?? []).slice(0, 5),
     [snapshot],
   );
 
@@ -476,33 +515,47 @@ export default function LiveCockpitOverview({
             </button>
           </header>
 
-          {recentDecisions.length === 0 ? (
+          {recentScans.length === 0 ? (
             <p className="cockpit-empty-feed">
               {online
-                ? t('暂无最近扫描流水，等待下一个 4h 收线后更新。', 'No scan records yet; updates after the next 4h bar close.')
-                : t('连接本机实盘引擎后，这里会用大白话展示最近 5 次扫描与开仓结果。', 'Connect to the local trade engine to see the latest 5 scan decisions in plain language.')}
+                ? t('暂无扫描审计，等待下一个收线周期后更新。', 'No scan records yet; updates after the next bar close.')
+                : t('连接本机实盘引擎后，这里会展示最近 5 次扫描与每个币种未开仓的原因。', 'Connect to the local trade engine to see the latest 5 scans and why each symbol did not open.')}
             </p>
           ) : (
             <ul className="cockpit-feed-list">
-              {recentDecisions.map((decision) => {
-                const copy = translateDecisionHeadline(decision, t);
+              {recentScans.map((scan) => {
+                const executed = scan.counts.EXECUTED ?? 0;
+                const rejected = scan.counts.GATE_REJECTED ?? 0;
+                const failed = (scan.counts.EXEC_FAILED ?? 0) + (scan.counts.ERROR ?? 0);
+                const skipped = Math.max(0, scan.symbols.length - executed - rejected - failed);
                 return (
-                  <li key={decision.id}>
+                  <li key={scan.id}>
                     <button
                       type="button"
                       className="cockpit-feed-item"
-                      onClick={() => onSelectDecision(decision.id)}
-                      title={copy.hint}
+                      onClick={onOpenConsole}
+                      title={scanDetailTitle(scan)}
                     >
-                      <span className={`cockpit-feed-dot ${copy.tone}`} aria-hidden="true" />
+                      <span className={`cockpit-feed-dot ${scanDotClass(scan)}`} aria-hidden="true" />
                       <div className="cockpit-feed-main">
                         <div className="cockpit-feed-title">
-                          <b>{copy.title}</b>
-                          <code>{copy.rawCode}</code>
+                          <b>
+                            {t(
+                              `${scan.symbols.length} 个币种扫描`,
+                              `Scan: ${scan.symbols.length} symbols`,
+                            )}
+                          </b>
+                          <code>{scan.timeframe || '—'}</code>
                         </div>
                         <small>
-                          {decision.symbol.replace('USDT', '/USDT')} · {decision.timeframe} · {fmtClock(decision.closedBarTimeMs || decision.createdAtMs, locale)}
+                          {fmtClock(scan.barCloseMs, locale)} ·{' '}
+                          {t(
+                            `执行 ${executed} · 拒绝 ${rejected} · 跳过 ${skipped}`,
+                            `executed ${executed} · rejected ${rejected} · skipped ${skipped}`,
+                          )}
+                          {failed > 0 ? t(` · 失败 ${failed}`, ` · failed ${failed}`) : ''}
                         </small>
+                        <small>{scanReasonPreview(scan)}</small>
                       </div>
                       <ChevronRight size={15} className="cockpit-feed-arrow" aria-hidden="true" />
                     </button>

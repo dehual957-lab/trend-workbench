@@ -26,6 +26,7 @@ import { sizePosition } from '../risk/position-sizer.ts';
 import { isCoolingDown } from '../scanner/plan-store.ts';
 import type { StaleGuard } from '../scanner/stale-guard.ts';
 import { isCatchUpBar } from '../scanner/scheduler.ts';
+import type { ScanStrategyAudit } from '../scanner/scan-audit.ts';
 import type { LiveState } from '../api/state.ts';
 import type { AiDecision } from '../ai/schema.ts';
 import {
@@ -89,6 +90,10 @@ export interface MultiStrategyScanOutcome {
   decisionId: number | null;
   gateStatus: string | null;
   detail: string;
+  /** 性格分型与逐策略判定状态：扫描审计落库与控制台展示使用。 */
+  archetype?: CoinArchetype | null;
+  archetypeLabelZh?: string | null;
+  strategies?: ScanStrategyAudit[];
 }
 
 export interface MultiStrategyRunnerDeps {
@@ -165,10 +170,12 @@ interface CandidateEntry {
   riskWeight: number;
   priority: number;
   archetype: CoinArchetype;
+  archetypeLabelZh: string;
   maxHoldExitAtMs: number | null;
   referencePrice: number;
   reasoning: string;
   snapshotMeta: Record<string, unknown>;
+  strategyAudits: ScanStrategyAudit[];
 }
 
 async function runPool<T, R>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -412,12 +419,23 @@ export async function scanMultiStrategyBar(
 
   for (const intent of openIntentsBefore) {
     if (intent.state !== 'EXIT_PROTECTED') {
+      const stratId = (intent.strategy_id || 'chan_trend_c1_4h') as MultiStrategyId;
       results.set(intent.symbol, {
         symbol: intent.symbol,
         outcome: 'SKIPPED_NO_PLAN',
         decisionId: intent.decision_id,
         gateStatus: null,
         detail: `已有未结意图 #${intent.id} (${intent.state})`,
+        archetype: archetypeRegistry.get(intent.symbol)?.archetype ?? null,
+        archetypeLabelZh: archetypeRegistry.get(intent.symbol)?.archetypeLabelZh ?? null,
+        strategies: [
+          {
+            strategyId: stratId,
+            code: STRATEGY_CATALOG[stratId]?.code ?? stratId,
+            status: 'POSITION_MANAGED',
+            detail: intent.state,
+          },
+        ],
       });
       continue;
     }
@@ -609,6 +627,16 @@ export async function scanMultiStrategyBar(
       decisionId: intent.decision_id,
       gateStatus: null,
       detail: `已有活跃仓位 #${intent.id} (${stratId})，已执行持仓维护`,
+      archetype: archetypeRegistry.get(intent.symbol)?.archetype ?? null,
+      archetypeLabelZh: archetypeRegistry.get(intent.symbol)?.archetypeLabelZh ?? null,
+      strategies: [
+        {
+          strategyId: stratId,
+          code: STRATEGY_CATALOG[stratId]?.code ?? stratId,
+          status: 'POSITION_MANAGED',
+          detail: pos ? '持仓维护完成' : '交易所暂无对应持仓',
+        },
+      ],
     });
   }
 
@@ -628,6 +656,13 @@ export async function scanMultiStrategyBar(
           decisionId: null,
           gateStatus: null,
           detail: `行情拉取失败: ${data?.error ?? '无数据'}`,
+          archetype: archetypeRegistry.get(sym)?.archetype ?? null,
+          archetypeLabelZh: archetypeRegistry.get(sym)?.archetypeLabelZh ?? null,
+          strategies: (archetypeRegistry.get(sym)?.activeStrategies ?? []).map((assign) => ({
+            strategyId: assign.strategyId,
+            code: STRATEGY_CATALOG[assign.strategyId].code,
+            status: 'NO_DATA',
+          })),
         });
       }
       continue;
@@ -667,6 +702,14 @@ export async function scanMultiStrategyBar(
         decisionId: null,
         gateStatus: null,
         detail: `分型 ${lbl.zh}，当前未分配启用策略`,
+        archetype: arch,
+        archetypeLabelZh: lbl.zh,
+        strategies: assignments.map((assign) => ({
+          strategyId: assign.strategyId,
+          code: STRATEGY_CATALOG[assign.strategyId].code,
+          status: 'NOT_SCHEDULED',
+          detail: '策略未启用或该分型未分配',
+        })),
       });
       continue;
     }
@@ -679,6 +722,13 @@ export async function scanMultiStrategyBar(
         decisionId: null,
         gateStatus: null,
         detail: `目标 1h K 线 ${targetSec1h} 未收盘`,
+        archetype: arch,
+        archetypeLabelZh: lbl.zh,
+        strategies: assignments.map((assign) => ({
+          strategyId: assign.strategyId,
+          code: STRATEGY_CATALOG[assign.strategyId].code,
+          status: 'MISSING_TARGET_BAR',
+        })),
       });
       continue;
     }
@@ -690,6 +740,13 @@ export async function scanMultiStrategyBar(
         decisionId: null,
         gateStatus: null,
         detail: `目标 1h K 线 ${targetSec1h} 非最新收盘 (${latestClosed1h})，跳过补跑开仓`,
+        archetype: arch,
+        archetypeLabelZh: lbl.zh,
+        strategies: assignments.map((assign) => ({
+          strategyId: assign.strategyId,
+          code: STRATEGY_CATALOG[assign.strategyId].code,
+          status: 'SKIPPED_NOT_LATEST',
+        })),
       });
       continue;
     }
@@ -700,13 +757,21 @@ export async function scanMultiStrategyBar(
 
     // 按优先级遍历该币种分配的策略，同一币种只取优先级最高的第一个触发信号（严防互相打架）
     let matchedForSymbol: CandidateEntry | null = null;
+    const strategyAudits: ScanStrategyAudit[] = [];
     for (const assign of assignments) {
       const sid = assign.strategyId;
+      const code = STRATEGY_CATALOG[sid].code;
       const stratMeta = STRATEGY_CATALOG[sid];
-      if (stratMeta.interval === '4h' && (!is4hClose || !latest4hBar)) continue;
+      if (stratMeta.interval === '4h' && (!is4hClose || !latest4hBar)) {
+        strategyAudits.push({ strategyId: sid, code, status: 'NOT_SCHEDULED', detail: '4h 策略仅在 4h 收线评估' });
+        continue;
+      }
 
       const coolKey = `${sym}:${sid}`;
-      if (isCoolingDown(db, coolKey, barOpenMs)) continue;
+      if (isCoolingDown(db, coolKey, barOpenMs)) {
+        strategyAudits.push({ strategyId: sid, code, status: 'COOLDOWN' });
+        continue;
+      }
 
       if (sid === 'chan_trend_c1_4h') {
         const res = evaluateChanTrendC1Signal({
@@ -717,6 +782,7 @@ export async function scanMultiStrategyBar(
           params: c1Params,
         });
         if (res.hasSignal) {
+          strategyAudits.push({ strategyId: sid, code, status: 'SIGNAL', detail: res.direction });
           matchedForSymbol = {
             symbol: sym,
             strategyId: sid,
@@ -730,13 +796,16 @@ export async function scanMultiStrategyBar(
             riskWeight: assign.riskWeight,
             priority: assign.priority,
             archetype: arch,
+            archetypeLabelZh: lbl.zh,
             maxHoldExitAtMs: null,
             referencePrice: data.referencePrice,
             reasoning: `C1_4H_N45(${lbl.zh}, htf=${res.htfDirection}, dualCenter=OUTSIDE)`,
             snapshotMeta: { strategy: sid, archetype: arch, upper: res.upper, lower: res.lower, atr14: res.atr14 },
+            strategyAudits,
           };
           break;
         }
+        strategyAudits.push({ strategyId: sid, code, status: res.reason, detail: res.htfDirection });
       } else if (sid === 'chan_pullback_p1_4h') {
         const res = evaluateChanPullbackP1Signal({
           symbol: sym,
@@ -747,6 +816,7 @@ export async function scanMultiStrategyBar(
           params: msCfg.p1,
         });
         if (res.hasSignal) {
+          strategyAudits.push({ strategyId: sid, code, status: 'SIGNAL', detail: res.direction });
           matchedForSymbol = {
             symbol: sym,
             strategyId: sid,
@@ -760,13 +830,16 @@ export async function scanMultiStrategyBar(
             riskWeight: assign.riskWeight,
             priority: assign.priority,
             archetype: arch,
+            archetypeLabelZh: lbl.zh,
             maxHoldExitAtMs: null,
             referencePrice: data.referencePrice,
             reasoning: `P1_4H_PULLBACK(${lbl.zh}, htf=${res.htfDirection}, tbs=${res.takerBuyShare.toFixed(2)})`,
             snapshotMeta: { strategy: sid, archetype: arch, centerLow: res.centerLow, centerHigh: res.centerHigh, tbs: res.takerBuyShare },
+            strategyAudits,
           };
           break;
         }
+        strategyAudits.push({ strategyId: sid, code, status: res.reason, detail: res.htfDirection });
       } else if (sid === 'chan_mtf_c4_1h') {
         const res = evaluateChanMtfC4Signal({
           symbol: sym,
@@ -779,6 +852,7 @@ export async function scanMultiStrategyBar(
           params: msCfg.c4,
         });
         if (res.hasSignal) {
+          strategyAudits.push({ strategyId: sid, code, status: 'SIGNAL', detail: res.direction });
           matchedForSymbol = {
             symbol: sym,
             strategyId: sid,
@@ -792,13 +866,16 @@ export async function scanMultiStrategyBar(
             riskWeight: assign.riskWeight,
             priority: assign.priority,
             archetype: arch,
+            archetypeLabelZh: lbl.zh,
             maxHoldExitAtMs: null,
             referencePrice: data.referencePrice,
             reasoning: `C4_MTF_1H(${lbl.zh}, htf=${res.htfDirection}, tbs=${res.takerBuyShare.toFixed(2)}, fund=${res.fundingBps.toFixed(2)}bp)`,
             snapshotMeta: { strategy: sid, archetype: arch, atr1h: res.atr1h, atr4h: res.atr4h, fundingBps: res.fundingBps },
+            strategyAudits,
           };
           break;
         }
+        strategyAudits.push({ strategyId: sid, code, status: res.reason, detail: res.htfDirection });
       } else if (sid === 'impulse_f1_1h') {
         const res = evaluateImpulseF1Signal({
           symbol: sym,
@@ -808,6 +885,7 @@ export async function scanMultiStrategyBar(
           params: msCfg.f1,
         });
         if (res.hasSignal) {
+          strategyAudits.push({ strategyId: sid, code, status: 'SIGNAL', detail: res.direction });
           matchedForSymbol = {
             symbol: sym,
             strategyId: sid,
@@ -821,14 +899,26 @@ export async function scanMultiStrategyBar(
             riskWeight: assign.riskWeight,
             priority: assign.priority,
             archetype: arch,
+            archetypeLabelZh: lbl.zh,
             maxHoldExitAtMs: Date.now() + res.maxHoldMs,
             referencePrice: data.referencePrice,
             reasoning: `F1_1H_IMPULSE(${lbl.zh}, |body|/ATR=${res.bodyAtrRatio.toFixed(2)}, hold=${msCfg.f1.maxHoldHours}h)`,
             snapshotMeta: { strategy: sid, archetype: arch, bodyAtrRatio: res.bodyAtrRatio, maxHoldHours: msCfg.f1.maxHoldHours },
+            strategyAudits,
           };
           break;
         }
+        strategyAudits.push({ strategyId: sid, code, status: res.reason });
       }
+    }
+
+    // 已命中更高优先级策略时，后续策略本轮不再评估，显式标记避免被误解为「无信号」。
+    for (const assign of assignments.slice(strategyAudits.length)) {
+      strategyAudits.push({
+        strategyId: assign.strategyId,
+        code: STRATEGY_CATALOG[assign.strategyId].code,
+        status: 'LOWER_PRIORITY_SKIPPED',
+      });
     }
 
     if (matchedForSymbol) {
@@ -840,6 +930,9 @@ export async function scanMultiStrategyBar(
         decisionId: null,
         gateStatus: null,
         detail: `${lbl.zh} · 本根无信号 (${assignments.map((a) => STRATEGY_CATALOG[a.strategyId].code).join('+')})`,
+        archetype: arch,
+        archetypeLabelZh: lbl.zh,
+        strategies: strategyAudits,
       });
     }
   }
@@ -868,7 +961,16 @@ export async function scanMultiStrategyBar(
       const sym = cand.symbol;
       const symFilters = filters.get(sym);
       if (!symFilters) {
-        results.set(sym, { symbol: sym, outcome: 'ERROR', decisionId: null, gateStatus: null, detail: '缺少交易所过滤器' });
+        results.set(sym, {
+          symbol: sym,
+          outcome: 'ERROR',
+          decisionId: null,
+          gateStatus: null,
+          detail: '缺少交易所过滤器',
+          archetype: cand.archetype,
+          archetypeLabelZh: cand.archetypeLabelZh,
+          strategies: cand.strategyAudits,
+        });
         continue;
       }
 
@@ -882,12 +984,20 @@ export async function scanMultiStrategyBar(
         const crowdedLong = cand.direction === 'LONG' && liveFundingBps > msCfg.c4.maxLongFundingBps;
         const crowdedShort = cand.direction === 'SHORT' && liveFundingBps < msCfg.c4.minShortFundingBps;
         if (crowdedLong || crowdedShort) {
+          cand.strategyAudits = cand.strategyAudits.map((item) =>
+            item.strategyId === 'chan_mtf_c4_1h'
+              ? { ...item, status: 'FUNDING_CROWDED', detail: `${liveFundingBps.toFixed(2)}bps` }
+              : item,
+          );
           results.set(sym, {
             symbol: sym,
             outcome: 'SKIPPED_NO_PLAN',
             decisionId: null,
             gateStatus: null,
             detail: `C4 顺向资金费率拥挤(${liveFundingBps.toFixed(2)}bps 超出 [${msCfg.c4.minShortFundingBps}, ${msCfg.c4.maxLongFundingBps}])，跳过`,
+            archetype: cand.archetype,
+            archetypeLabelZh: cand.archetypeLabelZh,
+            strategies: cand.strategyAudits,
           });
           continue;
         }
@@ -1006,12 +1116,30 @@ export async function scanMultiStrategyBar(
       );
 
       if (inserted.duplicate) {
-        results.set(sym, { symbol: sym, outcome: 'SKIPPED_DUPLICATE', decisionId: inserted.id, gateStatus: finalStatus, detail: '重复决策已幂等跳过' });
+        results.set(sym, {
+          symbol: sym,
+          outcome: 'SKIPPED_DUPLICATE',
+          decisionId: inserted.id,
+          gateStatus: finalStatus,
+          detail: '重复决策已幂等跳过',
+          archetype: cand.archetype,
+          archetypeLabelZh: cand.archetypeLabelZh,
+          strategies: cand.strategyAudits,
+        });
         continue;
       }
 
       if (finalStatus !== 'EXECUTED' || !verdict.sizing || !verdict.sizing.ok) {
-        results.set(sym, { symbol: sym, outcome: 'GATE_REJECTED', decisionId: inserted.id, gateStatus: finalStatus, detail: rejectReason ?? '风控拒绝' });
+        results.set(sym, {
+          symbol: sym,
+          outcome: 'GATE_REJECTED',
+          decisionId: inserted.id,
+          gateStatus: finalStatus,
+          detail: rejectReason ?? '风控拒绝',
+          archetype: cand.archetype,
+          archetypeLabelZh: cand.archetypeLabelZh,
+          strategies: cand.strategyAudits,
+        });
         continue;
       }
 
@@ -1062,6 +1190,9 @@ export async function scanMultiStrategyBar(
         decisionId: inserted.id,
         gateStatus: finalStatus,
         detail: `${cand.strategyId}: ${execOutcome.detail}`,
+        archetype: cand.archetype,
+        archetypeLabelZh: cand.archetypeLabelZh,
+        strategies: cand.strategyAudits,
       });
     }
   }
@@ -1074,6 +1205,9 @@ export async function scanMultiStrategyBar(
         decisionId: null,
         gateStatus: null,
         detail: '扫描完成',
+        archetype: archetypeRegistry.get(sc.symbol)?.archetype ?? null,
+        archetypeLabelZh: archetypeRegistry.get(sc.symbol)?.archetypeLabelZh ?? null,
+        strategies: [],
       },
   );
 }

@@ -12,7 +12,13 @@ import path from 'node:path';
 import type { Db } from '../db/client.ts';
 import type { RuntimeConfig } from '../config.ts';
 import { createControlAudit, getControlAudit, updateControlAudit } from '../db/audit.ts';
-import { getDecisionDetail, ledgerSummary, listDecisions, latestPreflightView, configView, recentScanEvents, reconcileReportViews } from './queries.ts';
+import { getDecisionDetail, ledgerSummary, listDecisions, listGlobalEvents, latestPreflightView, configView, recentScanEvents, reconcileReportViews } from './queries.ts';
+import {
+  buildOrderLogBundle,
+  getOrderLogDetail,
+  getOrderLogDetailByDecisionId,
+  listOrderLogs,
+} from '../logging/order-log-store.ts';
 import { buildOfflineReviewReport } from '../training/offline-reviewer.ts';
 import type { LiveState } from './state.ts';
 import {
@@ -207,6 +213,76 @@ export async function startControlApi(options: ControlApiOptions): Promise<Contr
         }
         if (pathname === '/api/v1/scans') {
           return json(res, 200, { scans: recentScanEvents(db, numberParam(url, 'limit', 5)) });
+        }
+        if (pathname === '/api/v1/logs/orders') {
+          return json(
+            res,
+            200,
+            {
+              source: 'live',
+              ...listOrderLogs(db, {
+                limit: numberParam(url, 'limit', 30),
+                beforeId: optionalNumberParam(url, 'beforeId'),
+                symbol: url.searchParams.get('symbol') ?? undefined,
+                strategyId: url.searchParams.get('strategyId') ?? undefined,
+                direction: url.searchParams.get('direction') ?? undefined,
+                stage: url.searchParams.get('stage') ?? undefined,
+                gateStatus: url.searchParams.get('gateStatus') ?? undefined,
+                anomaly: url.searchParams.get('anomaly') ?? undefined,
+                fromMs: optionalNumberParam(url, 'fromMs'),
+                toMs: optionalNumberParam(url, 'toMs'),
+                q: url.searchParams.get('q') ?? undefined,
+                configuredSymbols: config.live.symbols.map((item) => item.symbol),
+              }),
+            },
+          );
+        }
+        const orderLogByDecisionMatch = /^\/api\/v1\/logs\/orders\/by-decision\/(\d+)$/.exec(pathname);
+        if (orderLogByDecisionMatch) {
+          const detail = getOrderLogDetailByDecisionId(db, Number(orderLogByDecisionMatch[1]));
+          if (!detail) throw new ApiError(404, 'NOT_FOUND', '该决策暂无下单日志');
+          return json(res, 200, { source: 'live', ...detail });
+        }
+        const orderLogBundleMatch = /^\/api\/v1\/logs\/orders\/(\d+)\/bundle$/.exec(pathname);
+        if (orderLogBundleMatch) {
+          const bundle = buildOrderLogBundle(db, Number(orderLogBundleMatch[1]));
+          if (!bundle) throw new ApiError(404, 'NOT_FOUND', '下单日志不存在');
+          const safeSym = bundle.orderLog.symbol.replace(/[^A-Z0-9_-]/gi, '');
+          const safeStrat = bundle.orderLog.strategyCode.replace(/[^A-Z0-9_-]/gi, '');
+          const filename = `order-log-${bundle.orderLog.id}-${safeSym}-${safeStrat}.json`;
+          res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Disposition': `attachment; filename="${filename}"`,
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'no-referrer',
+            'X-Frame-Options': 'DENY',
+          });
+          res.end(JSON.stringify(bundle, null, 2));
+          return;
+        }
+        const orderLogDetailMatch = /^\/api\/v1\/logs\/orders\/(\d+)$/.exec(pathname);
+        if (orderLogDetailMatch) {
+          const detail = getOrderLogDetail(db, Number(orderLogDetailMatch[1]));
+          if (!detail) throw new ApiError(404, 'NOT_FOUND', '下单日志不存在');
+          return json(res, 200, { source: 'live', ...detail });
+        }
+        if (pathname === '/api/v1/logs/events') {
+          return json(
+            res,
+            200,
+            listGlobalEvents(db, {
+              limit: numberParam(url, 'limit', 50),
+              beforeId: optionalNumberParam(url, 'beforeId'),
+              kind: url.searchParams.get('kind') ?? undefined,
+              symbol: url.searchParams.get('symbol') ?? undefined,
+              traceId: url.searchParams.get('traceId') ?? undefined,
+              intentId: optionalNumberParam(url, 'intentId'),
+              decisionId: optionalNumberParam(url, 'decisionId'),
+              fromMs: optionalNumberParam(url, 'fromMs'),
+              toMs: optionalNumberParam(url, 'toMs'),
+            }),
+          );
         }
         if (pathname === '/api/v1/config') {
           return json(res, 200, configView(config));

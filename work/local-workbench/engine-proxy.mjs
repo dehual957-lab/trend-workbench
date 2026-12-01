@@ -7,6 +7,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -352,6 +353,444 @@ export function readOfflineSnapshot(dbPath, riskConfig) {
   }
 }
 
+function asAnomalyArray(value) {
+  const parsed = safeJson(value, []);
+  return Array.isArray(parsed) ? parsed.filter((item) => typeof item === 'string') : [];
+}
+
+function toOrderLogSummary(row) {
+  return {
+    id: row.id,
+    schemaVersion: row.schema_version,
+    traceId: row.trace_id,
+    scanTraceId: row.scan_trace_id,
+    decisionId: row.decision_id,
+    intentId: row.intent_id,
+    clientOrderId: row.client_order_id,
+    symbol: row.symbol,
+    timeframe: row.timeframe,
+    closedBarTimeMs: row.closed_bar_time_ms,
+    barCloseTimeMs: row.bar_close_time_ms,
+    strategyId: row.strategy_id,
+    strategyCode: row.strategy_code,
+    coinArchetype: row.coin_archetype,
+    direction: row.direction,
+    stage: row.stage,
+    finalGateStatus: row.final_gate_status,
+    rejectReason: row.reject_reason,
+    execStatus: row.exec_status,
+    exitReason: row.exit_reason,
+    plannedEntry: row.planned_entry,
+    markPrice: row.mark_price,
+    avgEntryPrice: row.avg_entry_price,
+    plannedStop: row.planned_stop,
+    plannedQty: row.planned_qty,
+    filledQty: row.filled_qty,
+    riskUsd: row.risk_usd,
+    slippageVsSignalBps: row.slippage_vs_signal_bps,
+    slippageVsMarkBps: row.slippage_vs_mark_bps,
+    barCloseToSubmitMs: row.bar_close_to_submit_ms,
+    nakedMs: row.naked_ms,
+    realizedPnlUsd: row.realized_pnl_usd,
+    netPnlBps: row.net_pnl_bps,
+    gitCommit: row.git_commit,
+    configVersion: row.config_version,
+    configHash: row.config_hash,
+    anomalyCount: Number(row.anomaly_count ?? 0),
+    anomalyFlags: asAnomalyArray(row.anomaly_flags_json),
+    createdAtMs: row.created_at_ms,
+    updatedAtMs: row.updated_at_ms,
+  };
+}
+
+const SLIM_ORDER_LOG_COLUMNS = `id, schema_version, trace_id, scan_trace_id, decision_id, intent_id, client_order_id,
+  symbol, timeframe, closed_bar_time_ms, bar_close_time_ms, strategy_id, strategy_code, coin_archetype, direction,
+  stage, final_gate_status, reject_reason, exec_status, exit_reason, planned_entry, mark_price, avg_entry_price,
+  planned_stop, planned_qty, filled_qty, risk_usd, slippage_vs_signal_bps, slippage_vs_mark_bps,
+  bar_close_to_submit_ms, naked_ms, realized_pnl_usd, net_pnl_bps, git_commit, config_version, config_hash,
+  anomaly_count, anomaly_flags_json, created_at_ms, updated_at_ms`;
+
+function openReadOnlySqlite(dbPath) {
+  if (!fs.existsSync(dbPath)) return null;
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    db.exec('PRAGMA busy_timeout = 2000;');
+  } catch {
+    /* ignore */
+  }
+  return db;
+}
+
+export function readOfflineOrderLogs(dbPath, searchParams, riskConfig = {}) {
+  let db;
+  try {
+    db = openReadOnlySqlite(dbPath);
+    if (!db) return null;
+    const hasTable = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='order_logs'").get();
+    if (!hasTable) {
+      return {
+        source: 'db-snapshot',
+        items: [],
+        nextBeforeId: null,
+        stats: {
+          total: 0,
+          protectedCount: 0,
+          closedCount: 0,
+          rejectedCount: 0,
+          failedCount: 0,
+          anomalyCount: 0,
+          avgSlippageVsSignalBps: null,
+          p95BarCloseToSubmitMs: null,
+          byStrategy: {},
+          byAnomaly: {},
+        },
+        availableSymbols: Array.isArray(riskConfig?.symbols) ? riskConfig.symbols.map((s) => s.symbol) : [],
+      };
+    }
+
+    const baseWhere = [];
+    const baseParams = [];
+    const symbol = searchParams.get('symbol');
+    const strategyId = searchParams.get('strategyId');
+    const direction = searchParams.get('direction');
+    const stage = searchParams.get('stage');
+    const gateStatus = searchParams.get('gateStatus');
+    const anomaly = searchParams.get('anomaly');
+    const fromMs = searchParams.get('fromMs');
+    const toMs = searchParams.get('toMs');
+    const q = searchParams.get('q');
+    const beforeId = searchParams.get('beforeId');
+    const rawLimit = Number(searchParams.get('limit') ?? '30');
+    const limit = Math.max(1, Math.min(100, Number.isFinite(rawLimit) && rawLimit > 0 ? Math.trunc(rawLimit) : 30));
+
+    if (symbol) {
+      baseWhere.push('symbol = ?');
+      baseParams.push(symbol);
+    }
+    if (strategyId) {
+      baseWhere.push('(strategy_id = ? OR strategy_code = ?)');
+      baseParams.push(strategyId, strategyId);
+    }
+    if (direction) {
+      baseWhere.push('direction = ?');
+      baseParams.push(direction.toUpperCase());
+    }
+    if (stage) {
+      baseWhere.push('stage = ?');
+      baseParams.push(stage.toUpperCase());
+    }
+    if (gateStatus) {
+      baseWhere.push('final_gate_status = ?');
+      baseParams.push(gateStatus);
+    }
+    if (anomaly) {
+      if (anomaly.toUpperCase() === 'ANY') {
+        baseWhere.push('anomaly_count > 0');
+      } else {
+        baseWhere.push('anomaly_flags_json LIKE ?');
+        baseParams.push(`%"${anomaly.toUpperCase()}"%`);
+      }
+    }
+    if (fromMs && Number.isFinite(Number(fromMs))) {
+      baseWhere.push('created_at_ms >= ?');
+      baseParams.push(Math.trunc(Number(fromMs)));
+    }
+    if (toMs && Number.isFinite(Number(toMs))) {
+      baseWhere.push('created_at_ms <= ?');
+      baseParams.push(Math.trunc(Number(toMs)));
+    }
+    if (q && q.trim()) {
+      const trimmed = q.trim().replace(/^#/, '');
+      const numeric = /^\d+$/.test(trimmed) ? Number(trimmed) : null;
+      if (numeric !== null) {
+        baseWhere.push('(id = ? OR decision_id = ? OR intent_id = ? OR trace_id LIKE ? OR client_order_id LIKE ?)');
+        baseParams.push(numeric, numeric, numeric, `${trimmed}%`, `%${trimmed}%`);
+      } else {
+        baseWhere.push('(trace_id LIKE ? OR client_order_id LIKE ? OR symbol LIKE ? OR reject_reason LIKE ?)');
+        baseParams.push(`%${trimmed}%`, `%${trimmed}%`, `%${trimmed.toUpperCase()}%`, `%${trimmed}%`);
+      }
+    }
+
+    const whereClause = baseWhere.length ? `WHERE ${baseWhere.join(' AND ')}` : '';
+    const statRows = db
+      .prepare(
+        `SELECT stage, strategy_code, anomaly_count, anomaly_flags_json, slippage_vs_signal_bps, bar_close_to_submit_ms
+           FROM order_logs ${whereClause}`,
+      )
+      .all(...baseParams);
+
+    let protectedCount = 0;
+    let closedCount = 0;
+    let rejectedCount = 0;
+    let failedCount = 0;
+    let anomalyCount = 0;
+    const slippages = [];
+    const latencies = [];
+    const byStrategy = {};
+    const byAnomaly = {};
+    for (const row of statRows) {
+      if (row.stage === 'PROTECTED' || row.stage === 'SUBMITTED') protectedCount += 1;
+      else if (row.stage === 'CLOSED') closedCount += 1;
+      else if (row.stage === 'REJECTED' || row.stage === 'VETOED') rejectedCount += 1;
+      else if (row.stage === 'FAILED' || row.stage === 'CANCELED') failedCount += 1;
+      byStrategy[row.strategy_code] = (byStrategy[row.strategy_code] ?? 0) + 1;
+      if (row.anomaly_count > 0) {
+        anomalyCount += 1;
+        for (const flag of asAnomalyArray(row.anomaly_flags_json)) {
+          byAnomaly[flag] = (byAnomaly[flag] ?? 0) + 1;
+        }
+      }
+      if (row.slippage_vs_signal_bps !== null && Number.isFinite(row.slippage_vs_signal_bps)) {
+        slippages.push(row.slippage_vs_signal_bps);
+      }
+      if (row.bar_close_to_submit_ms !== null && Number.isFinite(row.bar_close_to_submit_ms)) {
+        latencies.push(row.bar_close_to_submit_ms);
+      }
+    }
+    latencies.sort((a, b) => a - b);
+    const p95Latency = latencies.length > 0 ? latencies[Math.min(latencies.length - 1, Math.floor(latencies.length * 0.95))] : null;
+    const avgSlippage =
+      slippages.length > 0 ? Math.round((slippages.reduce((s, v) => s + v, 0) / slippages.length) * 100) / 100 : null;
+
+    const pageWhere = [...baseWhere];
+    const pageParams = [...baseParams];
+    if (beforeId && Number.isFinite(Number(beforeId))) {
+      pageWhere.push('id < ?');
+      pageParams.push(Math.trunc(Number(beforeId)));
+    }
+    pageParams.push(limit + 1);
+    const pageRows = db
+      .prepare(
+        `SELECT ${SLIM_ORDER_LOG_COLUMNS} FROM order_logs
+          ${pageWhere.length ? `WHERE ${pageWhere.join(' AND ')}` : ''}
+         ORDER BY id DESC LIMIT ?`,
+      )
+      .all(...pageParams);
+    const hasMore = pageRows.length > limit;
+    const items = (hasMore ? pageRows.slice(0, limit) : pageRows).map(toOrderLogSummary);
+    const nextBeforeId = hasMore && items.length > 0 ? items[items.length - 1].id : null;
+    const dbSymbols = db.prepare('SELECT DISTINCT symbol FROM order_logs ORDER BY symbol ASC').all().map((r) => r.symbol);
+    const cfgSymbols = Array.isArray(riskConfig?.symbols) ? riskConfig.symbols.map((s) => s.symbol) : [];
+    return {
+      source: 'db-snapshot',
+      items,
+      nextBeforeId,
+      stats: {
+        total: statRows.length,
+        protectedCount,
+        closedCount,
+        rejectedCount,
+        failedCount,
+        anomalyCount,
+        avgSlippageVsSignalBps: avgSlippage,
+        p95BarCloseToSubmitMs: p95Latency,
+        byStrategy,
+        byAnomaly,
+      },
+      availableSymbols: [...new Set([...cfgSymbols, ...dbSymbols])],
+    };
+  } catch {
+    return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export function readOfflineOrderLogDetail(dbPath, id, options = {}) {
+  let db;
+  try {
+    db = openReadOnlySqlite(dbPath);
+    if (!db) return null;
+    const hasTable = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='order_logs'").get();
+    if (!hasTable) return null;
+    const sql = options.byDecisionId
+      ? `SELECT ${SLIM_ORDER_LOG_COLUMNS}, strategy_context_json, market_env_json, params_snapshot_json,
+                runtime_env_json, execution_summary_json
+           FROM order_logs WHERE decision_id = ? ORDER BY id DESC LIMIT 1`
+      : `SELECT ${SLIM_ORDER_LOG_COLUMNS}, strategy_context_json, market_env_json, params_snapshot_json,
+                runtime_env_json, execution_summary_json
+           FROM order_logs WHERE id = ?`;
+    const row = db.prepare(sql).get(id);
+    if (!row) return null;
+    const summary = toOrderLogSummary(row);
+    const replayMetaRow = db
+      .prepare('SELECT byte_size, kline_digest_json, kline_window_blob FROM order_replay_snapshots WHERE order_log_id = ?')
+      .get(row.id);
+    const decisionRow = row.decision_id
+      ? db
+          .prepare(
+            `SELECT id, model_id, prompt_version, latency_ms, ai_action, ai_confidence, ai_size_multiplier,
+                    ai_tp_mode, ai_risk_flags_json, ai_reasoning, raw_response_text, label_source, net_pnl_bps
+               FROM ai_decisions WHERE id = ?`,
+          )
+          .get(row.decision_id)
+      : null;
+    const intentRow = row.intent_id
+      ? db.prepare('SELECT * FROM trade_intents WHERE id = ?').get(row.intent_id)
+      : row.decision_id
+        ? db.prepare('SELECT * FROM trade_intents WHERE decision_id = ? ORDER BY id DESC LIMIT 1').get(row.decision_id)
+        : null;
+    const resolvedIntentId = intentRow?.id ?? row.intent_id ?? null;
+    const orderRows = resolvedIntentId
+      ? db.prepare('SELECT * FROM broker_orders WHERE intent_id = ? ORDER BY id ASC').all(resolvedIntentId)
+      : [];
+    const conds = ['trace_id = ?'];
+    const params = [row.trace_id];
+    if (resolvedIntentId !== null) {
+      conds.push('intent_id = ?');
+      params.push(resolvedIntentId);
+    }
+    if (row.decision_id !== null) {
+      conds.push('decision_id = ?');
+      params.push(row.decision_id);
+    }
+    const eventRows = db
+      .prepare(
+        `SELECT DISTINCT id, at_ms, trace_id, kind, symbol, decision_id, intent_id, detail_json
+           FROM engine_events WHERE ${conds.join(' OR ')} ORDER BY at_ms ASC, id ASC LIMIT 300`,
+      )
+      .all(...params);
+    let scanContext = null;
+    if (row.scan_trace_id) {
+      const scanRow = db
+        .prepare("SELECT id, detail_json FROM engine_events WHERE kind = 'SCAN_COMPLETED' AND trace_id = ? LIMIT 1")
+        .get(row.scan_trace_id);
+      const scanDetail = safeJson(scanRow?.detail_json);
+      if (scanRow && scanDetail) {
+        const list = Array.isArray(scanDetail.symbols) ? scanDetail.symbols : [];
+        scanContext = {
+          id: scanRow.id,
+          barCloseMs: Number(scanDetail.barCloseMs ?? row.bar_close_time_ms),
+          trigger: String(scanDetail.trigger ?? ''),
+          durationMs: Number(scanDetail.durationMs ?? 0),
+          counts: scanDetail.counts ?? {},
+          strategyCounts: scanDetail.strategyCounts ?? {},
+          symbolAudit: list.find((item) => item.symbol === row.symbol) ?? null,
+        };
+      }
+    }
+    const detail = {
+      source: 'db-snapshot',
+      ...summary,
+      strategyContext: safeJson(row.strategy_context_json),
+      marketEnv: safeJson(row.market_env_json),
+      paramsSnapshot: safeJson(row.params_snapshot_json),
+      runtimeEnv: safeJson(row.runtime_env_json),
+      executionSummary: safeJson(row.execution_summary_json),
+      replayMeta: {
+        available: Boolean(replayMetaRow),
+        byteSize: replayMetaRow ? Number(replayMetaRow.byte_size) : null,
+        digest: safeJson(replayMetaRow?.kline_digest_json),
+      },
+      decision: decisionRow
+        ? {
+            id: decisionRow.id,
+            modelId: decisionRow.model_id,
+            promptVersion: decisionRow.prompt_version,
+            latencyMs: decisionRow.latency_ms,
+            aiAction: decisionRow.ai_action,
+            aiConfidence: decisionRow.ai_confidence,
+            aiSizeMultiplier: decisionRow.ai_size_multiplier,
+            aiTpMode: decisionRow.ai_tp_mode,
+            aiRiskFlags: safeJson(decisionRow.ai_risk_flags_json, []),
+            aiReasoning: decisionRow.ai_reasoning,
+            rawResponseText: decisionRow.raw_response_text,
+            labelSource: decisionRow.label_source,
+            netPnlBps: decisionRow.net_pnl_bps,
+          }
+        : null,
+      intent: intentRow
+        ? {
+            id: Number(intentRow.id),
+            mode: String(intentRow.mode),
+            clientOrderId: String(intentRow.client_order_id),
+            symbol: String(intentRow.symbol),
+            side: String(intentRow.side),
+            plannedEntry: Number(intentRow.planned_entry),
+            plannedQty: Number(intentRow.planned_qty),
+            netFilledQty: Number(intentRow.net_filled_qty ?? 0),
+            avgEntryPrice: intentRow.avg_entry_price === null ? null : Number(intentRow.avg_entry_price),
+            plannedStop: Number(intentRow.planned_stop),
+            initialStop: intentRow.initial_stop == null ? null : Number(intentRow.initial_stop),
+            stopDriver: intentRow.stop_driver ?? null,
+            divergenceTrimDone: Number(intentRow.divergence_trim_done ?? 0) === 1,
+            plannedTp1: Number(intentRow.planned_tp1),
+            plannedTp2: intentRow.planned_tp2 === null ? null : Number(intentRow.planned_tp2),
+            riskUsd: Number(intentRow.risk_usd),
+            state: String(intentRow.state),
+            exitReason: intentRow.exit_reason ?? null,
+            realizedPnlUsd: intentRow.realized_pnl_usd === null ? null : Number(intentRow.realized_pnl_usd),
+            realizedFeeUsd: intentRow.realized_fee_usd === null ? null : Number(intentRow.realized_fee_usd),
+            realizedFundingUsd: intentRow.realized_funding_usd === null ? null : Number(intentRow.realized_funding_usd),
+            maxHoldExitAtMs: intentRow.max_hold_exit_at_ms == null ? null : Number(intentRow.max_hold_exit_at_ms),
+            createdAtMs: Number(intentRow.created_at_ms),
+            updatedAtMs: Number(intentRow.updated_at_ms),
+            orders: orderRows.map((o) => ({
+              id: Number(o.id),
+              role: String(o.role),
+              clientOrderId: String(o.client_order_id),
+              exchangeOrderId: o.exchange_order_id ?? null,
+              orderType: String(o.order_type),
+              side: String(o.side),
+              reduceOnly: Number(o.reduce_only ?? 0) === 1,
+              workingType: o.working_type ?? null,
+              price: o.price === null ? null : Number(o.price),
+              stopPrice: o.stop_price === null ? null : Number(o.stop_price),
+              qty: Number(o.qty),
+              filledQty: Number(o.filled_qty ?? 0),
+              avgFillPrice: o.avg_fill_price === null ? null : Number(o.avg_fill_price),
+              feeUsd: Number(o.fee_usd ?? 0),
+              status: String(o.status),
+              rawResponse: safeJson(o.raw_response_json),
+              updatedAtMs: Number(o.updated_at_ms),
+            })),
+          }
+        : null,
+      timeline: eventRows.map((e) => ({
+        id: e.id,
+        atMs: e.at_ms,
+        traceId: e.trace_id,
+        kind: e.kind,
+        symbol: e.symbol,
+        decisionId: e.decision_id,
+        intentId: e.intent_id,
+        detail: safeJson(e.detail_json),
+      })),
+      scanContext,
+    };
+
+    if (options.includeBundle) {
+      let replayPayload = null;
+      if (replayMetaRow?.kline_window_blob) {
+        try {
+          replayPayload = JSON.parse(zlib.gunzipSync(replayMetaRow.kline_window_blob).toString('utf8'));
+        } catch {
+          replayPayload = null;
+        }
+      }
+      return {
+        exportedAtMs: Date.now(),
+        schemaVersion: 'order-log.v1',
+        orderLog: detail,
+        replayPayload,
+      };
+    }
+    return detail;
+  } catch {
+    return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 export function createEngineProxy(options = {}) {
   const env = options.env ?? process.env;
   const repoRoot = options.repoRoot ?? process.cwd();
@@ -415,7 +854,8 @@ export function createEngineProxy(options = {}) {
         signal: controller.signal,
       });
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12_000);
+    const timeoutMs = pathname.endsWith('/bundle') ? 20_000 : 12_000;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       let response = await doFetch(token);
       if (response.status === 401 && !env.TRADE_ENGINE_API_TOKEN) {
@@ -437,19 +877,65 @@ export function createEngineProxy(options = {}) {
         res.end(text);
         return;
       }
-      res.writeHead(200, {
+      const outHeaders = {
         'Content-Type': response.headers.get('content-type') ?? 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
         'X-Frame-Options': 'DENY',
-      });
+      };
+      const disposition = response.headers.get('content-disposition');
+      if (disposition) outHeaders['Content-Disposition'] = disposition;
+      res.writeHead(200, outHeaders);
       res.end(text);
     } catch (error) {
-      const snapshot = pathname === '/api/engine/snapshot' ? readOfflineSnapshot(dbPath, readRiskConfig()) : null;
-      if (snapshot) {
-        json(res, 200, snapshot);
-        return;
+      if (pathname === '/api/engine/snapshot') {
+        const snapshot = readOfflineSnapshot(dbPath, readRiskConfig());
+        if (snapshot) {
+          json(res, 200, snapshot);
+          return;
+        }
+      }
+      if (pathname === '/api/engine/logs/orders') {
+        const offline = readOfflineOrderLogs(dbPath, new URLSearchParams(search), readRiskConfig());
+        if (offline) {
+          json(res, 200, offline);
+          return;
+        }
+      }
+      const byDecMatch = /^\/api\/engine\/logs\/orders\/by-decision\/(\d+)$/.exec(pathname);
+      if (byDecMatch) {
+        const offline = readOfflineOrderLogDetail(dbPath, Number(byDecMatch[1]), { byDecisionId: true });
+        if (offline) {
+          json(res, 200, offline);
+          return;
+        }
+      }
+      const bundleMatch = /^\/api\/engine\/logs\/orders\/(\d+)\/bundle$/.exec(pathname);
+      if (bundleMatch) {
+        const bundle = readOfflineOrderLogDetail(dbPath, Number(bundleMatch[1]), { includeBundle: true });
+        if (bundle) {
+          const safeSym = String(bundle.orderLog.symbol ?? 'ORDER').replace(/[^A-Z0-9_-]/gi, '');
+          const safeStrat = String(bundle.orderLog.strategyCode ?? 'STRAT').replace(/[^A-Z0-9_-]/gi, '');
+          res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Disposition': `attachment; filename="order-log-${bundle.orderLog.id}-${safeSym}-${safeStrat}.json"`,
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'no-referrer',
+            'X-Frame-Options': 'DENY',
+          });
+          res.end(JSON.stringify(bundle, null, 2));
+          return;
+        }
+      }
+      const detailMatch = /^\/api\/engine\/logs\/orders\/(\d+)$/.exec(pathname);
+      if (detailMatch) {
+        const offline = readOfflineOrderLogDetail(dbPath, Number(detailMatch[1]));
+        if (offline) {
+          json(res, 200, offline);
+          return;
+        }
       }
       const aborted = controller.signal.aborted;
       json(res, 503, {

@@ -5,9 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import zlib from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 
-import { createEngineProxy, readOfflineSnapshot } from './engine-proxy.mjs';
+import {
+  createEngineProxy,
+  readOfflineOrderLogDetail,
+  readOfflineOrderLogs,
+  readOfflineSnapshot,
+} from './engine-proxy.mjs';
 
 function startServer(handler) {
   return new Promise((resolve) => {
@@ -298,4 +304,79 @@ test('offline snapshot: chan_trend_c1_4h 暴露 stopDriver / initialStop / diver
   assert.equal(snapshot.positions[0].protection.stopDriver, 'POST_TRIM_TRAIL_1_8');
   assert.equal(snapshot.positions[0].protection.initialStop, 140);
   assert.equal(snapshot.positions[0].protection.divergenceTrimDone, true);
+});
+
+test('offline order logs: read-only SQLite fallback serves list, detail, and gunzipped bundle', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-offline-order-logs-'));
+  const dbPath = path.join(tmp, 'ledger.sqlite');
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE ai_decisions (id INTEGER PRIMARY KEY, model_id TEXT, prompt_version TEXT, latency_ms INTEGER,
+        ai_action TEXT, ai_confidence REAL, ai_size_multiplier REAL, ai_tp_mode TEXT, ai_risk_flags_json TEXT,
+        ai_reasoning TEXT, raw_response_text TEXT, label_source TEXT, net_pnl_bps REAL);
+      CREATE TABLE trade_intents (id INTEGER PRIMARY KEY, decision_id INTEGER, mode TEXT, client_order_id TEXT,
+        symbol TEXT, side TEXT, planned_entry REAL, planned_qty REAL, net_filled_qty REAL, avg_entry_price REAL,
+        planned_stop REAL, initial_stop REAL, stop_driver TEXT, divergence_trim_done INTEGER, planned_tp1 REAL,
+        planned_tp2 REAL, risk_usd REAL, state TEXT, exit_reason TEXT, realized_pnl_usd REAL, realized_fee_usd REAL,
+        realized_funding_usd REAL, max_hold_exit_at_ms INTEGER, created_at_ms INTEGER, updated_at_ms INTEGER);
+      CREATE TABLE broker_orders (id INTEGER PRIMARY KEY, intent_id INTEGER, role TEXT, client_order_id TEXT,
+        exchange_order_id TEXT, order_type TEXT, side TEXT, reduce_only INTEGER, working_type TEXT, price REAL,
+        stop_price REAL, qty REAL, filled_qty REAL, avg_fill_price REAL, fee_usd REAL, status TEXT,
+        raw_response_json TEXT, updated_at_ms INTEGER);
+      CREATE TABLE engine_events (id INTEGER PRIMARY KEY, at_ms INTEGER, trace_id TEXT, kind TEXT, symbol TEXT,
+        decision_id INTEGER, intent_id INTEGER, detail_json TEXT);
+      CREATE TABLE order_logs (
+        id INTEGER PRIMARY KEY, schema_version TEXT, trace_id TEXT, scan_trace_id TEXT, decision_id INTEGER,
+        intent_id INTEGER, client_order_id TEXT, symbol TEXT, timeframe TEXT, closed_bar_time_ms INTEGER,
+        bar_close_time_ms INTEGER, strategy_id TEXT, strategy_code TEXT, coin_archetype TEXT, direction TEXT,
+        stage TEXT, final_gate_status TEXT, reject_reason TEXT, exec_status TEXT, exit_reason TEXT,
+        planned_entry REAL, mark_price REAL, avg_entry_price REAL, planned_stop REAL, planned_qty REAL,
+        filled_qty REAL, risk_usd REAL, slippage_vs_signal_bps REAL, slippage_vs_mark_bps REAL,
+        bar_close_to_submit_ms INTEGER, naked_ms INTEGER, realized_pnl_usd REAL, net_pnl_bps REAL,
+        git_commit TEXT, config_version TEXT, config_hash TEXT, anomaly_count INTEGER, anomaly_flags_json TEXT,
+        strategy_context_json TEXT, market_env_json TEXT, params_snapshot_json TEXT, runtime_env_json TEXT,
+        execution_summary_json TEXT, created_at_ms INTEGER, updated_at_ms INTEGER
+      );
+      CREATE TABLE order_replay_snapshots (
+        order_log_id INTEGER PRIMARY KEY, encoding TEXT, kline_digest_json TEXT, kline_window_blob BLOB,
+        byte_size INTEGER, created_at_ms INTEGER
+      );
+    `);
+    db.prepare(
+      `INSERT INTO order_logs VALUES (
+        1, 'order-log.v1', 'trace-sol-1', NULL, 5, 11, 'tw_SOLUSDT_100_L', 'SOLUSDT', '4h', 100000, 114400,
+        'chan_trend_c1_4h', 'C1', 'C_HIGHVOL_BETA', 'LONG', 'PROTECTED', 'EXECUTED', NULL, 'PROTECTED', NULL,
+        150, 150.2, 150.5, 145, 1.5, 1.5, 7.5, -33.3, -20.0, 2100, 320, NULL, NULL,
+        'abc1234', 'v2-m3-multi', 'hash1234', 1, '["HIGH_SLIPPAGE"]',
+        '{"strategyId":"chan_trend_c1_4h"}', '{"markPrice":150.2}', '{"configVersion":"v2-m3-multi"}',
+        '{"mode":"LIVE"}', '{"status":"PROTECTED"}', 200000, 200500
+      )`,
+    ).run();
+    const payload = { v: 1, barFormat: ['t', 'o', 'h', 'l', 'c', 'v', 'tbv'], klines1h: [[100, 1, 2, 0.5, 1.5, 10, 6]], klines4h: [], btc4hTail: [] };
+    const blob = zlib.gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'));
+    db.prepare('INSERT INTO order_replay_snapshots VALUES (1, ?, ?, ?, ?, 200500)').run(
+      'gzip+json',
+      JSON.stringify({ count1h: 1 }),
+      blob,
+      blob.length,
+    );
+  } finally {
+    db.close();
+  }
+
+  const list = readOfflineOrderLogs(dbPath, new URLSearchParams('anomaly=HIGH_SLIPPAGE'), { symbols: [{ symbol: 'ETHUSDT' }] });
+  assert.equal(list.source, 'db-snapshot');
+  assert.equal(list.items.length, 1);
+  assert.equal(list.items[0].symbol, 'SOLUSDT');
+  assert.equal(list.stats.anomalyCount, 1);
+  assert.ok(list.availableSymbols.includes('ETHUSDT'));
+  assert.ok(list.availableSymbols.includes('SOLUSDT'));
+
+  const detail = readOfflineOrderLogDetail(dbPath, 1);
+  assert.equal(detail.source, 'db-snapshot');
+  assert.equal(detail.replayMeta.available, true);
+
+  const bundle = readOfflineOrderLogDetail(dbPath, 1, { includeBundle: true });
+  assert.equal(bundle.replayPayload.klines1h.length, 1);
 });

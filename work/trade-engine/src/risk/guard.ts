@@ -117,6 +117,14 @@ export interface GateInput {
   size: (stopPrice: number) => SizeResult;
 }
 
+export interface GateCheckRecord {
+  gate: string;
+  passed: boolean;
+  actual: unknown;
+  limit: unknown;
+  note?: string;
+}
+
 export interface GateVerdict {
   status: FinalGateStatus;
   reason: GateReasonCode | null;
@@ -125,6 +133,8 @@ export interface GateVerdict {
   sizing: SizeResult | null;
   /** 供执行层直接使用的最终止损（当前严格等于工作台结构止损） */
   stopPrice: number | null;
+  /** 逐道风控门禁实值与阈值留痕（仅用于日志回溯，不影响裁决逻辑） */
+  checks?: GateCheckRecord[];
 }
 
 interface RejectDetail {
@@ -185,22 +195,29 @@ export const MIN_LIVE_RR_TP1 = 1.0;
 
 export function evaluateGate(input: GateInput): GateVerdict {
   const codes: GateReasonCode[] = [];
+  const checks: GateCheckRecord[] = [];
+  const recordCheck = (gate: string, passed: boolean, actual: unknown, limit: unknown, note?: string) => {
+    checks.push(note === undefined ? { gate, passed, actual, limit } : { gate, passed, actual, limit, note });
+  };
   const collected = (detail: RejectDetail): GateVerdict => {
     codes.push(detail.code);
-    return { status: detail.status, reason: detail.code, detail: detail.detail, codes, sizing: null, stopPrice: null };
+    return { status: detail.status, reason: detail.code, detail: detail.detail, codes, sizing: null, stopPrice: null, checks };
   };
 
   // ── 1. AI 层（仅 AI_VETO；PLAN_FIRST 下 AI 是异步顾问，不参与裁决）────
   const aiVeto = (input.policy ?? 'AI_VETO') === 'AI_VETO';
   if (aiVeto) {
     if (input.aiFallback) {
+      recordCheck('AI_FALLBACK', false, true, false);
       return collected(reject('AI_FALLBACK_HOLD', 'AI_FALLBACK', 'DeepSeek 调用失败/输出非法，强制降级 HOLD'));
     }
     if (input.ai.action === 'HOLD') {
+      recordCheck('AI_ACTION', false, 'HOLD', input.planDirection);
       return collected(reject('VETOED_BY_AI', 'AI_VETO_HOLD', `AI 主动否决（confidence=${input.ai.confidence}）`));
     }
     const aiDirection = input.ai.action === 'LONG' ? 'LONG' : 'SHORT';
     if (aiDirection !== input.planDirection) {
+      recordCheck('DIRECTION_CONFLICT', false, aiDirection, input.planDirection);
       return collected(
         reject(
           'REJECTED_BY_RISK',
@@ -210,6 +227,7 @@ export function evaluateGate(input: GateInput): GateVerdict {
       );
     }
     if (!(input.ai.confidence >= input.limits.minConfidence)) {
+      recordCheck('MIN_CONFIDENCE', false, input.ai.confidence, input.limits.minConfidence);
       return collected(
         reject(
           'REJECTED_BY_RISK',
@@ -218,15 +236,19 @@ export function evaluateGate(input: GateInput): GateVerdict {
         ),
       );
     }
+    recordCheck('AI_VETO_LAYER', true, { action: aiDirection, confidence: input.ai.confidence }, { minConfidence: input.limits.minConfidence });
   }
 
   // ── 2. 人工暂停 / 熔断锁定 / 引擎健康 ─────────────────────────────
   if (input.manualPause) {
+    recordCheck('MANUAL_PAUSE', false, true, false);
     return collected(reject('REJECTED_BY_RISK', 'MANUAL_PAUSED', '人工暂停：只监控持仓与保护单，禁止开新仓'));
   }
+  recordCheck('MANUAL_PAUSE', true, false, false);
   if (input.risk.globalKilled) {
     // tripReason 为 MAX_TOTAL_DRAWDOWN 或空时沿用旧语义；人工 Kill 写 KILL_SWITCH。
     const drawdownKill = input.risk.tripReason === 'MAX_TOTAL_DRAWDOWN' || input.risk.tripReason === null;
+    recordCheck('GLOBAL_KILL', false, input.risk.tripReason ?? 'GLOBAL_KILLED', false);
     return collected(
       reject(
         'REJECTED_BY_RISK',
@@ -237,19 +259,25 @@ export function evaluateGate(input: GateInput): GateVerdict {
       ),
     );
   }
+  recordCheck('GLOBAL_KILL', true, false, false);
   if (input.health.feedStatus !== 'HEALTHY') {
+    recordCheck('FEED_HEALTH', false, input.health.feedStatus, 'HEALTHY');
     codes.push('FEED_STALE');
     return collected(reject('REJECTED_BY_RISK', 'FEED_STALE', '行情新鲜度熔断：feed_status=HALT_NEW_ENTRIES'));
   }
+  recordCheck('FEED_HEALTH', true, input.health.feedStatus, 'HEALTHY');
   if (input.health.reconcileStatus !== 'CLEAN') {
+    recordCheck('RECONCILE_HEALTH', false, input.health.reconcileStatus, 'CLEAN');
     codes.push('RECONCILE_DIRTY');
     return collected(reject('REJECTED_BY_RISK', 'RECONCILE_DIRTY', '启动对账未清零：reconcile_status=DIRTY'));
   }
+  recordCheck('RECONCILE_HEALTH', true, input.health.reconcileStatus, 'CLEAN');
 
   // ── 3. 水位闸门 ─────────────────────────────────────────────────────
   const { risk, limits } = input;
   const dailyLimitUsd = risk.startEquityUsd * limits.maxDailyLossPct;
   if (risk.dailyTripped || (Number.isFinite(dailyLimitUsd) && dailyLimitUsd > 0 && risk.dayLossUsd <= -dailyLimitUsd)) {
+    recordCheck('DAILY_LOSS_LIMIT', false, Number(risk.dayLossUsd.toFixed(4)), -Number(dailyLimitUsd.toFixed(4)));
     codes.push('DAILY_LOSS_LIMIT');
     return collected(
       reject(
@@ -259,9 +287,11 @@ export function evaluateGate(input: GateInput): GateVerdict {
       ),
     );
   }
+  recordCheck('DAILY_LOSS_LIMIT', true, Number(risk.dayLossUsd.toFixed(4)), -Number(dailyLimitUsd.toFixed(4)));
   const drawdownAnchorUsd = Math.max(risk.initialEquityUsd, risk.peakEquityUsd);
   const drawdownLimitUsd = drawdownAnchorUsd * limits.maxTotalDrawdownPct;
   if (Number.isFinite(drawdownLimitUsd) && drawdownLimitUsd > 0 && risk.drawdownUsd >= drawdownLimitUsd) {
+    recordCheck('GLOBAL_DRAWDOWN_LIMIT', false, Number(risk.drawdownUsd.toFixed(4)), Number(drawdownLimitUsd.toFixed(4)));
     codes.push('GLOBAL_DRAWDOWN_LIMIT');
     return collected(
       reject(
@@ -271,7 +301,9 @@ export function evaluateGate(input: GateInput): GateVerdict {
       ),
     );
   }
+  recordCheck('GLOBAL_DRAWDOWN_LIMIT', true, Number(risk.drawdownUsd.toFixed(4)), Number(drawdownLimitUsd.toFixed(4)));
   if (risk.cooldownUntilMs > input.nowMs) {
+    recordCheck('LOSS_COOLDOWN', false, risk.cooldownUntilMs, input.nowMs);
     codes.push('COOLDOWN_AFTER_LOSSES');
     return collected(
       reject(
@@ -281,7 +313,9 @@ export function evaluateGate(input: GateInput): GateVerdict {
       ),
     );
   }
+  recordCheck('LOSS_COOLDOWN', true, risk.consecutiveLosses, 'not cooling');
   if (risk.openPositions >= limits.maxConcurrentPositions) {
+    recordCheck('MAX_CONCURRENT_POSITIONS', false, risk.openPositions, limits.maxConcurrentPositions);
     codes.push('MAX_CONCURRENT_POSITIONS');
     return collected(
       reject(
@@ -291,27 +325,33 @@ export function evaluateGate(input: GateInput): GateVerdict {
       ),
     );
   }
+  recordCheck('MAX_CONCURRENT_POSITIONS', true, risk.openPositions, limits.maxConcurrentPositions);
 
   // ── 4. 止损锚定（AI 只能在更保守范围内收紧或沿用）─────────────────
   if (!Number.isFinite(input.markPrice) || !(input.markPrice > 0)) {
+    recordCheck('STOP_ANCHOR', false, input.markPrice, '> 0');
     return collected(reject('REJECTED_BY_RISK', 'INVALID_MARK_PRICE', `盘口参考价非法: ${String(input.markPrice)}`));
   }
   const hasPlannedEntry = input.plannedEntryPrice !== undefined;
   const plannedEntry = input.plannedEntryPrice ?? input.markPrice;
   if (!Number.isFinite(plannedEntry) || !(plannedEntry > 0)) {
+    recordCheck('STOP_ANCHOR', false, plannedEntry, '> 0');
     return collected(reject('REJECTED_BY_RISK', 'INVALID_MARK_PRICE', `计划入场价非法: ${String(input.plannedEntryPrice)}`));
   }
   if (!Number.isFinite(input.planStopLoss) || !(input.planStopLoss > 0)) {
+    recordCheck('STOP_ANCHOR', false, input.planStopLoss, '> 0');
     return collected(reject('REJECTED_BY_RISK', 'INVALID_STOP_ANCHOR', `工作台止损位非法: ${String(input.planStopLoss)}`));
   }
   const hasTickSize = input.tickSize !== undefined && Number.isFinite(input.tickSize) && input.tickSize > 0;
   const stop = hasTickSize ? roundStopForSide(input.planDirection, input.planStopLoss, input.tickSize!) : input.planStopLoss;
   const tp1 = hasTickSize ? roundTargetForSide(input.planDirection, input.planTp1, input.tickSize!) : input.planTp1;
   if (!Number.isFinite(stop) || !(stop > 0)) {
+    recordCheck('STOP_ANCHOR', false, stop, '> 0');
     return collected(reject('REJECTED_BY_RISK', 'INVALID_STOP_ANCHOR', `规整后止损位非法: ${String(stop)}`));
   }
   if (input.planDirection === 'LONG') {
     if (!(stop < Math.min(input.planEntryMid, input.markPrice, plannedEntry))) {
+      recordCheck('STOP_ANCHOR', false, stop, `< ${Math.min(input.planEntryMid, input.markPrice, plannedEntry)}`);
       return collected(
         reject(
           'REJECTED_BY_RISK',
@@ -321,6 +361,7 @@ export function evaluateGate(input: GateInput): GateVerdict {
       );
     }
   } else if (!(stop > Math.max(input.planEntryMid, input.markPrice, plannedEntry))) {
+    recordCheck('STOP_ANCHOR', false, stop, `> ${Math.max(input.planEntryMid, input.markPrice, plannedEntry)}`);
     return collected(
       reject(
         'REJECTED_BY_RISK',
@@ -329,6 +370,7 @@ export function evaluateGate(input: GateInput): GateVerdict {
       ),
     );
   }
+  recordCheck('STOP_ANCHOR', true, stop, { markPrice: input.markPrice, planEntryMid: input.planEntryMid, tickSize: input.tickSize ?? null });
 
   // ── 5. 追高偏离门 + 扣费后净 RR 门 ─────────────────────────────────
   const low = Math.min(input.planEntryLow, input.planEntryHigh);
@@ -352,6 +394,7 @@ export function evaluateGate(input: GateInput): GateVerdict {
       : entryZoneDeviation(low, high, input.markPrice);
   const budget = entryDeviationBudget(input.atr14, input.planEntryMid, stop, limits);
   if (budget > 0 && deviation > budget) {
+    recordCheck('CHASE_LIMIT', false, Number(deviation.toFixed(6)), Number(budget.toFixed(6)));
     return collected(
       reject(
         'REJECTED_BY_RISK',
@@ -360,11 +403,13 @@ export function evaluateGate(input: GateInput): GateVerdict {
       ),
     );
   }
+  recordCheck('CHASE_LIMIT', true, Number(deviation.toFixed(6)), Number(budget.toFixed(6)));
   const rrEntry = plannedEntry;
   const roundTripCostPct = input.roundTripCostPct ?? 0;
   const validTargetSide = input.planDirection === 'LONG' ? tp1 > rrEntry : tp1 < rrEntry;
   const liveRr = validTargetSide ? netRiskReward(rrEntry, stop, tp1, roundTripCostPct) : 0;
   if (!(liveRr >= MIN_LIVE_RR_TP1)) {
+    recordCheck('NET_RR_TP1', false, Number(liveRr.toFixed(3)), MIN_LIVE_RR_TP1);
     return collected(
       reject(
         'REJECTED_BY_RISK',
@@ -373,10 +418,12 @@ export function evaluateGate(input: GateInput): GateVerdict {
       ),
     );
   }
+  recordCheck('NET_RR_TP1', true, Number(liveRr.toFixed(3)), MIN_LIVE_RR_TP1);
 
   // ── 6. 算仓（minNotional 铁律在这里落地）───────────────────────────
   const sizing = input.size(stop);
   if (!sizing.ok) {
+    recordCheck('POSITION_SIZING', false, sizing.reason, sizing.detail.message);
     codes.push(sizing.reason === 'BELOW_MIN_NOTIONAL' ? 'BELOW_MIN_NOTIONAL' : sizing.reason);
     return {
       status: 'REJECTED_BY_RISK',
@@ -385,8 +432,10 @@ export function evaluateGate(input: GateInput): GateVerdict {
       codes,
       sizing,
       stopPrice: stop,
+      checks,
     };
   }
+  recordCheck('POSITION_SIZING', true, { qty: sizing.qty, notionalUsd: Number(sizing.notionalUsd.toFixed(2)), riskUsd: Number(sizing.riskUsd.toFixed(2)) }, 'ok');
 
   return {
     status: 'EXECUTED',
@@ -395,6 +444,7 @@ export function evaluateGate(input: GateInput): GateVerdict {
     codes,
     sizing,
     stopPrice: stop,
+    checks,
   };
 }
 

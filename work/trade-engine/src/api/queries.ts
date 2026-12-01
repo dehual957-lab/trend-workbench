@@ -253,27 +253,34 @@ export function getDecisionDetail(db: Db, id: number): DecisionDetail | null {
     `SELECT * FROM broker_orders WHERE intent_id IN (SELECT id FROM trade_intents WHERE decision_id = ?) ORDER BY id ASC`,
     [id],
   );
-  const events = row.trace_id
-    ? db.all<{
-        id: number;
-        at_ms: number;
-        trace_id: string | null;
-        kind: string;
-        symbol: string | null;
-        decision_id: number | null;
-        intent_id: number | null;
-        detail_json: string | null;
-      }>('SELECT * FROM engine_events WHERE trace_id = ? ORDER BY id ASC LIMIT 200', [row.trace_id])
-    : db.all<{
-        id: number;
-        at_ms: number;
-        trace_id: string | null;
-        kind: string;
-        symbol: string | null;
-        decision_id: number | null;
-        intent_id: number | null;
-        detail_json: string | null;
-      }>('SELECT * FROM engine_events WHERE decision_id = ? ORDER BY id ASC LIMIT 200', [id]);
+  const intentIds = intents.map((item) => item.id);
+  const eventConditions: string[] = ['decision_id = ?'];
+  const eventParams: Array<string | number> = [id];
+  if (row.trace_id) {
+    eventConditions.push('trace_id = ?');
+    eventParams.push(row.trace_id);
+  }
+  if (intentIds.length > 0) {
+    eventConditions.push(`intent_id IN (${intentIds.map(() => '?').join(',')})`);
+    eventParams.push(...intentIds);
+  }
+  const events = db.all<{
+    id: number;
+    at_ms: number;
+    trace_id: string | null;
+    kind: string;
+    symbol: string | null;
+    decision_id: number | null;
+    intent_id: number | null;
+    detail_json: string | null;
+  }>(
+    `SELECT DISTINCT id, at_ms, trace_id, kind, symbol, decision_id, intent_id, detail_json
+       FROM engine_events
+      WHERE ${eventConditions.join(' OR ')}
+      ORDER BY at_ms ASC, id ASC
+      LIMIT 300`,
+    eventParams,
+  );
 
   const ordersByIntent = new Map<number, OrderView[]>();
   for (const order of orders) {
@@ -564,6 +571,91 @@ export function configView(config: RuntimeConfig): RuntimeConfigView {
       ),
       telegram: Boolean(config.notify.telegramBotToken && config.notify.telegramChatId),
     },
+  };
+}
+
+export function listGlobalEvents(
+  db: Db,
+  options: {
+    limit?: number;
+    beforeId?: number;
+    kind?: string;
+    symbol?: string;
+    traceId?: string;
+    intentId?: number;
+    decisionId?: number;
+    fromMs?: number;
+    toMs?: number;
+  } = {},
+): { items: EngineEventView[]; nextBeforeId: number | null } {
+  const where: string[] = [];
+  const params: Array<string | number> = [];
+  if (options.beforeId !== undefined) {
+    where.push('id < ?');
+    params.push(options.beforeId);
+  }
+  if (options.kind) {
+    where.push('kind = ?');
+    params.push(options.kind);
+  }
+  if (options.symbol) {
+    where.push('symbol = ?');
+    params.push(options.symbol);
+  }
+  if (options.traceId) {
+    where.push('trace_id = ?');
+    params.push(options.traceId);
+  }
+  if (options.intentId !== undefined) {
+    where.push('intent_id = ?');
+    params.push(options.intentId);
+  }
+  if (options.decisionId !== undefined) {
+    where.push('decision_id = ?');
+    params.push(options.decisionId);
+  }
+  if (options.fromMs !== undefined) {
+    where.push('at_ms >= ?');
+    params.push(options.fromMs);
+  }
+  if (options.toMs !== undefined) {
+    where.push('at_ms <= ?');
+    params.push(options.toMs);
+  }
+  const limit = Math.max(1, Math.min(200, options.limit ?? 50));
+  params.push(limit + 1);
+  const rows = db.all<{
+    id: number;
+    at_ms: number;
+    trace_id: string | null;
+    kind: string;
+    symbol: string | null;
+    decision_id: number | null;
+    intent_id: number | null;
+    detail_json: string | null;
+  }>(
+    `SELECT id, at_ms, trace_id, kind, symbol, decision_id, intent_id, detail_json
+       FROM engine_events
+       ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY id DESC
+      LIMIT ?`,
+    params,
+  );
+  const hasMore = rows.length > limit;
+  const sliced = hasMore ? rows.slice(0, limit) : rows;
+  const items: EngineEventView[] = sliced.map((event) => ({
+    id: event.id,
+    atMs: event.at_ms,
+    traceId: event.trace_id,
+    kind: event.kind,
+    symbol: event.symbol,
+    decisionId: event.decision_id,
+    intentId: event.intent_id,
+    detail: safeJson(event.detail_json),
+  }));
+  return {
+    items,
+    nextBeforeId: hasMore && items.length > 0 ? items[items.length - 1]!.id : null,
   };
 }
 

@@ -421,3 +421,220 @@
   background: rgba(34, 197, 94, 0.12);
   color: #22c55e;
 }
+
+/* ── 策略下单与全链路回溯日志 ───────────────────────────────────────── */
+.order-logs-filters {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(110px, 1fr)) minmax(200px, 1.8fr);
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.order-logs-filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted, #94a3b8);
+}
+
+.order-logs-filters select,
+.order-logs-search input {
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 6px;
+  color: inherit;
+  font-size: 12px;
+  padding: 6px 8px;
+}
+
+.order-logs-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: end;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 6px;
+  padding: 0 8px;
+}
+
+.order-logs-search input {
+  border: none;
+  background: transparent;
+  width: 100%;
+  outline: none;
+}
+
+.order-logs-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.order-logs-kpis > div,
+.order-logs-kpi-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  text-align: left;
+  color: inherit;
+}
+
+.order-logs-kpi-btn {
+  cursor: pointer;
+}
+
+.order-logs-kpi-btn.active {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.order-logs-kpis small {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  opacity: 0.78;
+}
+
+.order-logs-kpis b {
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+}
+
+.order-logs-kpis span {
+  font-size: 11px;
+  opacity: 0.72;
+}
+
+.order-log-offline-pill {
+  margin-left: 8px;
+}
+
+.order-log-anomaly-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.order-log-actions-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.order-logs-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 12px;
+}
+
+.order-log-drawer {
+  width: min(1040px, 96vw);
+}
+
+.order-log-head-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.order-log-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.order-log-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 16px 20px;
+  overflow-y: auto;
+}
+
+.order-log-anomaly-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.order-log-subtabs {
+  margin: 0;
+}
+
+.order-log-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.order-log-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.order-log-kv-grid > div {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.42);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.order-log-kv-grid small {
+  display: block;
+  font-size: 11px;
+  opacity: 0.72;
+  margin-bottom: 3px;
+}
+
+.order-log-kv-grid b {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  word-break: break-all;
+}
+
+.order-log-dl {
+  margin-top: 8px;
+}
+
+.order-log-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.order-log-highlight-row {
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.order-log-closed-box,
+.order-log-replay-meta,
+.order-log-raw-box {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+@media (max-width: 900px) {
+  .order-logs-filters,
+  .order-logs-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

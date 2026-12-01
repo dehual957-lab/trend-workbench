@@ -86,6 +86,19 @@ import {
   formatScanLogLine,
   type ScanSymbolAudit,
 } from './scanner/scan-audit.ts';
+import {
+  buildTriggerBarSnapshot,
+  computeSignedSlippageBps,
+  detectOrderAnomalies,
+} from './logging/diagnostics.ts';
+import { captureRuntimeEnv, resolveBuildVersion } from './logging/runtime-env.ts';
+import {
+  appendOrderAuditJsonl,
+  insertOrderLog,
+  saveOrderReplaySnapshot,
+  updateOrderLogClosedByIntent,
+} from './logging/order-log-store.ts';
+import { strategyCodeOf, type ExecutionSummarySnapshot, type OrderLogStage } from './logging/order-log-types.ts';
 
 /** PLAN_FIRST 下 AI 结果尚未返回时使用的占位决策（仅用于门禁签名，AI 层已被策略跳过）。 */
 const ADVISORY_STUB: AiDecision = {
@@ -521,6 +534,40 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
         }
       }
       try {
+        const closedOrderLogId = updateOrderLogClosedByIntent(db, event.intentId, {
+          exitReason: event.reason,
+          exitPrice: event.exitPrice,
+          grossPnlUsd: event.grossPnlUsd,
+          realizedPnlUsd: event.pnlUsd,
+          realizedFeeUsd: event.feeUsd,
+          realizedFundingUsd: event.fundingUsd,
+          netPnlBps: event.netPnlBps,
+          feeSource: event.feeSource,
+          fundingSource: event.fundingSource,
+          closedAtMs: event.nowMs,
+        });
+        appendOrderAuditJsonl(
+          config.logDir,
+          {
+            event: 'ORDER_LOG_CLOSED',
+            orderLogId: closedOrderLogId,
+            intentId: event.intentId,
+            decisionId: event.decisionId,
+            symbol: event.symbol,
+            direction: event.direction,
+            exitPrice: event.exitPrice,
+            exitReason: event.reason,
+            pnlUsd: event.pnlUsd,
+            feeUsd: event.feeUsd,
+            fundingUsd: event.fundingUsd,
+            netPnlBps: event.netPnlBps,
+          },
+          event.nowMs,
+        );
+      } catch (error) {
+        log(`[order-log] 平仓回填失败（不影响结算）: ${(error as Error).message}`);
+      }
+      try {
         await alert('INFO', `平仓 ${event.symbol}`, `${event.direction} ${event.qty}@${event.exitPrice} net=${event.pnlUsd.toFixed(4)} (${event.netPnlBps.toFixed(1)}bps) ${event.reason}`);
       } catch (error) {
         log(`[alert] 平仓通知失败: ${(error as Error).message}`);
@@ -724,6 +771,290 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
 
   const archetypeRegistry = new Map<string, LiveSymbolStrategyState>();
   seedArchetypeRegistry(config, db, config.live.symbols, archetypeRegistry);
+
+  const buildVersion = resolveBuildVersion(config);
+
+  function recordSingleStrategyOrderLog(input: {
+    traceId: string;
+    decisionId: number;
+    symbol: string;
+    timeframe: '1h' | '4h';
+    higherTimeframe: '4h' | '1d';
+    closedBarTimeMs: number;
+    strategyId: string;
+    direction: 'LONG' | 'SHORT';
+    reasoning: string;
+    planEntryMid: number;
+    planEntryLow: number;
+    planEntryHigh: number;
+    planStopLoss: number;
+    planTp1: number;
+    planTp2: number | null;
+    tpMode: string | null;
+    markPrice: number;
+    bestBid: number | null;
+    bestAsk: number | null;
+    fundingRate8h: number | null;
+    nextFundingTimeMs?: number | null;
+    indicators: Record<string, unknown>;
+    effectiveStrategyParams: Record<string, unknown>;
+    equityUsd: number;
+    unrealizedPnlUsd: number;
+    risk: Record<string, unknown>;
+    verdict: ReturnType<typeof evaluateGate>;
+    filters: ExchangeSymbolFilters;
+    outcome: Awaited<ReturnType<ExecutionEngine['execute']>> | null;
+    orderSubmitAtMs: number | null;
+    klines1h?: readonly Kline[];
+    klines4h?: readonly Kline[];
+    triggerBar?: Kline;
+  }): void {
+    try {
+      const nowMs = Date.now();
+      const barMs = input.timeframe === '4h' ? 14_400_000 : 3_600_000;
+      const barCloseMs = input.closedBarTimeMs + barMs;
+      const healthNow = ledger.getHealth(db);
+      const snapEngine = state.snapshot('live').engine;
+      const slipVsSignal = input.outcome
+        ? computeSignedSlippageBps(input.direction, input.planEntryMid, input.outcome.avgEntryPrice)
+        : null;
+      const slipVsMark = input.outcome
+        ? computeSignedSlippageBps(input.direction, input.markPrice, input.outcome.avgEntryPrice)
+        : null;
+      const barCloseToSubmitMs =
+        input.orderSubmitAtMs !== null ? Math.max(0, input.orderSubmitAtMs - barCloseMs) : null;
+      const runtimeEnv = captureRuntimeEnv({
+        config,
+        nowMs,
+        exchangeClockOffsetMs: broker.currentTimeOffsetMs ?? null,
+        barCloseMs,
+        orderSubmitAtMs: input.orderSubmitAtMs,
+        protectedAtMs: input.outcome ? nowMs : null,
+        nakedMs: input.outcome?.nakedMs ?? null,
+        feedStatus: healthNow.feedStatus,
+        reconcileStatus: healthNow.reconcileStatus,
+        wsLastFrameAgeMs: snapEngine.ages.marketDataMs,
+        lastReconcileAgeMs:
+          healthNow.last_reconcile_ms !== null ? Math.max(0, nowMs - healthNow.last_reconcile_ms) : null,
+        kline1hCount: input.klines1h?.length ?? 0,
+        kline1hLastClosedMs: input.klines1h ? latestClosedBarMs([...input.klines1h]) : null,
+        kline4hCount: input.klines4h?.length ?? 0,
+        kline4hLastClosedMs: input.klines4h ? latestClosedBarMs([...input.klines4h]) : null,
+        premiumFetchOk: input.fundingRate8h !== null,
+        bookFetchOk: input.bestBid !== null && input.bestAsk !== null,
+      });
+      const roundedStop = input.verdict.stopPrice ?? input.planStopLoss;
+      const plannedQty = input.verdict.sizing?.ok ? input.verdict.sizing.qty : null;
+      const executionSummary: ExecutionSummarySnapshot | null = input.outcome
+        ? {
+            status: input.outcome.status,
+            intentId: input.outcome.intentId,
+            clientOrderId: input.outcome.clientOrderId,
+            plannedEntry: input.planEntryMid,
+            markPriceAtSubmit: input.markPrice,
+            avgEntryPrice: input.outcome.avgEntryPrice,
+            plannedQty,
+            filledQty: input.outcome.filledQty,
+            fillRatio:
+              plannedQty && plannedQty > 0 ? Number((input.outcome.filledQty / plannedQty).toFixed(4)) : null,
+            slippageVsSignalBps: slipVsSignal,
+            slippageVsMarkBps: slipVsMark,
+            plannedStopRaw: input.planStopLoss,
+            roundedStop,
+            stopDistancePct:
+              input.outcome.avgEntryPrice && input.outcome.avgEntryPrice > 0
+                ? Number(((Math.abs(input.outcome.avgEntryPrice - roundedStop) / input.outcome.avgEntryPrice) * 100).toFixed(4))
+                : null,
+            stopLossOrderId: input.outcome.stopLossOrderId,
+            stopLossAttempts: input.outcome.stopLossAttempts ?? null,
+            tpOrders: input.outcome.tpOrders,
+            nakedMs: input.outcome.nakedMs,
+            errors: input.outcome.errors,
+            detail: input.outcome.detail,
+          }
+        : null;
+      const stage: OrderLogStage = input.outcome
+        ? input.outcome.status === 'PROTECTED'
+          ? 'PROTECTED'
+          : input.outcome.status === 'EMERGENCY_CLOSED'
+            ? 'CLOSED'
+            : input.outcome.status === 'PAUSED_BEFORE_SUBMIT' || input.outcome.status === 'DUPLICATE_SUPPRESSED'
+              ? 'CANCELED'
+              : 'FAILED'
+        : input.verdict.status === 'VETOED_BY_AI' || input.verdict.status === 'AI_FALLBACK_HOLD'
+          ? 'VETOED'
+          : 'REJECTED';
+      const anomalyFlags = detectOrderAnomalies({
+        slippageVsSignalBps: slipVsSignal,
+        slippageVsMarkBps: slipVsMark,
+        barCloseToSubmitMs,
+        nakedMs: input.outcome?.nakedMs ?? null,
+        stopLossAttempts: input.outcome?.stopLossAttempts ?? null,
+        plannedQty,
+        filledQty: input.outcome?.filledQty ?? null,
+        execStatus: input.outcome?.status ?? null,
+        runtimeEnv,
+      });
+      const spreadBps =
+        input.bestBid && input.bestAsk
+          ? Math.round(((input.bestAsk - input.bestBid) / ((input.bestAsk + input.bestBid) / 2)) * 10_000 * 100) / 100
+          : null;
+      const orderLogId = insertOrderLog(db, {
+        traceId: input.traceId,
+        scanTraceId: `scan:${barCloseMs}`,
+        decisionId: input.decisionId,
+        intentId: input.outcome?.intentId ?? null,
+        clientOrderId: input.outcome?.clientOrderId ?? null,
+        symbol: input.symbol,
+        timeframe: input.timeframe,
+        closedBarTimeMs: input.closedBarTimeMs,
+        barCloseTimeMs: barCloseMs,
+        strategyId: input.strategyId,
+        strategyCode: strategyCodeOf(input.strategyId),
+        direction: input.direction,
+        stage,
+        finalGateStatus: input.verdict.status,
+        rejectReason: input.verdict.reason ? `${input.verdict.reason}: ${input.verdict.detail}` : null,
+        execStatus: input.outcome?.status ?? null,
+        plannedEntry: input.planEntryMid,
+        markPrice: input.markPrice,
+        plannedStop: roundedStop,
+        plannedQty,
+        riskUsd: input.verdict.sizing?.ok ? input.verdict.sizing.riskUsd : null,
+        anomalyFlags,
+        strategyContext: {
+          strategyId: input.strategyId,
+          strategyCode: strategyCodeOf(input.strategyId),
+          timeframe: input.timeframe,
+          higherTimeframe: input.higherTimeframe,
+          direction: input.direction,
+          reasoning: input.reasoning,
+          triggerBar: buildTriggerBarSnapshot(input.triggerBar),
+          indicators: input.indicators,
+          plan: {
+            entryMid: input.planEntryMid,
+            entryLow: input.planEntryLow,
+            entryHigh: input.planEntryHigh,
+            stopLoss: input.planStopLoss,
+            tp1: input.planTp1,
+            tp2: input.planTp2,
+            tpMode: input.tpMode,
+            maxHoldExitAtMs: null,
+          },
+          symbolStrategyAudits: [],
+          roundCandidates: [],
+          competition: {
+            openPositionsBefore: [],
+            openCountBefore: Number(input.risk.openPositions ?? 0),
+            openSameDirBefore: 0,
+            usedNotionalUsd: 0,
+            remainingNotionalPct: null,
+            perSlotMaxNotionalPct: null,
+          },
+        },
+        marketEnv: {
+          signalEntryMid: input.planEntryMid,
+          markPrice: input.markPrice,
+          indexPrice: null,
+          bestBid: input.bestBid,
+          bestAsk: input.bestAsk,
+          spreadBps,
+          signalToMarkBps: computeSignedSlippageBps(input.direction, input.planEntryMid, input.markPrice),
+          fundingRate8h: input.fundingRate8h,
+          fundingBps:
+            input.fundingRate8h !== null ? Math.round(input.fundingRate8h * 10_000 * 100) / 100 : null,
+          nextFundingTimeMs: input.nextFundingTimeMs ?? null,
+          archetype: null,
+          macroRegime: null,
+        },
+        paramsSnapshot: {
+          buildVersion,
+          engineStrategyMode: config.live.strategy,
+          aiPolicy: config.live.aiPolicy,
+          decisionPolicy: config.live.decisionPolicy,
+          routingMode: null,
+          preset: null,
+          enabledStrategies: [input.strategyId],
+          symbolOverride: null,
+          strategyBudget: null,
+          effectiveStrategyParams: input.effectiveStrategyParams,
+          riskAndEquity: {
+            equitySource: config.live.equitySource,
+            rawExchangeEquityUsd: input.equityUsd,
+            equityCapUsd: config.live.equityCapUsd,
+            effectiveEquityUsd: input.equityUsd,
+            sizingEquityUsd: input.equityUsd,
+            unrealizedPnlUsd: input.unrealizedPnlUsd,
+            leverage: config.live.leverage,
+            riskPerTradePct: config.live.riskPerTradePct,
+            effectiveRiskPct: config.live.riskPerTradePct,
+            maxNotionalPct: config.live.maxNotionalPct,
+            estimatedRoundTripCostPct: config.live.estimatedRoundTripCostPct,
+            maxConcurrentPositions: config.live.maxConcurrentPositions,
+            maxSameDirectionPositions: null,
+            riskLedger: input.risk,
+          },
+          gateChecks: input.verdict.checks ?? [],
+          sizing: input.verdict.sizing,
+          exchangeFilters: {
+            tickSize: input.filters.tickSize,
+            stepSize: input.filters.stepSize,
+            minQty: input.filters.minQty,
+            minNotional: input.filters.minNotional,
+            pricePrecision: input.filters.pricePrecision,
+            quantityPrecision: input.filters.quantityPrecision,
+            status: input.filters.status,
+          },
+        },
+        runtimeEnv,
+        executionSummary,
+        nowMs,
+      });
+      if (input.outcome) {
+        db.run(
+          `UPDATE order_logs
+              SET avg_entry_price = ?, filled_qty = ?, slippage_vs_signal_bps = ?,
+                  slippage_vs_mark_bps = ?, bar_close_to_submit_ms = ?, naked_ms = ?
+            WHERE id = ?`,
+          [
+            input.outcome.avgEntryPrice,
+            input.outcome.filledQty,
+            slipVsSignal,
+            slipVsMark,
+            barCloseToSubmitMs,
+            input.outcome.nakedMs,
+            orderLogId,
+          ],
+        );
+      }
+      if ((input.klines1h?.length ?? 0) > 0 || (input.klines4h?.length ?? 0) > 0) {
+        saveOrderReplaySnapshot(db, orderLogId, {
+          klines1h: input.klines1h,
+          klines4h: input.klines4h,
+          nowMs,
+        });
+      }
+      appendOrderAuditJsonl(
+        config.logDir,
+        {
+          event: input.outcome ? 'ORDER_LOG_EXECUTED' : 'ORDER_LOG_REJECTED',
+          orderLogId,
+          traceId: input.traceId,
+          decisionId: input.decisionId,
+          intentId: input.outcome?.intentId ?? null,
+          symbol: input.symbol,
+          strategyId: input.strategyId,
+          direction: input.direction,
+          stage,
+          anomalyFlags,
+          paramsVersion: buildVersion,
+        },
+        nowMs,
+      );
+    } catch (error) {
+      log(`[order-log] 单策略日志写入失败（不阻断交易）: ${(error as Error).message}`);
+    }
+  }
 
   async function scanOnce(barOpenMs: number, trigger = 'scheduled'): Promise<ScanResult[]> {
     return operationLock.run(() => scanOnceInner(barOpenMs, trigger));
@@ -1503,6 +1834,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
         detail: limit.detail,
       };
     }
+    const orderSubmitAtMs = Date.now();
     const outcome = await engine.execute({
       decisionId: inserted.id,
       symbol,
@@ -1571,6 +1903,47 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       },
       Date.now(),
     );
+    recordSingleStrategyOrderLog({
+      traceId,
+      decisionId: inserted.id,
+      symbol,
+      timeframe: timeframe as '1h' | '4h',
+      higherTimeframe: symbolConfig.higherTimeframe,
+      closedBarTimeMs: barOpenMs,
+      strategyId: 'chan_forecast',
+      direction: plan.direction,
+      reasoning: aiForGate.reasoning,
+      planEntryMid: entryMid,
+      planEntryLow: plan.entryLow,
+      planEntryHigh: plan.entryHigh,
+      planStopLoss: plan.stopLoss,
+      planTp1: plan.tp1,
+      planTp2: plan.tp2,
+      tpMode: aiOutcome?.decision.tpMode ?? 'TP1_FULL',
+      markPrice: referencePrice,
+      bestBid: book.bidPrice > 0 ? book.bidPrice : null,
+      bestAsk: book.askPrice > 0 ? book.askPrice : null,
+      fundingRate8h: premium.fundingRate8h,
+      nextFundingTimeMs: premium.nextFundingTimeMs,
+      indicators: feature.snapshot.workbenchSignals as unknown as Record<string, unknown>,
+      effectiveStrategyParams: {
+        aiPolicy: config.live.aiPolicy,
+        decisionPolicy: config.live.decisionPolicy,
+        entryMode: config.live.entryMode,
+        planLifecycle: config.live.planLifecycle,
+        counterTrendGuard: config.live.counterTrendGuard,
+      },
+      equityUsd: account.equityUsd,
+      unrealizedPnlUsd: account.unrealizedPnlUsd,
+      risk: { ...risk },
+      verdict,
+      filters: symbolFilters,
+      outcome,
+      orderSubmitAtMs,
+      klines1h,
+      klines4h,
+      triggerBar: klines1h.find((bar) => bar.closed && bar.time === targetSec),
+    });
     await state.refreshExchange(broker);
     await alert(
       outcome.status === 'PROTECTED' ? 'INFO' : 'CRITICAL',
@@ -2066,6 +2439,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
 
     state.setPhase('EXECUTING', symbol);
     const stopPrice = verdict.stopPrice ?? signal.stopLoss;
+    const orderSubmitAtMs = Date.now();
     const outcome = await engine.execute({
       decisionId: inserted.id,
       symbol,
@@ -2119,6 +2493,46 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       },
       Date.now(),
     );
+    recordSingleStrategyOrderLog({
+      traceId,
+      decisionId: inserted.id,
+      symbol,
+      timeframe: '4h',
+      higherTimeframe: symbolConfig.higherTimeframe,
+      closedBarTimeMs: barOpenMs,
+      strategyId: 'donchian_trend_4h',
+      direction: signal.direction,
+      reasoning: aiForGate.reasoning,
+      planEntryMid: signal.entryMid,
+      planEntryLow: signal.entryMid,
+      planEntryHigh: signal.entryMid,
+      planStopLoss: signal.stopLoss,
+      planTp1: signal.tp1,
+      planTp2: null,
+      tpMode,
+      markPrice: referencePrice,
+      bestBid: book.bidPrice > 0 ? book.bidPrice : null,
+      bestAsk: book.askPrice > 0 ? book.askPrice : null,
+      fundingRate8h: premium.fundingRate8h,
+      nextFundingTimeMs: premium.nextFundingTimeMs,
+      indicators: {
+        upper: signal.upper,
+        lower: signal.lower,
+        atr14: signal.atr14,
+        htfDirection: signal.htfDirection,
+        barsUsed: signal.barsUsed,
+      },
+      effectiveStrategyParams: { ...config.live.donchianTrend },
+      equityUsd: account.equityUsd,
+      unrealizedPnlUsd: account.unrealizedPnlUsd,
+      risk: { ...risk },
+      verdict,
+      filters: symbolFilters,
+      outcome,
+      orderSubmitAtMs,
+      klines4h: klines,
+      triggerBar: klines.find((bar) => bar.closed && bar.time === targetSec),
+    });
     await state.refreshExchange(broker);
     await alert(
       outcome.status === 'PROTECTED' ? 'INFO' : 'CRITICAL',
@@ -2679,6 +3093,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
 
     state.setPhase('EXECUTING', symbol);
     const stopPrice = verdict.stopPrice ?? signal.stopLoss;
+    const orderSubmitAtMs = Date.now();
     const outcome = await engine.execute({
       decisionId: inserted.id,
       symbol,
@@ -2732,6 +3147,50 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       },
       Date.now(),
     );
+    recordSingleStrategyOrderLog({
+      traceId,
+      decisionId: inserted.id,
+      symbol,
+      timeframe: '4h',
+      higherTimeframe: symbolConfig.higherTimeframe,
+      closedBarTimeMs: barOpenMs,
+      strategyId: 'chan_trend_c1_4h',
+      direction: signal.direction,
+      reasoning: aiForGate.reasoning,
+      planEntryMid: signal.entryMid,
+      planEntryLow: signal.entryMid,
+      planEntryHigh: signal.entryMid,
+      planStopLoss: signal.stopLoss,
+      planTp1: signal.tp1,
+      planTp2: null,
+      tpMode,
+      markPrice: referencePrice,
+      bestBid: book.bidPrice > 0 ? book.bidPrice : null,
+      bestAsk: book.askPrice > 0 ? book.askPrice : null,
+      fundingRate8h: premium.fundingRate8h,
+      nextFundingTimeMs: premium.nextFundingTimeMs,
+      indicators: {
+        upper: signal.upper,
+        lower: signal.lower,
+        halfLow: signal.halfLow,
+        halfHigh: signal.halfHigh,
+        atr14: signal.atr14,
+        htfDirection: signal.htfDirection,
+        dualCenter: signal.dualCenter,
+        divergence: signal.divergence,
+        barsUsed: signal.barsUsed,
+      },
+      effectiveStrategyParams: { ...config.live.chanTrendC1 },
+      equityUsd: account.equityUsd,
+      unrealizedPnlUsd: account.unrealizedPnlUsd,
+      risk: { ...risk },
+      verdict,
+      filters: symbolFilters,
+      outcome,
+      orderSubmitAtMs,
+      klines4h: klines,
+      triggerBar: klines.find((bar) => bar.closed && bar.time === targetSec),
+    });
     await state.refreshExchange(broker);
     await alert(
       outcome.status === 'PROTECTED' ? 'INFO' : 'CRITICAL',

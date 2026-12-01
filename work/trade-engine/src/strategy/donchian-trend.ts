@@ -186,6 +186,71 @@ export function causalDailyEmaDirection(candles4h: readonly Kline[]): HtfDirecti
   return directions;
 }
 
+export interface DailyEmaDiagnosticSnapshot {
+  direction: HtfDirection;
+  ema20: number | null;
+  ema50: number | null;
+  dailyClose: number | null;
+  dailyCount: number;
+}
+
+/** 因果日线 EMA20/EMA50 诊断快照（与 causalDailyEmaDirection 同口径，仅用于下单日志留痕）。 */
+export function causalDailyEmaSnapshot(
+  candles4h: readonly Kline[],
+  maxTimeMs?: number,
+): DailyEmaDiagnosticSnapshot {
+  const closed = closedAscending(candles4h, maxTimeMs);
+  if (closed.length === 0) {
+    return { direction: 'neutral', ema20: null, ema50: null, dailyClose: null, dailyCount: 0 };
+  }
+  const groups = new Map<number, Kline[]>();
+  for (const candle of closed) {
+    const bucketMs = Math.floor((candle.time * 1000) / DAY_MS) * DAY_MS;
+    const rows = groups.get(bucketMs);
+    if (rows) rows.push(candle);
+    else groups.set(bucketMs, [candle]);
+  }
+  const completed: Array<{ availableAtMs: number; close: number }> = [];
+  for (const [bucketMs, rows] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
+    if (rows.length !== 6) continue;
+    if (rows[0]!.time * 1000 !== bucketMs) continue;
+    if (rows.some((row, index) => index > 0 && row.time !== rows[index - 1]!.time + FOUR_HOURS_SECONDS)) {
+      continue;
+    }
+    completed.push({
+      availableAtMs: bucketMs + DAY_MS,
+      close: rows.at(-1)!.close,
+    });
+  }
+  const latestAvailableMs = closed[closed.length - 1]!.time * 1000 + FOUR_HOURS_MS;
+  let dailyCount = 0;
+  let ema20: number | null = null;
+  let ema50: number | null = null;
+  let dailyClose: number | null = null;
+  for (const day of completed) {
+    if (day.availableAtMs > latestAvailableMs) break;
+    dailyClose = day.close;
+    ema20 = ema20 === null ? day.close : ema20 + (2 / 21) * (day.close - ema20);
+    ema50 = ema50 === null ? day.close : ema50 + (2 / 51) * (day.close - ema50);
+    dailyCount += 1;
+  }
+  const direction: HtfDirection =
+    dailyCount >= 50 && ema20 !== null && ema50 !== null
+      ? ema20 > ema50
+        ? 'long'
+        : ema20 < ema50
+          ? 'short'
+          : 'neutral'
+      : 'neutral';
+  return {
+    direction,
+    ema20: ema20 === null ? null : Number(ema20.toFixed(6)),
+    ema50: ema50 === null ? null : Number(ema50.toFixed(6)),
+    dailyClose,
+    dailyCount,
+  };
+}
+
 /** 评估已收盘 4h K 线的 Donchian 突破入场信号（严格因果，无未来函数）。 */
 export function evaluateDonchianTrendSignal(input: EvaluateDonchianSignalInput): DonchianSignalResult {
   const params: DonchianTrendParams = {

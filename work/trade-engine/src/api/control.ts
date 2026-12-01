@@ -130,6 +130,7 @@ export interface StrategiesHubPayload {
   updatedAtMs: number | null;
   hardLimits: {
     leverage: number;
+    equityCapUsd: number | null;
     maxConcurrentPositions: number;
     maxSameDirectionPositions: number;
     riskPerTradePct: number;
@@ -160,6 +161,7 @@ export function buildStrategiesHubView(
     updatedAtMs: eff.updatedAtMs,
     hardLimits: {
       leverage: config.live.leverage,
+      equityCapUsd: config.live.equityCapUsd,
       maxConcurrentPositions: config.live.maxConcurrentPositions,
       maxSameDirectionPositions: config.live.multiStrategy.maxSameDirectionPositions,
       riskPerTradePct: config.live.riskPerTradePct,

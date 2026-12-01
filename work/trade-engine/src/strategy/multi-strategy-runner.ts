@@ -222,6 +222,9 @@ export function seedArchetypeRegistry(
   }
 }
 
+// 4h K 线在非 4h 收线整点不会变化，按最近已收盘 4h 桶缓存，将常规 1h 扫描 REST 请求量减少 2/3。
+const kline4hCache = new Map<string, { bucketMs: number; klines: Kline[] }>();
+
 export async function scanMultiStrategyBar(
   deps: MultiStrategyRunnerDeps,
   barOpenMs: number,
@@ -230,13 +233,11 @@ export async function scanMultiStrategyBar(
   const barCloseMs = barOpenMs + MS_1H;
   const is4hClose = barCloseMs % MS_4H === 0;
   const bar4hOpenMs = barCloseMs - MS_4H;
+  const latest4hBucketMs = Math.floor(barCloseMs / MS_4H) * MS_4H;
 
   const eff = getEffectiveMultiStrategyConfig(config, db);
   const msCfg = config.live.multiStrategy;
   const c1Params = config.live.chanTrendC1;
-
-  // 拉取 BTC 4h 用于滚动 Beta 计算（轻失败降级）
-  const btc4h = await broker.getKlines('BTCUSDT', '4h', 300).catch(() => [] as Kline[]);
 
   interface FetchedSymbolData {
     sc: SymbolConfig;
@@ -248,49 +249,83 @@ export async function scanMultiStrategyBar(
   }
 
   const fetchLimit4h = Math.max(360, config.live.analysisWindowBars);
-  const fetched = await runPool(symbols, 4, async (sc): Promise<FetchedSymbolData> => {
-    try {
-      const [k1, k4, premium] = await Promise.all([
-        broker.getKlines(sc.symbol, '1h', 340),
-        broker.getKlines(sc.symbol, '4h', fetchLimit4h),
-        broker.getPremiumIndex(sc.symbol).catch(() => null),
-      ]);
-      const latest1h = k1.filter((b) => b.closed).at(-1);
-      const refPrice = premium && premium.markPrice > 0 ? premium.markPrice : (latest1h?.close ?? 0);
-      return {
-        sc,
-        klines1h: k1,
-        klines4h: k4,
-        referencePrice: refPrice,
-        fundingBps: premium ? premium.fundingRate8h * 10_000 : 0,
-      };
-    } catch (error) {
-      return {
-        sc,
-        klines1h: [],
-        klines4h: [],
-        referencePrice: 0,
-        fundingBps: 0,
-        error: (error as Error).message,
-      };
+  // 首个币种拿到新鲜收盘 K 线后立即向 StaleGuard 报到，避免 16 币串行/并发总耗时被误判为「交易所收盘延迟」
+  let freshReported = false;
+  const reportFirstFresh = (klines1h: readonly Kline[]) => {
+    if (freshReported) return;
+    const closedMs = latestClosedBarMs(klines1h);
+    if (closedMs !== null) {
+      freshReported = true;
+      guard.recordSuccess(closedMs, Date.now());
+      state.touchMarket();
     }
-  });
+  };
+
+  // 并行拉取 BTC 4h（命中同 4h 桶缓存时 0 次请求）与全部 16 币行情（并发 6，非 4h 收线复用 4h 缓存，延迟拉取 premiumIndex）
+  const cachedBtc4h = kline4hCache.get('BTCUSDT');
+  const btc4hPromise =
+    !is4hClose && cachedBtc4h && cachedBtc4h.bucketMs === latest4hBucketMs
+      ? Promise.resolve(cachedBtc4h.klines)
+      : broker
+          .getKlines('BTCUSDT', '4h', 300)
+          .then((bars) => {
+            if (bars.length > 0) kline4hCache.set('BTCUSDT', { bucketMs: latest4hBucketMs, klines: bars });
+            return bars;
+          })
+          .catch(() => cachedBtc4h?.klines ?? ([] as Kline[]));
+
+  const [btc4h, fetched] = await Promise.all([
+    btc4hPromise,
+    runPool(symbols, 6, async (sc): Promise<FetchedSymbolData> => {
+      try {
+        const cached4h = kline4hCache.get(sc.symbol);
+        const need4hFetch = is4hClose || !cached4h || cached4h.bucketMs !== latest4hBucketMs;
+        const k1Promise = broker.getKlines(sc.symbol, '1h', 340).then((k1) => {
+          reportFirstFresh(k1);
+          return k1;
+        });
+        const k4Promise = need4hFetch
+          ? broker.getKlines(sc.symbol, '4h', fetchLimit4h).then((k4) => {
+              if (k4.length > 0) kline4hCache.set(sc.symbol, { bucketMs: latest4hBucketMs, klines: k4 });
+              return k4;
+            })
+          : Promise.resolve(cached4h.klines);
+        const [k1, k4] = await Promise.all([k1Promise, k4Promise]);
+        const latest1h = k1.filter((b) => b.closed).at(-1);
+        return {
+          sc,
+          klines1h: k1,
+          klines4h: k4,
+          referencePrice: latest1h?.close ?? 0,
+          fundingBps: 0,
+        };
+      } catch (error) {
+        return {
+          sc,
+          klines1h: [],
+          klines4h: [],
+          referencePrice: 0,
+          fundingBps: 0,
+          error: (error as Error).message,
+        };
+      }
+    }),
+  ]);
 
   const dataBySymbol = new Map<string, FetchedSymbolData>();
   let anySuccess = false;
-  let newestClosedMs = 0;
   for (const item of fetched) {
     dataBySymbol.set(item.sc.symbol, item);
     if (!item.error && item.klines1h.length > 0) {
       anySuccess = true;
-      const latest = latestClosedBarMs(item.klines1h) ?? 0;
-      if (latest > newestClosedMs) newestClosedMs = latest;
     }
   }
 
   if (anySuccess) {
-    guard.recordSuccess(newestClosedMs > 0 ? newestClosedMs : null, Date.now());
-    state.touchMarket();
+    if (!freshReported) {
+      guard.recordSuccess(null, Date.now());
+      state.touchMarket();
+    }
   } else {
     guard.recordError('multi_strategy 全部标的 K 线拉取失败');
   }
@@ -750,9 +785,19 @@ export async function scanMultiStrategyBar(
 
   if (candidates.length > 0) {
     const account = await broker.getAccount();
-    const equityUsd = config.live.equitySource === 'EXCHANGE' && account.totalEquityUsd > 0
-      ? account.totalEquityUsd
-      : config.live.accountEquityUsd;
+    const rawEquityUsd =
+      config.live.equitySource === 'EXCHANGE' && account.totalEquityUsd > 0
+        ? account.totalEquityUsd
+        : config.live.accountEquityUsd;
+    const effectiveEquityUsd = riskLedger.effectiveEquityUsd(
+      rawEquityUsd,
+      account.unrealizedPnlUsd,
+      config.live.equityCapUsd,
+    );
+    const sizingEquityUsd =
+      config.live.equityCapUsd !== null && config.live.equityCapUsd > 0
+        ? Math.min(effectiveEquityUsd, config.live.equityCapUsd)
+        : effectiveEquityUsd;
     const health = ledger.getHealth(db);
 
     for (const cand of candidates) {
@@ -762,17 +807,47 @@ export async function scanMultiStrategyBar(
         results.set(sym, { symbol: sym, outcome: 'ERROR', decisionId: null, gateStatus: null, detail: '缺少交易所过滤器' });
         continue;
       }
+
+      // 仅对触发信号的少量候选实时拉取 premiumIndex：拿到最新标记价 + 对 C4 执行资金费率拥挤度复核
+      const livePremium = await broker.getPremiumIndex(sym).catch(() => null);
+      if (livePremium && livePremium.markPrice > 0) {
+        cand.referencePrice = livePremium.markPrice;
+      }
+      if (cand.strategyId === 'chan_mtf_c4_1h' && livePremium) {
+        const liveFundingBps = livePremium.fundingRate8h * 10_000;
+        const crowdedLong = cand.direction === 'LONG' && liveFundingBps > msCfg.c4.maxLongFundingBps;
+        const crowdedShort = cand.direction === 'SHORT' && liveFundingBps < msCfg.c4.minShortFundingBps;
+        if (crowdedLong || crowdedShort) {
+          results.set(sym, {
+            symbol: sym,
+            outcome: 'SKIPPED_NO_PLAN',
+            decisionId: null,
+            gateStatus: null,
+            detail: `C4 顺向资金费率拥挤(${liveFundingBps.toFixed(2)}bps 超出 [${msCfg.c4.minShortFundingBps}, ${msCfg.c4.maxLongFundingBps}])，跳过`,
+          });
+          continue;
+        }
+        cand.snapshotMeta = { ...cand.snapshotMeta, fundingBps: liveFundingBps };
+      }
+
       const traceId = traceIdFor(sym, cand.timeframe, cand.closedBarTimeMs);
       state.setScanStarted(sym);
 
       const liveOpen = ledger.openIntents(db);
       const openSameDir = liveOpen.filter((i) => (i.side === 'BUY' ? 'LONG' : 'SHORT') === cand.direction).length;
       const usedNotional = liveOpen.reduce((sum, i) => sum + i.planned_qty * (i.avg_entry_price ?? i.planned_entry), 0);
-      const remainingNotionalPct = Math.max(0, config.live.maxNotionalPct - (equityUsd > 0 ? usedNotional / equityUsd : 1));
-      const perSlotMaxNotionalPct = Math.min(remainingNotionalPct, Math.min(0.65, config.live.maxNotionalPct / Math.max(1, Math.min(config.live.maxConcurrentPositions, 2))));
+      const remainingNotionalPct = Math.max(
+        0,
+        config.live.maxNotionalPct - (sizingEquityUsd > 0 ? usedNotional / sizingEquityUsd : 1),
+      );
+      const slotDivisor = Math.max(1, Math.min(config.live.maxConcurrentPositions, 3));
+      const perSlotMaxNotionalPct = Math.min(
+        remainingNotionalPct,
+        Math.min(0.45, config.live.maxNotionalPct / slotDivisor),
+      );
 
       const risk = riskLedger.snapshot(
-        { equityUsd, unrealizedPnlUsd: account.unrealizedPnlUsd, openPositions: liveOpen.length },
+        { equityUsd: effectiveEquityUsd, unrealizedPnlUsd: account.unrealizedPnlUsd, openPositions: liveOpen.length },
         Date.now(),
       );
       const aiForGate: AiDecision = {
@@ -805,7 +880,7 @@ export async function scanMultiStrategyBar(
         limits: gateLimitsFrom(config.live),
         size: (stopPrice) =>
           sizePosition({
-            equityUsd,
+            equityUsd: sizingEquityUsd,
             riskPerTradePct: config.live.riskPerTradePct * cand.riskWeight,
             maxNotionalPct: perSlotMaxNotionalPct,
             roundTripCostPct: config.live.estimatedRoundTripCostPct,

@@ -500,15 +500,47 @@ export class RiskLedger {
     return this.firstDay()?.start_equity_usd ?? this.options.initialEquityUsd;
   }
 
+  /** 累计已在风控日表记账的已实现盈亏（用于预算硬上限模式下的虚拟子账户回撤核算）。 */
+  cumulativeRealizedPnlUsd(): number {
+    return Number(
+      this.db.get<{ v: number }>('SELECT COALESCE(SUM(realized_pnl_usd),0) AS v FROM risk_daily_state')?.v ?? 0,
+    );
+  }
+
+  /**
+   * 预算硬上限模式下的有效风控权益：
+   *   - 未设 equityCapUsd 时，直接返回交易所真实权益；
+   *   - 设定 equityCapUsd（如 600U，而钱包有 1718U）时，虚拟子账户权益为
+   *     min(rawEquityUsd, min(initialEquityUsd, equityCapUsd) + 累计已实现盈亏 + extraRealizedPnlUsd + 未实现盈亏)，
+   *     既避免把多余现金垫误算进仓位，又确保预算内回撤 20%（如 -120U）严格触发全局熔断、保护剩余现金垫。
+   */
+  effectiveEquityUsd(
+    rawEquityUsd: number,
+    unrealizedPnlUsd: number,
+    equityCapUsd: number | null | undefined,
+    extraRealizedPnlUsd = 0,
+  ): number {
+    if (equityCapUsd === null || equityCapUsd === undefined || !(equityCapUsd > 0)) {
+      return rawEquityUsd;
+    }
+    const base = Math.min(this.initialEquityUsd(), equityCapUsd);
+    const unreal = Number.isFinite(unrealizedPnlUsd) ? unrealizedPnlUsd : 0;
+    const extra = Number.isFinite(extraRealizedPnlUsd) ? extraRealizedPnlUsd : 0;
+    const virtualBudget = base + this.cumulativeRealizedPnlUsd() + extra + unreal;
+    const clamped = Math.min(rawEquityUsd, virtualBudget);
+    return Number.isFinite(clamped) ? Math.max(0, clamped) : Math.max(0, base);
+  }
+
   /**
    * 启动基线校验：首日权益 + 已实现盈亏 应约等于交易所钱包余额。
    * 用 walletBalanceUsd（不含未实现盈亏）比对，避免重启时持仓浮盈浮亏误报；
    * BNB 抵扣手续费会让钱包高于账本，容差里必须计入累计手续费。
+   * 启用 equityCapUsd 时，允许交易所钱包高于活跃交易预算（多出部分作为现金安全垫），仅校验钱包不低于预算。
    */
   assertBaseline(
     account: { walletBalanceUsd: number; totalEquityUsd: number; unrealizedPnlUsd: number },
     mode: 'PAPER' | 'LIVE',
-    options: { tolerancePct?: number; minToleranceUsd?: number } = {},
+    options: { tolerancePct?: number; minToleranceUsd?: number; equityCapUsd?: number | null } = {},
   ): BaselineCheck {
     const initial = this.initialEquityUsd();
     const realized = Number(
@@ -517,12 +549,39 @@ export class RiskLedger {
     const fee = Number(
       this.db.get<{ v: number }>('SELECT COALESCE(SUM(realized_fee_usd),0) AS v FROM trade_intents WHERE mode = ?', [mode])?.v ?? 0,
     );
-    const expectedUsd = initial + realized;
     const wallet = Number(account.walletBalanceUsd);
     const actualUsd =
       Number.isFinite(wallet) && wallet > 0
         ? wallet
         : Number(account.totalEquityUsd) - Number(account.unrealizedPnlUsd);
+    const cap = options.equityCapUsd;
+    if (cap !== null && cap !== undefined && cap > 0) {
+      const budgetBase = Math.min(initial, cap);
+      const expectedUsd = budgetBase + this.cumulativeRealizedPnlUsd();
+      const toleranceUsd = Math.max(
+        options.minToleranceUsd ?? 5,
+        Math.abs(budgetBase) * (options.tolerancePct ?? 0.2),
+        Math.abs(fee) * 2,
+      );
+      const deviationUsd = actualUsd - expectedUsd;
+      const ok = Number.isFinite(deviationUsd) && actualUsd + toleranceUsd >= expectedUsd;
+      const cushion = Math.max(0, actualUsd - expectedUsd);
+      const detail =
+        `cap=${cap.toFixed(2)} budget=${expectedUsd.toFixed(2)} wallet=${actualUsd.toFixed(2)} ` +
+        `cushion=${cushion.toFixed(2)} tolerance=${toleranceUsd.toFixed(2)}`;
+      return {
+        ok,
+        initialEquityUsd: initial,
+        realizedPnlUsd: realized,
+        realizedFeeUsd: fee,
+        expectedUsd,
+        actualUsd,
+        deviationUsd,
+        toleranceUsd,
+        message: ok ? `预算上限基线一致（${detail}）` : `钱包余额低于交易预算（${detail}）`,
+      };
+    }
+    const expectedUsd = initial + realized;
     const toleranceUsd = Math.max(
       options.minToleranceUsd ?? 5,
       Math.abs(initial) * (options.tolerancePct ?? 0.2),

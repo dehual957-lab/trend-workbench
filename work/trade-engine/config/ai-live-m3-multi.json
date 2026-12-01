@@ -4,7 +4,8 @@
   "strategy": "multi_strategy",
   "aiPolicy": "OFF",
   "decisionPolicy": "PLAN_FIRST",
-  "accountEquityUsd": 221,
+  "accountEquityUsd": 600,
+  "equityCapUsd": 600,
   "equitySource": "EXCHANGE",
   "leverage": 1,
   "marginType": "ISOLATED",
@@ -111,7 +112,7 @@
   "analysisWindowBars": 420,
   "entryDelayMs": 5000,
   "staleGuard": {
-    "closeDelayToleranceMs": 10000,
+    "closeDelayToleranceMs": 25000,
     "consecutiveErrorsToHalt": 3,
     "recoveryCycles": 2
   },

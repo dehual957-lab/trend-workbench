@@ -445,10 +445,19 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       }
       let settledEquityUsd = lastKnownEquityUsd + event.pnlUsd;
       try {
-        const sizing = await equityForSizing();
-        if (Number.isFinite(sizing.equityUsd) && sizing.equityUsd > 0) {
-          settledEquityUsd = sizing.equityUsd;
-          lastKnownEquityUsd = sizing.equityUsd;
+        if (config.live.equitySource === 'EXCHANGE') {
+          const acc = await broker.getAccount();
+          const eff = riskLedger.effectiveEquityUsd(acc.totalEquityUsd, 0, config.live.equityCapUsd, event.pnlUsd);
+          if (Number.isFinite(eff) && eff > 0) {
+            settledEquityUsd = eff;
+            lastKnownEquityUsd = eff;
+          }
+        } else {
+          const sizing = await equityForSizing();
+          if (Number.isFinite(sizing.equityUsd) && sizing.equityUsd > 0) {
+            settledEquityUsd = sizing.equityUsd;
+            lastKnownEquityUsd = sizing.equityUsd;
+          }
         }
       } catch (error) {
         log(`[risk] 平仓后读取交易所权益失败，使用 lastKnown+pnl: ${(error as Error).message}`);
@@ -542,17 +551,23 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   // ── 权益基线：用交易所真实余额播种当日行，并校验首日基线 ────────────
   try {
     const account = await broker.getAccount();
-    lastKnownEquityUsd = account.totalEquityUsd;
+    const equityCapUsd = config.live.equityCapUsd;
     const wallet = Number(account.walletBalanceUsd);
-    const bootEquity = Number.isFinite(wallet) && wallet > 0 ? wallet : account.totalEquityUsd - account.unrealizedPnlUsd;
+    const rawBootEquity = Number.isFinite(wallet) && wallet > 0 ? wallet : account.totalEquityUsd - account.unrealizedPnlUsd;
+    const bootEquity =
+      equityCapUsd !== null && equityCapUsd > 0 ? Math.min(rawBootEquity, equityCapUsd) : rawBootEquity;
     if (Number.isFinite(bootEquity) && bootEquity > 0) {
       const seeded = riskLedger.ensureDay(Date.now(), bootEquity);
+      lastKnownEquityUsd = riskLedger.effectiveEquityUsd(account.totalEquityUsd, account.unrealizedPnlUsd, equityCapUsd);
       log(
         `[boot] 账户 wallet=${wallet.toFixed(2)} total=${account.totalEquityUsd.toFixed(2)} unrealized=${account.unrealizedPnlUsd.toFixed(4)} ` +
+          (equityCapUsd !== null && equityCapUsd > 0 ? `equityCap=${equityCapUsd.toFixed(2)} effective=${lastKnownEquityUsd.toFixed(2)} ` : '') +
           `当日 start_equity=${seeded.start_equity_usd.toFixed(2)} initial=${riskLedger.initialEquityUsd().toFixed(2)}`,
       );
+    } else {
+      lastKnownEquityUsd = account.totalEquityUsd;
     }
-    const baseline = riskLedger.assertBaseline(account, config.mode);
+    const baseline = riskLedger.assertBaseline(account, config.mode, { equityCapUsd });
     log(`[boot] ${baseline.ok ? 'OK' : 'CRITICAL'} ${baseline.message}`);
     if (!baseline.ok && config.mode === 'LIVE') {
       ledger.updateHealth(
@@ -674,8 +689,13 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   async function equityForSizing(): Promise<{ equityUsd: number; unrealizedPnlUsd: number }> {
     if (config.live.equitySource === 'EXCHANGE') {
       const account = await broker.getAccount();
-      lastKnownEquityUsd = account.totalEquityUsd;
-      return { equityUsd: account.totalEquityUsd, unrealizedPnlUsd: account.unrealizedPnlUsd };
+      const eff = riskLedger.effectiveEquityUsd(
+        account.totalEquityUsd,
+        account.unrealizedPnlUsd,
+        config.live.equityCapUsd,
+      );
+      lastKnownEquityUsd = eff;
+      return { equityUsd: eff, unrealizedPnlUsd: account.unrealizedPnlUsd };
     }
     let unrealized = 0;
     try {

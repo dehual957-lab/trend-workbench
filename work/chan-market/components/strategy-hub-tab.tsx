@@ -181,8 +181,8 @@ export default function StrategyHubTab({ client, busy, onSaveStrategies }: Props
           <span className="strategy-hardlock">
             <ShieldCheck size={13} aria-hidden="true" />
             {t(
-              `硬风控锁定：${hub.hardLimits.leverage}×逐仓 · ${hub.hardLimits.maxConcurrentPositions}并发槽/同向≤${hub.hardLimits.maxSameDirectionPositions} · 单笔${(hub.hardLimits.riskPerTradePct * 100).toFixed(1)}% · 敞口≤${(hub.hardLimits.maxNotionalPct * 100).toFixed(0)}%`,
-              `Locked: ${hub.hardLimits.leverage}x · ${hub.hardLimits.maxConcurrentPositions} slots (same-dir≤${hub.hardLimits.maxSameDirectionPositions}) · ${(hub.hardLimits.riskPerTradePct * 100).toFixed(1)}% risk`,
+              `硬风控锁定：${hub.hardLimits.leverage}×逐仓${hub.hardLimits.equityCapUsd ? ` · 预算上限$${hub.hardLimits.equityCapUsd.toFixed(0)}` : ''} · ${hub.hardLimits.maxConcurrentPositions}并发槽/同向≤${hub.hardLimits.maxSameDirectionPositions} · 单笔${(hub.hardLimits.riskPerTradePct * 100).toFixed(1)}% · 敞口≤${(hub.hardLimits.maxNotionalPct * 100).toFixed(0)}%`,
+              `Locked: ${hub.hardLimits.leverage}x${hub.hardLimits.equityCapUsd ? ` · Cap $${hub.hardLimits.equityCapUsd.toFixed(0)}` : ''} · ${hub.hardLimits.maxConcurrentPositions} slots (same-dir≤${hub.hardLimits.maxSameDirectionPositions}) · ${(hub.hardLimits.riskPerTradePct * 100).toFixed(1)}% risk`,
             )}
           </span>
         </div>

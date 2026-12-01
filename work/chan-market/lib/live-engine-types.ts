@@ -531,6 +531,7 @@ export interface StrategiesHubView {
   updatedAtMs: number | null;
   hardLimits: {
     leverage: number;
+    equityCapUsd?: number | null;
     maxConcurrentPositions: number;
     maxSameDirectionPositions: number;
     riskPerTradePct: number;

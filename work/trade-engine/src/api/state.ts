@@ -388,10 +388,20 @@ export class LiveState {
         ORDER BY updated_at_ms DESC LIMIT 1`,
     );
     const account = this.exchange.account;
-    const equityUsd = account?.totalEquityUsd ?? this.config.live.accountEquityUsd;
+    const rawEquityUsd = account?.totalEquityUsd ?? this.config.live.accountEquityUsd;
     const unrealized = account?.unrealizedPnlUsd ?? 0;
-    const startEquity = row?.start_equity_usd ?? this.config.live.accountEquityUsd;
-    const initialEquity = first?.start_equity_usd ?? this.config.live.accountEquityUsd;
+    const equityCapUsd = this.config.live.equityCapUsd;
+    const cumRealized = Number(
+      this.db.get<{ v: number }>('SELECT COALESCE(SUM(realized_pnl_usd),0) AS v FROM risk_daily_state')?.v ?? 0,
+    );
+    const initialEquity =
+      first?.start_equity_usd ??
+      (equityCapUsd !== null && equityCapUsd > 0 ? Math.min(rawEquityUsd, equityCapUsd) : rawEquityUsd);
+    const equityUsd =
+      equityCapUsd !== null && equityCapUsd > 0
+        ? Math.max(0, Math.min(rawEquityUsd, Math.min(initialEquity, equityCapUsd) + cumRealized + unrealized))
+        : rawEquityUsd;
+    const startEquity = row?.start_equity_usd ?? equityUsd;
     const realized = row?.realized_pnl_usd ?? 0;
     return {
       tradeDateUtc: row?.trade_date_utc ?? today,
@@ -400,7 +410,7 @@ export class LiveState {
       unrealizedPnlUsd: unrealized,
       dayLossUsd: realized + unrealized,
       dailyLimitUsd: startEquity * this.config.live.maxDailyLossPct,
-      drawdownUsd: initialEquity - equityUsd,
+      drawdownUsd: Math.max(0, initialEquity - equityUsd),
       drawdownLimitUsd: initialEquity * this.config.live.maxTotalDrawdownPct,
       consecutiveLosses: row?.consecutive_losses ?? 0,
       cooldownUntilMs: row?.cooldown_until_ms ?? 0,

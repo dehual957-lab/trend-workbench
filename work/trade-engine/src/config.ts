@@ -148,6 +148,8 @@ export const LiveConfigFileSchema = z.object({
    */
   decisionPolicy: z.enum(['AI_VETO', 'PLAN_FIRST']).default('AI_VETO'),
   accountEquityUsd: z.number().positive(),
+  /** 可选：实盘交易预算硬上限（USD）。设置后算仓与风控水位按 min(交易所真实权益, equityCapUsd) 计算，其余留作现金安全垫。 */
+  equityCapUsd: z.number().positive().nullable().default(null),
   equitySource: z.enum(['CONFIG', 'EXCHANGE']).default('CONFIG'),
   leverage: z.number().int().positive(),
   marginType: z.literal('ISOLATED'),

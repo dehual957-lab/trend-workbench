@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 
 import { LiveConfigFileSchema } from '../src/config.ts';
+import { RiskLedger } from '../src/risk/guard.ts';
 import { openDatabase } from '../src/db/client.ts';
 import { migrate } from '../src/db/migrations.ts';
 import * as ledger from '../src/db/ledger.ts';
@@ -56,6 +57,8 @@ describe('multi-strategy archetype routing & plugins', () => {
     assert.equal(parsed.strategy, 'multi_strategy');
     assert.equal(parsed.leverage, 1);
     assert.equal(parsed.marginType, 'ISOLATED');
+    assert.equal(parsed.equityCapUsd, 600);
+    assert.equal(parsed.staleGuard.closeDelayToleranceMs, 25000);
     assert.equal(parsed.maxConcurrentPositions, 3);
     assert.equal(parsed.multiStrategy.maxSameDirectionPositions, 2);
     assert.equal(parsed.symbols.length, 16);
@@ -228,6 +231,46 @@ describe('multi-strategy archetype routing & plugins', () => {
     assert.equal(perf.chan_trend_c1_4h?.realizedPnlUsd, 3.5);
     assert.equal(perf.chan_trend_c1_4h?.avgEntrySlippageBps, 5);
     assert.equal(perf.impulse_f1_1h?.closedTrades, 0);
+    db.close();
+  });
+
+  it('enforces virtual equityCapUsd budget accounting & 20% drawdown kill-switch even with cash cushion', () => {
+    const db = openDatabase({ filePath: ':memory:' });
+    migrate(db);
+    const rl = new RiskLedger(db, {
+      initialEquityUsd: 600,
+      maxDailyLossPct: 0.05,
+      maxTotalDrawdownPct: 0.2,
+      maxConsecutiveLosses: 3,
+      cooldownHours: 24,
+    });
+    const t0 = Date.UTC(2026, 11, 1, 9, 0, 0);
+    rl.ensureDay(t0, 600);
+
+    // Wallet has $1,718.62 (excess $1,118.62 cash cushion) while active cap is $600
+    const baseOk = rl.assertBaseline(
+      { walletBalanceUsd: 1718.62, totalEquityUsd: 1718.62, unrealizedPnlUsd: 0 },
+      'LIVE',
+      { equityCapUsd: 600 },
+    );
+    assert.equal(baseOk.ok, true);
+    assert.equal(rl.effectiveEquityUsd(1718.62, 0, 600), 600);
+
+    // Losing $120 inside the $600 budget MUST trip 20% global kill-switch even while wallet is $1,598.62
+    const postLossEq = rl.effectiveEquityUsd(1598.62, 0, 600, -120);
+    assert.equal(postLossEq, 480);
+    const afterLoss = rl.recordClosedTrade({ pnlUsd: -120, equityUsd: postLossEq, reason: 'STOP_LOSS' }, t0 + 60_000);
+    assert.equal(afterLoss.global_killed, 1);
+    assert.equal(afterLoss.trip_reason, 'MAX_TOTAL_DRAWDOWN');
+
+    // Wallet below remaining budget fails baseline & clamps effective equity
+    const baseLow = rl.assertBaseline(
+      { walletBalanceUsd: 300, totalEquityUsd: 300, unrealizedPnlUsd: 0 },
+      'LIVE',
+      { equityCapUsd: 600 },
+    );
+    assert.equal(baseLow.ok, false);
+    assert.equal(rl.effectiveEquityUsd(300, 0, 600), 300);
     db.close();
   });
 });

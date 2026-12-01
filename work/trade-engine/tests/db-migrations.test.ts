@@ -244,7 +244,7 @@ test('migration v2 给核心表补上 trace_id / manual_pause 列', () => {
   db.close();
 });
 
-test('v1 旧库可原地升级到 v4，且重复执行不报错', () => {
+test('v1 旧库可原地升级到 v5，且重复执行不报错', () => {
   const db = openDatabase({ filePath: ':memory:' });
   db.exec(SCHEMA_SQL);
   db.exec('PRAGMA user_version = 1;');
@@ -253,12 +253,15 @@ test('v1 旧库可原地升级到 v4，且重复执行不报错', () => {
      VALUES (1, 'HEALTHY', 'CLEAN', NULL, NULL, NULL, ${NOW})`,
   );
   const first = migrate(db, { nowMs: NOW });
-  assert.equal(first.version, 4);
+  assert.equal(first.version, 5);
   assert.ok(hasColumn(db, 'ai_decisions', 'trace_id'));
   assert.ok(hasColumn(db, 'ai_decisions', 'plan_id'));
   assert.ok(hasColumn(db, 'ai_decisions', 'plan_anchor_key'));
   assert.ok(hasColumn(db, 'trade_intents', 'plan_id'));
   assert.ok(hasColumn(db, 'trade_intents', 'exit_reason'));
+  assert.ok(hasColumn(db, 'trade_intents', 'initial_stop'));
+  assert.ok(hasColumn(db, 'trade_intents', 'divergence_trim_done'));
+  assert.ok(hasColumn(db, 'trade_intents', 'stop_driver'));
   assert.ok(hasColumn(db, 'engine_health', 'manual_pause'));
   assert.ok(db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pending_plans'"));
   assert.ok(db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'plan_cooldowns'"));
@@ -266,7 +269,7 @@ test('v1 旧库可原地升级到 v4，且重复执行不报错', () => {
   assert.ok(hasColumn(db, 'pending_plans', 'entry_intent_id'));
   assert.equal(db.get<{ feed_status: string }>('SELECT feed_status FROM engine_health WHERE id = 1')?.feed_status, 'HEALTHY');
   const second = migrate(db, { nowMs: NOW + 1 });
-  assert.equal(second.version, 4);
+  assert.equal(second.version, 5);
   assert.equal(second.applied, false);
   db.close();
 });

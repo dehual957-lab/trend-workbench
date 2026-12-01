@@ -31,6 +31,9 @@ export interface ProtectionView {
   protectionStale: boolean;
   exchangeConfirmed: boolean;
   tpMode?: string | null;
+  stopDriver?: string | null;
+  initialStop?: number | null;
+  divergenceTrimDone?: boolean;
 }
 
 export interface PositionView {
@@ -73,7 +76,7 @@ export interface RiskView {
 export interface EngineHealthView {
   mode: EngineMode;
   baseUrlHost: string;
-  strategy?: 'chan_forecast' | 'donchian_trend_4h';
+  strategy?: 'chan_forecast' | 'donchian_trend_4h' | 'chan_trend_c1_4h';
   aiPolicy?: 'LEGACY' | 'OFF' | 'GRAY_ZONE';
   decisionPolicy?: 'AI_VETO' | 'PLAN_FIRST';
   barIntervalMs?: number;

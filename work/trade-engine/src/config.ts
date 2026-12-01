@@ -38,10 +38,24 @@ export const DonchianTrendConfigSchema = z.object({
   trailingStopEnabled: z.boolean().default(true),
 });
 
+export const ChanTrendC1ConfigSchema = z.object({
+  donchianN: z.number().int().min(20).max(120).default(45),
+  doubleCenterGate: z.boolean().default(true),
+  htfFilter: z.enum(['HTF_EMA', 'OFF']).default('HTF_EMA'),
+  slAtr: z.number().positive().max(10).default(2.0),
+  shortTrailAtr: z.number().positive().max(10).default(2.8),
+  centerProtectAtr: z.number().min(0).max(5).default(0.5),
+  divergenceTrimEnabled: z.boolean().default(true),
+  divergenceTrimMinR: z.number().positive().max(20).default(3.0),
+  divergenceTrimFraction: z.number().gt(0).lt(1).default(0.5),
+  postTrimTrailAtr: z.number().positive().max(10).default(1.8),
+  cooldownBars: z.number().int().min(0).max(48).default(2),
+});
+
 export const LiveConfigFileSchema = z.object({
   configVersion: z.string().min(1),
   mode: z.enum(['PAPER', 'LIVE']).default('PAPER'),
-  strategy: z.enum(['chan_forecast', 'donchian_trend_4h']).default('chan_forecast'),
+  strategy: z.enum(['chan_forecast', 'donchian_trend_4h', 'chan_trend_c1_4h']).default('chan_forecast'),
   aiPolicy: z.enum(['LEGACY', 'OFF', 'GRAY_ZONE']).default('LEGACY'),
   /**
    * AI_VETO：AI 拥有最终否决权（默认，安全模式）。
@@ -82,6 +96,19 @@ export const LiveConfigFileSchema = z.object({
     htfFilter: 'HTF_EMA',
     cooldownBars: 2,
     trailingStopEnabled: true,
+  }),
+  chanTrendC1: ChanTrendC1ConfigSchema.default({
+    donchianN: 45,
+    doubleCenterGate: true,
+    htfFilter: 'HTF_EMA',
+    slAtr: 2.0,
+    shortTrailAtr: 2.8,
+    centerProtectAtr: 0.5,
+    divergenceTrimEnabled: true,
+    divergenceTrimMinR: 3.0,
+    divergenceTrimFraction: 0.5,
+    postTrimTrailAtr: 1.8,
+    cooldownBars: 2,
   }),
   minConfidence: z.number().min(0).max(1),
   symbols: z.array(SymbolConfigSchema).min(1),

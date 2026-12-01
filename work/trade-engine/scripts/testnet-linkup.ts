@@ -29,6 +29,8 @@ import { RiskLedger, evaluateGate, gateLimitsFrom } from '../src/risk/guard.ts';
 import { ceilToIncrement, floorToIncrement, roundStopForSide, roundTargetForSide, sizePosition } from '../src/risk/position-sizer.ts';
 import { ExecutionEngine } from '../src/execution/engine.ts';
 import { Reconciler } from '../src/execution/reconciler.ts';
+import { applyProtectiveStopUpdate } from '../src/execution/trailing-stop.ts';
+import { insertEngineEvent } from '../src/db/audit.ts';
 
 interface Args {
   command: string;
@@ -378,6 +380,354 @@ async function runLiveMicroDrill(ctx: ReturnType<typeof setup>): Promise<void> {
   );
 }
 
+const LIVE_C1_MAX_NOTIONAL_USD = 15;
+
+/**
+ * C1 全链路实盘微额点火（SOLUSDT ~$12，硬上限 $15）：
+ *   1. 开仓 1× 逐仓 SOLUSDT（TRAILING_ONLY）+ 挂初始 _SL；
+ *   2. 0ms 裸奔移动止损收紧（_SLR1，验证先挂新单再撤旧单）；
+ *   3. 50% 锁利减仓（_T1，~$6）+ 立即缩量重挂止损（_SLR2，剩余 ~$6）+ Reconciler 零误差验真；
+ *   4. 市价平掉剩余 50%（DONCHIAN_HALF）+ 撤残留挂单 + Reconciler 清零 + userTrades 多腿回填。
+ */
+async function runLiveC1Drill(ctx: ReturnType<typeof setup>): Promise<void> {
+  const { config, db, broker, engine, reconciler } = ctx;
+  const symbol = 'SOLUSDT';
+
+  if (config.mode !== 'LIVE') {
+    throw new Error(`live-c1-drill 只允许在 LIVE 模式运行，当前 mode=${config.mode}`);
+  }
+  const host = new URL(config.binance.baseUrl).hostname.toLowerCase();
+  if (host !== PRODUCTION_HOST) {
+    throw new Error(`live-c1-drill 必须指向 ${PRODUCTION_HOST}，当前为 ${host}`);
+  }
+
+  const positions = await broker.getPositions();
+  const nonZero = positions.filter((position) => Math.abs(position.positionAmt) > 0);
+  if (nonZero.length > 0) {
+    throw new Error(
+      `账户已有 ${nonZero.length} 个实盘持仓（${nonZero.map((p) => `${p.symbol}:${p.positionAmt}`).join(',')}），拒绝点火`,
+    );
+  }
+  const openOrders = await broker.getOpenOrders();
+  if (openOrders.length > 0) {
+    throw new Error(`账户已有 ${openOrders.length} 张挂单，拒绝点火（先人工清空）`);
+  }
+
+  await broker.ensurePositionModeOneWay();
+  await broker.ensureIsolated(symbol);
+  await broker.ensureLeverage(symbol, config.live.leverage);
+
+  const filterMap = await broker.getSymbolFilters([symbol]);
+  const filter = filterMap.get(symbol)!;
+  reconciler.seedFilters(filterMap);
+
+  const premium = await broker.getPremiumIndex(symbol);
+  const book = await broker.getBookTicker(symbol);
+  const markPrice = book.bidPrice > 0 && book.askPrice > 0 ? (book.bidPrice + book.askPrice) / 2 : premium.markPrice;
+
+  // 确保 50% 减仓腿与剩余 50% 腿均超过 minNotional（留 15% 余量防波动），总名义约 $12（<= $15 硬上限）
+  const halfQty = Math.max(
+    floorToIncrement(filter.minQty, filter.stepSize),
+    ceilToIncrement((filter.minNotional * 1.15) / markPrice, filter.stepSize),
+  );
+  const qty = floorToIncrement(halfQty * 2, filter.stepSize);
+  const notionalUsd = qty * markPrice;
+  if (!(notionalUsd > 0) || notionalUsd > LIVE_C1_MAX_NOTIONAL_USD) {
+    throw new Error(`C1 点火名义 ${notionalUsd.toFixed(4)} USDT 超出硬上限 ${LIVE_C1_MAX_NOTIONAL_USD} USDT`);
+  }
+
+  const direction: 'LONG' = 'LONG';
+  const initStop = roundStopForSide(direction, markPrice * (1 - 0.02), filter.tickSize);
+  const refTp1 = roundTargetForSide(direction, markPrice * (1 + 0.06), filter.tickSize);
+  const barSec = Math.floor(Date.now() / 1000);
+  const createdAtMs = Date.now();
+  const traceId = `live-c1-drill-${createdAtMs}`;
+
+  const inserted = ledger.insertDecision(db, {
+    traceId,
+    decisionHash: traceId,
+    symbol,
+    timeframe: '4h',
+    closedBarTimeMs: barSec * 1000,
+    modelId: 'strategy:chan_trend_c1_4h',
+    promptVersion: config.ai.promptVersion,
+    latencyMs: 0,
+    planDirection: direction,
+    planEntryMid: markPrice,
+    planStopLoss: initStop,
+    planTp1: refTp1,
+    planTp2: null,
+    inputSnapshotJson: JSON.stringify({
+      drill: 'LIVE_C1_FULL_CHAIN_DRILL',
+      donchianTrend: { strategy: 'chan_trend_c1_4h', upper: markPrice, lower: initStop, htfDirection: 'long', atr14: markPrice * 0.01, barsUsed: 420 },
+      symbol,
+      markPrice,
+      qty,
+      halfQty,
+      notionalUsd,
+    }),
+    rawResponseText: null,
+    aiAction: direction,
+    aiConfidence: 1,
+    aiSizeMultiplier: 1,
+    aiTpMode: 'TRAILING_ONLY',
+    aiRiskFlagsJson: JSON.stringify(['LIVE_C1_DRILL']),
+    aiReasoning: 'LIVE C1 DRILL：验证实盘开仓 → _SL → 0ms _SLR1 移动止损 → _T1 50% 半仓锁利 + _SLR2 缩量止损 → DONCHIAN_HALF 剩余平仓全链路。',
+    finalGateStatus: 'EXECUTED',
+    rejectReason: 'DRILL_MODE: live-c1-drill 由脚本构造，非策略自然信号',
+    createdAtMs,
+  });
+
+  log(`[c1-drill] Step 1/5 开仓 ${symbol} LONG qty=${qty} (~$${notionalUsd.toFixed(2)}) mark=${markPrice} initStop=${initStop}`);
+  await reconciler.runStartup();
+
+  let intentId: number | null = null;
+  let step1Outcome: Awaited<ReturnType<ExecutionEngine['execute']>> | null = null;
+  let step2Ratchet: Awaited<ReturnType<typeof applyProtectiveStopUpdate>> | null = null;
+  let step3Trim: Awaited<ReturnType<ExecutionEngine['executePartialTrim']>> | null = null;
+  let step4Resize: Awaited<ReturnType<typeof applyProtectiveStopUpdate>> | null = null;
+  let step4Reconcile: Awaited<ReturnType<Reconciler['runCycle']>> | null = null;
+  let step5Flattened = false;
+  let step5Reconcile: Awaited<ReturnType<Reconciler['runCycle']>> | null = null;
+
+  try {
+    step1Outcome = await engine.execute({
+      decisionId: inserted.id,
+      symbol,
+      direction,
+      markPrice,
+      qty,
+      stopPrice: initStop,
+      tp1: refTp1,
+      tp2: null,
+      tpMode: 'TRAILING_ONLY',
+      filters: filter,
+      riskUsd: qty * Math.abs(markPrice - initStop),
+      barSec,
+    });
+    intentId = step1Outcome.intentId;
+    log(`[c1-drill] Step 1 完成 status=${step1Outcome.status} filled=${step1Outcome.filledQty} avg=${step1Outcome.avgEntryPrice} sl=${step1Outcome.stopLossOrderId} nakedMs=${step1Outcome.nakedMs}`);
+    if (!intentId || step1Outcome.status !== 'PROTECTED') {
+      throw new Error(`Step 1 开仓未获保护: ${step1Outcome.status} ${step1Outcome.detail}`);
+    }
+
+    await sleep(2000);
+
+    // Step 2: 0ms 裸奔移动止损收紧 (_SLR1)
+    const freshMark2 = (await broker.getPremiumIndex(symbol)).markPrice || markPrice;
+    const stopStep2 = roundStopForSide(direction, Math.min(freshMark2 * 0.985, markPrice * 0.985), filter.tickSize);
+    const intentBeforeStep2 = ledger.getIntent(db, intentId)!;
+    log(`[c1-drill] Step 2/5 移动止损收紧 ${intentBeforeStep2.planned_stop} → ${stopStep2} (mark=${freshMark2})`);
+    step2Ratchet = await applyProtectiveStopUpdate({
+      db,
+      broker,
+      intent: intentBeforeStep2,
+      candidateStop: stopStep2,
+      stopDriver: 'CENTER_PROTECT',
+      markPrice: freshMark2,
+      positionQty: step1Outcome.filledQty,
+      filters: filter,
+      workingType: config.live.protection.workingType,
+      traceId,
+      nowMs: Date.now(),
+      logger: log,
+    });
+    log(`[c1-drill] Step 2 完成 status=${step2Ratchet.status} new=${step2Ratchet.clientOrderId} cancelled=${step2Ratchet.cancelledOldIds.join(',')}`);
+    if (step2Ratchet.status !== 'UPDATED') {
+      throw new Error(`Step 2 移动止损未更新: ${step2Ratchet.status} ${step2Ratchet.reason}`);
+    }
+
+    await sleep(1500);
+
+    // Step 3: 50% 笔背驰锁利减仓 (_T1)
+    const freshMark3 = (await broker.getPremiumIndex(symbol)).markPrice || freshMark2;
+    log(`[c1-drill] Step 3/5 触发 50% 半仓锁利减仓 qty=${step1Outcome.filledQty} mark=${freshMark3}`);
+    step3Trim = await engine.executePartialTrim({
+      intentId,
+      symbol,
+      direction,
+      positionQty: step1Outcome.filledQty,
+      fraction: 0.5,
+      markPrice: freshMark3,
+      filters: filter,
+      reason: 'live_c1_drill_3r_trim',
+      traceId,
+      nowMs: Date.now(),
+    });
+    insertEngineEvent(db, {
+      atMs: Date.now(),
+      traceId,
+      kind: step3Trim.status === 'TRIMMED' ? 'PARTIAL_TRIM_EXECUTED' : 'PARTIAL_TRIM_FALLBACK_TIGHTEN',
+      symbol,
+      decisionId: inserted.id,
+      intentId,
+      detail: { ...step3Trim, drill: true },
+    });
+    log(`[c1-drill] Step 3 完成 status=${step3Trim.status} trimmed=${step3Trim.trimmedQty}@${step3Trim.avgFillPrice} remaining=${step3Trim.remainingQty}`);
+    if (step3Trim.status !== 'TRIMMED') {
+      throw new Error(`Step 3 半仓减仓未成交: ${step3Trim.status} ${step3Trim.detail}`);
+    }
+
+    // Step 4: 立即 0ms 缩量重挂止损 (_SLR2) + Reconciler 验真
+    const freshMark4 = (await broker.getPremiumIndex(symbol)).markPrice || freshMark3;
+    const stopStep4 = roundStopForSide(direction, Math.min(freshMark4 * 0.988, markPrice * 0.988), filter.tickSize);
+    const intentBeforeStep4 = ledger.getIntent(db, intentId)!;
+    log(`[c1-drill] Step 4/5 缩量并收紧止损 qty=${step3Trim.remainingQty} stop=${stopStep4}`);
+    step4Resize = await applyProtectiveStopUpdate({
+      db,
+      broker,
+      intent: intentBeforeStep4,
+      candidateStop: stopStep4,
+      stopDriver: 'POST_TRIM_TRAIL_1_8',
+      allowSamePriceResize: true,
+      markPrice: freshMark4,
+      positionQty: step3Trim.remainingQty,
+      filters: filter,
+      workingType: config.live.protection.workingType,
+      traceId,
+      nowMs: Date.now(),
+      logger: log,
+    });
+    log(`[c1-drill] Step 4 止损缩量完成 status=${step4Resize.status} new=${step4Resize.clientOrderId} cancelled=${step4Resize.cancelledOldIds.join(',')}`);
+    if (step4Resize.status !== 'UPDATED') {
+      throw new Error(`Step 4 缩量止损失败: ${step4Resize.status} ${step4Resize.reason}`);
+    }
+
+    await sleep(1500);
+    step4Reconcile = await reconciler.runCycle('periodic');
+    log(`[c1-drill] Step 4 对账结果 clean=${step4Reconcile.clean} blocking=${step4Reconcile.blocking} issues=${step4Reconcile.issues.length}`);
+
+    // Step 5: 平掉剩余 50% (DONCHIAN_HALF) + 终态对账清零
+    log(`[c1-drill] Step 5/5 平掉剩余仓位 qty=${step3Trim.remainingQty} reason=DONCHIAN_HALF`);
+    insertEngineEvent(db, {
+      atMs: Date.now(),
+      traceId,
+      kind: 'DONCHIAN_HALF_EXIT',
+      symbol,
+      decisionId: inserted.id,
+      intentId,
+      detail: { drill: true, remainingQty: step3Trim.remainingQty },
+    });
+    step5Flattened = await engine.flattenPosition({
+      intentId,
+      symbol,
+      direction,
+      qty: step3Trim.remainingQty,
+      reason: 'DONCHIAN_HALF',
+      nowMs: Date.now(),
+    });
+    await sleep(1500);
+    step5Reconcile = await reconciler.runCycle('periodic');
+    log(`[c1-drill] Step 5 完成 flattened=${step5Flattened} clean=${step5Reconcile.clean} blocking=${step5Reconcile.blocking}`);
+  } finally {
+    // 安全兜底：无论中途是否出错，绝不在实盘留下任何残留仓位或挂单
+    const residualPos = (await broker.getPositions(symbol)).find((p) => Math.abs(p.positionAmt) > 0);
+    if (residualPos) {
+      log(`[c1-drill][CLEANUP] 检测到残留持仓 ${residualPos.positionAmt}，立即市价兜底平仓`);
+      if (intentId) {
+        await engine.flattenPosition({
+          intentId,
+          symbol,
+          direction: residualPos.positionAmt > 0 ? 'LONG' : 'SHORT',
+          qty: Math.abs(residualPos.positionAmt),
+          reason: 'EMERGENCY_CLOSE',
+          nowMs: Date.now(),
+        });
+      } else {
+        await broker.createOrder({
+          symbol,
+          side: residualPos.positionAmt > 0 ? 'SELL' : 'BUY',
+          type: 'MARKET',
+          quantity: Math.abs(residualPos.positionAmt),
+          clientOrderId: `tw_c1cleanup_${Date.now()}`,
+          reduceOnly: true,
+        });
+      }
+      await sleep(1000);
+    }
+    const residualOrders = await broker.getOpenOrders(symbol);
+    if (residualOrders.length > 0) {
+      log(`[c1-drill][CLEANUP] 撤销 ${residualOrders.length} 张残留挂单`);
+      await broker.cancelAllOpenOrders(symbol).catch(() => {});
+    }
+  }
+
+  const finalPositions = (await broker.getPositions(symbol)).filter((p) => Math.abs(p.positionAmt) > 0);
+  const finalOrders = await broker.getOpenOrders(symbol);
+  const closedIntent = intentId ? ledger.getIntent(db, intentId) : null;
+  const localOrders = intentId ? ledger.ordersForIntent(db, intentId) : [];
+  const userTrades = await broker.getUserTrades?.(symbol, {
+    startTimeMs: createdAtMs - 60_000,
+    endTimeMs: Date.now(),
+    limit: 1000,
+  });
+
+  const evidence = {
+    generatedAt: new Date().toISOString(),
+    mode: config.mode,
+    baseUrl: config.binance.baseUrl,
+    symbol,
+    decisionId: inserted.id,
+    intentId,
+    notionalUsd,
+    step1Outcome,
+    step2Ratchet,
+    step3Trim,
+    step4Resize,
+    step4Reconcile,
+    step5Flattened,
+    step5Reconcile,
+    final: {
+      remainingPositions: finalPositions,
+      remainingOpenOrders: finalOrders,
+      intent: closedIntent,
+      localOrders,
+      userTrades: userTrades ?? null,
+    },
+  };
+
+  const outDir = path.resolve(config.engineRoot, 'logs', 'linkup');
+  fs.mkdirSync(outDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const file = path.join(outDir, `live-c1-drill-${stamp}.json`);
+  fs.writeFileSync(file, JSON.stringify(evidence, null, 2), 'utf8');
+
+  if (finalPositions.length > 0 || finalOrders.length > 0) {
+    throw new Error(`C1 点火结束后存在残留：positions=${finalPositions.length} orders=${finalOrders.length}`);
+  }
+
+  console.log(
+    JSON.stringify(
+      {
+        evidenceFile: file,
+        symbol,
+        notionalUsd: Number(notionalUsd.toFixed(4)),
+        decisionId: inserted.id,
+        intentId,
+        step1Status: step1Outcome?.status,
+        step1NakedMs: step1Outcome?.nakedMs,
+        step2Stop: step2Ratchet?.nextStop,
+        step2ClientOrderId: step2Ratchet?.clientOrderId,
+        step3TrimQty: step3Trim?.trimmedQty,
+        step3TrimAvgPrice: step3Trim?.avgFillPrice,
+        step4ResizeStop: step4Resize?.nextStop,
+        step4ResizeClientOrderId: step4Resize?.clientOrderId,
+        step4ReconcileClean: step4Reconcile?.clean,
+        step5Flattened,
+        step5ReconcileClean: step5Reconcile?.clean,
+        realizedPnlUsd: closedIntent?.realized_pnl_usd ?? null,
+        realizedFeeUsd: closedIntent?.realized_fee_usd ?? null,
+        realizedFundingUsd: closedIntent?.realized_funding_usd ?? null,
+        userTradesCount: userTrades?.length ?? 0,
+        positionAmtAfter: 0,
+        openOrdersAfter: 0,
+      },
+      null,
+      2,
+    ),
+  );
+}
+
 async function run(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const { config, db, broker, deepseek, riskLedger, engine, reconciler } = setup();
@@ -392,6 +742,12 @@ async function run(): Promise<void> {
 
   if (args.command === 'live-micro-drill') {
     await runLiveMicroDrill({ config, db, broker, deepseek, riskLedger, engine, reconciler });
+    db.close();
+    return;
+  }
+
+  if (args.command === 'live-c1-drill') {
+    await runLiveC1Drill({ config, db, broker, deepseek, riskLedger, engine, reconciler });
     db.close();
     return;
   }

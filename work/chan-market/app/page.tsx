@@ -49,6 +49,7 @@ import WatchMonitor from '@/components/watch-monitor';
 import ForecastActivity from '@/components/forecast-activity';
 import ForecastValidationPanel from '@/components/forecast-validation-panel';
 import LiveEngineStatus from '@/components/live-engine-status';
+import ChanStrategyBar from '@/components/chan-strategy-bar';
 import type {Analysis,Instrument,Interval,Market,MarketData} from '@/lib/market-types';
 
 const PRESETS: Instrument[]=[
@@ -73,7 +74,7 @@ const PRESETS: Instrument[]=[
 const MARKETS: {id:Market;title:string;en:string}[]=[{id:'crypto',title:'加密货币',en:'CRYPTO'},{id:'us',title:'美股',en:'US EQUITIES'},{id:'cn',title:'A股',en:'CHINA A'},{id:'commodity',title:'大宗商品',en:'COMMODITIES'}];
 const INTERVALS:Interval[]=['1m','5m','15m','30m','1h','4h','1d','1w','1M'];
 const TIME_LABEL:Record<Interval,string>={'1m':'1分','5m':'5分','15m':'15分','30m':'30分','1h':'1小时','4h':'4小时','1d':'日线','1w':'周线','1M':'月线'};
-const initialLayers:Layers={anchoredVwap:false,strokes:true,segments:true,centers:true,signals:true,scenarios:false,fractals:false,setups:true,live:true};
+const initialLayers:Layers={anchoredVwap:false,strokes:true,segments:true,centers:true,signals:true,scenarios:false,fractals:false,setups:true,donchian:true,divergence:true,live:true};
 function displaySymbol(s:string){return s.endsWith('USDT')?s.slice(0,-4)+'/USDT':s;}
 function readableTime(t:number,locale:string){return new Date(t*1000).toLocaleString(locale,{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});}
 function download(name:string,body:string,type:string){const url=URL.createObjectURL(new Blob([body],{type}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
@@ -124,6 +125,9 @@ function HomeContent(){
       stopPrice:stop?.stopPrice??null,
       tpMode:position.protection?.tpMode??null,
       stopClientOrderId:stop?.clientOrderId??null,
+      stopDriver:position.protection?.stopDriver??null,
+      initialStop:position.protection?.initialStop??null,
+      divergenceTrimDone:position.protection?.divergenceTrimDone??false,
       unrealizedPnl:position.unrealizedPnl,
     };
   },[liveEngine.snapshot,selected.symbol]);
@@ -389,7 +393,7 @@ function HomeContent(){
             <button type="button" className="layer-menu-toggle" aria-expanded={layerMenu} aria-controls="chart-layers" onClick={()=>setLayerMenu(open=>!open)}><Layers3 size={15}/>{t('图层','Layers')}</button>
             <button type="button" className="chart-focus-toggle" ref={focusButton} aria-pressed={focused} onClick={toggleFocus}>{focused?<Minimize2 size={15}/>:<Maximize2 size={15}/>} {focused?t('退出专注','Exit focus'):t('专注看盘','Focus chart')}</button>
             <div className="chart-actions"><button className="icon-button" disabled={loading||imported} onClick={()=>void fetchData()} title={t("刷新行情","Refresh market data")} aria-label={t("刷新行情","Refresh market data")}><RefreshCw size={14} className={loading?'spin':''}/></button><button className="icon-button" disabled={!data} onClick={exportCSV} title={t("导出历史K线CSV","Export candle history as CSV")} aria-label={t("导出CSV","Export CSV")}><Download size={14}/></button><button className="icon-button" onClick={()=>fileInput.current?.click()} title={t("导入CSV","Import CSV")} aria-label={t("导入CSV","Import CSV")}><Upload size={14}/></button></div></div></div>
-          {layerMenu&&<div id="chart-layers" className="layer-toolbar"><span><Layers3 size={12}/>{t('结构图层','Layers')}</span>{([['setups','点位预判','Outlook'],['strokes','笔','Strokes'],['segments','线段','Segments'],['centers','中枢','Centers'],['signals','历史信号','Signals'],['fractals','分型','Fractals'],['anchoredVwap','突破均价线','Breakout VWAP'],['live','实盘决策','Live decisions']] as const).map(([key,zh,en])=><button type="button" key={key} aria-pressed={layers[key]} className={layers[key]?'active':''} onClick={()=>setLayers(l=>({...l,[key]:!l[key]}))}><span className="layer-state-indicator" aria-hidden="true">{layers[key]&&<Check size={13} strokeWidth={3}/>}</span>{t(zh,en)}</button>)}{layers.centers&&<CenterLayerSelector value={centerLayer} onChange={setCenterLayer}/>}</div>}
+          {layerMenu&&<div id="chart-layers" className="layer-toolbar"><span><Layers3 size={12}/>{t('结构图层','Layers')}</span>{([['setups','点位预判','Outlook'],['strokes','笔','Strokes'],['segments','线段','Segments'],['centers','中枢','Centers'],['signals','历史信号','Signals'],['divergence','笔背驰','Stroke div'],['donchian','通道N45/半22','Donchian 45/22'],['fractals','分型','Fractals'],['anchoredVwap','突破均价线','Breakout VWAP'],['live','实盘决策','Live decisions']] as const).map(([key,zh,en])=><button type="button" key={key} aria-pressed={layers[key]} className={layers[key]?'active':''} onClick={()=>setLayers(l=>({...l,[key]:!l[key]}))}><span className="layer-state-indicator" aria-hidden="true">{layers[key]&&<Check size={13} strokeWidth={3}/>}</span>{t(zh,en)}</button>)}{layers.centers&&<CenterLayerSelector value={centerLayer} onChange={setCenterLayer}/>}</div>}
           {error&&<div className="data-error" role="alert"><AlertTriangle size={20}/><div>
             <b>{displaySymbol(selected.symbol)} · {t(TIME_LABEL[interval],interval)} · {data?t('行情更新失败','Refresh failed'):t('暂无行情','Data unavailable')}</b>
             <p>{marketLoadErrorText(error,language)} {data&&receivedAt&&t(`图中保留 ${readableTime(receivedAt/1000,locale)} 获取的K线，新信号已暂停。`,`Showing candles fetched at ${readableTime(receivedAt/1000,locale)}. New signals are paused.`)}</p>
@@ -404,6 +408,7 @@ function HomeContent(){
             {quote.nativeCandle&&!quote.candle&&<span>{interval} · {t('开','O')} {priceText(quote.nativeCandle.open)}　{t('高','H')} {priceText(quote.nativeCandle.high)}　{t('低','L')} {priceText(quote.nativeCandle.low)}　{t('收','C')} {priceText(quote.nativeCandle.close)}</span>}
           </div>}
           {(data||!error)&&<>
+          <ChanStrategyBar candles={candles} analysis={rawAnalysis} strokeCenters={strokeCenters} interval={interval} higherDirection={rawAnalysis?.confluence?.higher.direction??'neutral'}/>
           <TerminalChart key={history.key||`${selected.id}-${interval}-${imported}`} candles={chartSnapshot} liveBar={liveBar} analysisStart={analysisStart} historyPaging={history.paging} penMode={penMode} analysis={analysis} layers={layers} market={market} source={data?.source} symbol={selected.symbol} interval={interval} loading={loading&&!data} forecast={rawForecast??undefined} dataFresh={displayForecast} strokeCenters={strokeCenters} centerLayer={centerLayer} liveMarkers={liveMarkers} livePosition={livePosition} onLiveDecision={id=>setLiveDecision(id)}/>
           <LinkedTimeframes data={linkedData} higher={cached&&!replayActive?undefined:higherFeed} replayBar={last} replaying={replayActive} asOf={cutoff} imported={imported}/>
           <div className="replay-toolbar"><span><RotateCcw size={13}/>{replay===null?t('历史回放','Replay'):t('正在回放','Replaying')}</span>

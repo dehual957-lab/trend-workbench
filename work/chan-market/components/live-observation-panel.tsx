@@ -22,6 +22,7 @@ import {
   aiPolicyDisplay,
   formatTrailingRevision,
   stopDistancePct,
+  stopDriverDisplay,
   strategyDisplay,
 } from '@/lib/live-strategy-format';
 
@@ -93,9 +94,11 @@ function decisionModeLabel(
 function protectionLabel(protection: ProtectionView | null, t: (zh: string, en: string) => string): string {
   if (!protection) return t('缺失', 'Missing');
   if (!protection.complete) return t('不完整', 'Incomplete');
+  const driver = protection.stopDriver ? ` · ${stopDriverDisplay(protection.stopDriver, t)}` : '';
+  const trimmed = protection.divergenceTrimDone ? t(' · 已半仓锁利', ' · 50% trimmed') : '';
   return protection.tpMode === 'TRAILING_ONLY'
-    ? t('完整 · 移动止损', 'Complete · trailing stop')
-    : t('完整 · SL+TP', 'Complete · SL+TP');
+    ? `${t('完整 · 移动止损', 'Complete · trailing stop')}${driver}${trimmed}`
+    : `${t('完整 · SL+TP', 'Complete · SL+TP')}${trimmed}`;
 }
 
 function reviewSlices(report: OfflineReviewReportView, attribution: ReviewAttribution): OfflineReviewSliceView[] {
@@ -696,9 +699,11 @@ export default function LiveObservationPanel({
                 <>
                   <dl className="live-kv live-config-grid">
                     <div><dt>{t('模式', 'Mode')}</dt><dd>{config.mode} · {config.baseUrlHost}</dd></div>
-                    <div><dt>{t('策略内核', 'Strategy kernel')}</dt><dd>{strategy === 'donchian_trend_4h'
-                      ? t(`4h 趋势突破 (Donchian N${donchian?.donchianN ?? 55})`, `4h trend breakout (Donchian N${donchian?.donchianN ?? 55})`)
-                      : strategyDisplay(strategy, t)}</dd></div>
+                    <div><dt>{t('策略内核', 'Strategy kernel')}</dt><dd>{strategy === 'chan_trend_c1_4h'
+                      ? t(`4h 缠论装甲趋势 C1 (N${liveConfig?.chanTrendC1?.donchianN ?? 45})`, `4h Chan-armored C1 (N${liveConfig?.chanTrendC1?.donchianN ?? 45})`)
+                      : strategy === 'donchian_trend_4h'
+                        ? t(`4h 趋势突破 (Donchian N${donchian?.donchianN ?? 55})`, `4h trend breakout (Donchian N${donchian?.donchianN ?? 55})`)
+                        : strategyDisplay(strategy, t)}</dd></div>
                     <div><dt>{t('AI 策略', 'AI policy')}</dt><dd>{aiPolicyDisplay(aiPolicy, decisionPolicy, t)}</dd></div>
                     <div><dt>{t('决策模式', 'Decision policy')}</dt><dd>{decisionPolicy === 'PLAN_FIRST' ? t('计划直驱', 'Plan-first') : t('AI 否决', 'AI veto')}</dd></div>
                     <div><dt>{t('入场方式', 'Entry mode')}</dt><dd>{liveConfig?.entryMode === 'limit' ? t('限价入场', 'Limit entry') : t('市价入场', 'Market entry')}</dd></div>
@@ -713,6 +718,19 @@ export default function LiveObservationPanel({
                     <div><dt>{t('温度 / Token', 'Temp / tokens')}</dt><dd>{config.ai.temperature} · {config.ai.maxTokens}</dd></div>
                   </dl>
                   <p className="live-warning">{t('配置没有热加载；修改文件后需重启引擎，前端不提供编辑入口。', 'Config is not hot-reloaded. Edit the file and restart the engine.')}</p>
+                  {strategy === 'chan_trend_c1_4h' && (
+                    <div className="donchian-config-card">
+                      <div className="live-block-head"><h3>{t('C1 缠论装甲趋势参数', 'C1 Chan-armored trend parameters')}</h3><span>4h</span></div>
+                      <div className="donchian-config-grid">
+                        <div><small>{t('Donchian N / 半通道', 'Donchian N / half')}</small><b>{liveConfig?.chanTrendC1?.donchianN ?? 45} / {Math.floor((liveConfig?.chanTrendC1?.donchianN ?? 45) / 2)}</b></div>
+                        <div><small>{t('双中枢外门控', 'Dual-center gate')}</small><b>{liveConfig?.chanTrendC1?.doubleCenterGate === false ? t('关闭', 'Off') : t('开启', 'On')}</b></div>
+                        <div><small>{t('初始止损 / 空头追踪', 'Init SL / short trail')}</small><b>{liveConfig?.chanTrendC1?.slAtr ?? 2.0}× / {liveConfig?.chanTrendC1?.shortTrailAtr ?? 2.8}×ATR</b></div>
+                        <div><small>{t('新笔中枢垫高缓冲', 'New center buffer')}</small><b>±{liveConfig?.chanTrendC1?.centerProtectAtr ?? 0.5}×ATR</b></div>
+                        <div><small>{t('3R 笔背驰半仓锁利', '3R div 50% trim')}</small><b>{liveConfig?.chanTrendC1?.divergenceTrimEnabled === false ? t('关闭', 'Off') : `${liveConfig?.chanTrendC1?.divergenceTrimMinR ?? 3}R · ${Math.round((liveConfig?.chanTrendC1?.divergenceTrimFraction ?? 0.5) * 100)}%`}</b></div>
+                        <div><small>{t('锁利后追踪止损', 'Post-trim trail')}</small><b>{liveConfig?.chanTrendC1?.postTrimTrailAtr ?? 1.8}×ATR</b></div>
+                      </div>
+                    </div>
+                  )}
                   {strategy === 'donchian_trend_4h' && (
                     <div className="donchian-config-card">
                       <div className="live-block-head"><h3>{t('Donchian 趋势参数', 'Donchian trend parameters')}</h3><span>4h</span></div>

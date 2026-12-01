@@ -5,7 +5,7 @@ export type FeedStatus = 'HEALTHY' | 'HALT_NEW_ENTRIES';
 export type ReconcileStatus = 'CLEAN' | 'DIRTY';
 export type StaleReason = 'BLOCKED_EVENT_LOOP' | 'STALE_TRADING_LOOP' | 'STALE_MARKET' | null;
 export type SnapshotSource = 'live' | 'db-snapshot' | 'last-known';
-export type StrategyView = 'chan_forecast' | 'donchian_trend_4h';
+export type StrategyView = 'chan_forecast' | 'donchian_trend_4h' | 'chan_trend_c1_4h';
 export type AiPolicyView = 'LEGACY' | 'OFF' | 'GRAY_ZONE';
 export type DecisionPolicyView = 'AI_VETO' | 'PLAN_FIRST';
 export type TakeProfitModeView = 'TRAILING_ONLY' | 'TP1_FULL' | 'SPLIT_50_50';
@@ -25,6 +25,9 @@ export interface ProtectionView {
   stopLoss: ProtectionOrderView | null;
   takeProfits: ProtectionOrderView[];
   tpMode?: TakeProfitModeView | null;
+  stopDriver?: string | null;
+  initialStop?: number | null;
+  divergenceTrimDone?: boolean;
   nakedSinceMs: number | null;
   positionQty: number;
   qtyMismatch: boolean;
@@ -323,6 +326,20 @@ export interface SchedulerConfigDetail {
   catchUpMaxBars?: number;
 }
 
+export interface ChanTrendC1ConfigDetail {
+  donchianN?: number;
+  doubleCenterGate?: boolean;
+  htfFilter?: 'HTF_EMA' | 'OFF';
+  slAtr?: number;
+  shortTrailAtr?: number;
+  centerProtectAtr?: number;
+  divergenceTrimEnabled?: boolean;
+  divergenceTrimMinR?: number;
+  divergenceTrimFraction?: number;
+  postTrimTrailAtr?: number;
+  cooldownBars?: number;
+}
+
 export interface LiveConfigDetail {
   configVersion?: string;
   mode?: EngineMode;
@@ -336,6 +353,7 @@ export interface LiveConfigDetail {
   riskPerTradePct?: number;
   maxNotionalPct?: number;
   donchianTrend?: DonchianTrendConfigDetail;
+  chanTrendC1?: ChanTrendC1ConfigDetail;
   scheduler?: SchedulerConfigDetail;
 }
 

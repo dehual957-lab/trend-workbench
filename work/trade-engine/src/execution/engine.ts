@@ -89,7 +89,30 @@ export interface ClosedEvent {
   nowMs: number;
 }
 
-export type ExitReason = 'STOP_LOSS' | 'TP1' | 'TP2' | 'EMERGENCY_CLOSE' | 'MANUAL';
+export type ExitReason = 'STOP_LOSS' | 'TP1' | 'TP2' | 'DONCHIAN_HALF' | 'EMERGENCY_CLOSE' | 'MANUAL';
+
+export interface PartialTrimInput {
+  intentId: number;
+  symbol: string;
+  direction: 'LONG' | 'SHORT';
+  positionQty: number;
+  fraction: number;
+  markPrice: number;
+  filters: ExchangeSymbolFilters;
+  reason?: string;
+  traceId?: string;
+  nowMs?: number;
+}
+
+export interface PartialTrimOutcome {
+  status: 'TRIMMED' | 'FALLBACK_TIGHTEN_ONLY' | 'ALREADY_TRIMMED' | 'FAILED';
+  clientOrderId: string | null;
+  exchangeOrderId: string | null;
+  trimmedQty: number;
+  remainingQty: number;
+  avgFillPrice: number | null;
+  detail: string;
+}
 
 export interface ExecuteRequest {
   decisionId: number;
@@ -889,6 +912,142 @@ export class ExecutionEngine {
     });
   }
 
+  /**
+   * 3R 反向笔背驰 50% 锁利减仓（使用确定性 _T1 子单号，天然幂等）。
+   * 若减仓腿或剩余仓位任一侧低于交易所 minQty / minNotional，则不向交易所发必拒单，
+   * 直接置 divergence_trim_done=1 并返回 FALLBACK_TIGHTEN_ONLY，由调用方立刻收紧全仓止损。
+   */
+  async executePartialTrim(input: PartialTrimInput): Promise<PartialTrimOutcome> {
+    const nowMs = input.nowMs ?? this.clock();
+    const intent = getIntent(this.db, input.intentId);
+    if (!intent || intent.state !== 'EXIT_PROTECTED') {
+      return {
+        status: 'FAILED',
+        clientOrderId: null,
+        exchangeOrderId: null,
+        trimmedQty: 0,
+        remainingQty: input.positionQty,
+        avgFillPrice: null,
+        detail: intent ? `意图状态非 EXIT_PROTECTED(${intent.state})` : '意图不存在',
+      };
+    }
+
+    const existingOrders = ordersForIntent(this.db, intent.id);
+    const filledTp1 = existingOrders.find((row) => row.role === 'TP1' && row.status === 'FILLED');
+    if (Number(intent.divergence_trim_done ?? 0) === 1 || filledTp1) {
+      return {
+        status: 'ALREADY_TRIMMED',
+        clientOrderId: filledTp1?.client_order_id ?? null,
+        exchangeOrderId: filledTp1?.exchange_order_id ?? null,
+        trimmedQty: filledTp1?.filled_qty ?? 0,
+        remainingQty: input.positionQty,
+        avgFillPrice: filledTp1?.avg_fill_price ?? null,
+        detail: '该意图已完成过笔背驰减仓或已降级处理（幂等跳过）',
+      };
+    }
+
+    const { filters, positionQty, markPrice, fraction } = input;
+    const trimQty = floorToIncrement(positionQty * fraction, filters.stepSize);
+    const remainingQty = floorToIncrement(positionQty - trimQty, filters.stepSize);
+    const minNotionalFloor = filters.minNotional * 1.02;
+    const trimNotional = trimQty * markPrice;
+    const remainingNotional = remainingQty * markPrice;
+
+    const bothLegsValid =
+      trimQty >= filters.minQty &&
+      remainingQty >= filters.minQty &&
+      trimNotional >= minNotionalFloor &&
+      remainingNotional >= minNotionalFloor;
+
+    if (!bothLegsValid) {
+      updateIntent(this.db, intent.id, { divergenceTrimDone: true }, nowMs);
+      const detail = `半仓或余仓低于交易所门槛(trim=${trimQty}/${trimNotional.toFixed(2)}U, rem=${remainingQty}/${remainingNotional.toFixed(2)}U, minNotional=${filters.minNotional}U)，自动降级为仅紧收止损`;
+      this.log(`[engine] ${input.symbol} ${detail}`);
+      return {
+        status: 'FALLBACK_TIGHTEN_ONLY',
+        clientOrderId: null,
+        exchangeOrderId: null,
+        trimmedQty: 0,
+        remainingQty: positionQty,
+        avgFillPrice: null,
+        detail,
+      };
+    }
+
+    const clientOrderId = childClientOrderId(intent.client_order_id, 'TP1');
+    const errors: string[] = [];
+    try {
+      const order = await this.placeChild({
+        intentId: intent.id,
+        role: 'TP1',
+        clientOrderId,
+        symbol: input.symbol,
+        side: OPPOSITE(ENTRY_SIDE(input.direction)),
+        type: 'MARKET',
+        quantity: trimQty,
+        reduceOnly: true,
+        stopPrice: 0,
+        errors,
+      });
+      let resolved = order;
+      if (resolved && !(resolved.avgPrice > 0) && resolved.executedQty > 0) {
+        const fresh = await this.queryOrderSafe(input.symbol, clientOrderId, errors);
+        if (fresh && fresh.executedQty > 0) resolved = fresh;
+      }
+      const executedQty = resolved?.executedQty ?? 0;
+      if (!(executedQty > 0)) {
+        return {
+          status: 'FAILED',
+          clientOrderId,
+          exchangeOrderId: resolved?.exchangeOrderId ?? null,
+          trimmedQty: 0,
+          remainingQty: positionQty,
+          avgFillPrice: null,
+          detail: `减仓单未成交(${resolved?.status ?? 'null'}) ${errors.join('; ')}`,
+        };
+      }
+      const avgFillPrice = resolved!.avgPrice > 0 ? resolved!.avgPrice : markPrice;
+      const actualRemaining = Math.max(0, floorToIncrement(positionQty - executedQty, filters.stepSize));
+      updateBrokerOrderByClientId(
+        this.db,
+        clientOrderId,
+        {
+          exchangeOrderId: resolved!.exchangeOrderId,
+          status: resolved!.status,
+          filledQty: executedQty,
+          avgFillPrice,
+        },
+        nowMs,
+      );
+      updateIntent(this.db, intent.id, { divergenceTrimDone: true }, nowMs);
+      this.log(
+        `[engine] ${input.symbol} ${input.direction} 3R笔背驰半仓锁利成交 ${clientOrderId} trimmed=${executedQty}@${avgFillPrice} remaining=${actualRemaining}`,
+      );
+      return {
+        status: 'TRIMMED',
+        clientOrderId,
+        exchangeOrderId: resolved!.exchangeOrderId,
+        trimmedQty: executedQty,
+        remainingQty: actualRemaining,
+        avgFillPrice,
+        detail: `已市价减仓 ${executedQty}@${avgFillPrice}，剩余 ${actualRemaining}`,
+      };
+    } catch (error) {
+      const msg = describeError(error);
+      this.log(`[engine] ${input.symbol} 3R半仓锁利失败: ${msg}`);
+      await this.alert('WARN', `半仓锁利减仓失败 ${input.symbol}`, `${clientOrderId} qty=${trimQty}: ${msg}`);
+      return {
+        status: 'FAILED',
+        clientOrderId,
+        exchangeOrderId: null,
+        trimmedQty: 0,
+        remainingQty: positionQty,
+        avgFillPrice: null,
+        detail: msg,
+      };
+    }
+  }
+
   /** 供 reconciler 用：按既有意图补挂保护单（clientOrderId 保持不变，天然幂等）。 */
   async reprotect(input: {
     intentId: number;
@@ -1001,9 +1160,26 @@ export class ExecutionEngine {
     const accounting = await this.resolveExchangeAccounting(intent, input);
     // 交易所逐笔成交的加权均价优先于计划价（滑点分析使用）
     const entryPrice = accounting?.entryVwap ?? storedEntryPrice;
-    const priceGross = (input.exitPrice - entryPrice) * qty * (direction === 'LONG' ? 1 : -1);
+    const sign = direction === 'LONG' ? 1 : -1;
+    // 无 userTrades 回填时，把之前已成交的半仓锁利腿（TP1）一并计入毛利与估算手续费
+    const priorTrimLegs = ordersForIntent(this.db, intent.id).filter(
+      (row) =>
+        row.role === 'TP1' &&
+        row.client_order_id !== input.exitClientOrderId &&
+        row.filled_qty > 0 &&
+        (row.avg_fill_price ?? 0) > 0,
+    );
+    const priorTrimQty = priorTrimLegs.reduce((sum, row) => sum + row.filled_qty, 0);
+    const includePriorTrim = priorTrimQty > 0 && qty + priorTrimQty <= bookQty + 1e-6;
+    const priorTrimGross = includePriorTrim
+      ? priorTrimLegs.reduce((sum, row) => sum + ((row.avg_fill_price ?? entryPrice) - entryPrice) * row.filled_qty * sign, 0)
+      : 0;
+    const priorTrimNotional = includePriorTrim
+      ? priorTrimLegs.reduce((sum, row) => sum + (entryPrice + (row.avg_fill_price ?? entryPrice)) * row.filled_qty, 0)
+      : 0;
+    const priceGross = (input.exitPrice - entryPrice) * qty * sign + priorTrimGross;
     const gross = accounting?.grossPnlUsd ?? priceGross;
-    const notional = (entryPrice + input.exitPrice) * qty;
+    const notional = (entryPrice + input.exitPrice) * qty + priorTrimNotional;
     const estimatedFee = (notional * TAKER_FEE_BPS) / 10_000;
     const exchangeFee = accounting?.feeUsd ?? null;
     const feeUsd = input.feeUsd ?? exchangeFee ?? estimatedFee;

@@ -550,6 +550,9 @@ export class LiveState {
       protectionStale,
       exchangeConfirmed,
       tpMode,
+      stopDriver: intent.stop_driver ?? null,
+      initialStop: intent.initial_stop ?? intent.planned_stop,
+      divergenceTrimDone: Number(intent.divergence_trim_done ?? 0) === 1,
     };
   }
 

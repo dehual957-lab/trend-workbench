@@ -83,11 +83,13 @@ export default function LiveSafetyBar({ snapshot, status, error, busy, onOpen, o
   const feedTone = engine?.feedStatus === 'HEALTHY' ? 'ok' : 'warn';
   const reconcileTone = engine?.reconcileStatus === 'CLEAN' ? 'ok' : 'warn';
   const orphanTone = orphan > 0 ? 'bad' : incomplete > 0 ? 'warn' : 'ok';
-  const strategyShort = engine?.strategy === 'donchian_trend_4h'
-    ? t('4h 趋势', '4h trend')
-    : engine?.strategy === 'chan_forecast'
-      ? t('缠论 1h', 'Chan 1h')
-      : null;
+  const strategyShort = engine?.strategy === 'chan_trend_c1_4h'
+    ? t('4h 缠论C1', '4h Chan C1')
+    : engine?.strategy === 'donchian_trend_4h'
+      ? t('4h 趋势', '4h trend')
+      : engine?.strategy === 'chan_forecast'
+        ? t('缠论 1h', 'Chan 1h')
+        : null;
   const aiShort = engine?.aiPolicy === 'OFF'
     ? t('AI关闭', 'AI off')
     : engine?.aiPolicy === 'GRAY_ZONE'

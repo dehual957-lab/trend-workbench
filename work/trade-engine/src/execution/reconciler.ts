@@ -684,14 +684,41 @@ export class Reconciler {
         }
       }
     } else if (Math.abs(stopQty - exchangeQty) > 1e-9) {
-      issues.push({
-        kind: 'POSITION_WITHOUT_STOP',
-        symbol: intent.symbol,
-        intentId: intent.id,
-        detail: `止损数量 ${stopQty} 与持仓 ${exchangeQty} 不一致`,
-        resolution: '下一轮用 engine.reprotect 校正（保留原止损，不重复下）',
-        blocking: false,
-      });
+      // 减仓锁利后若进程中断导致止损数量大于剩余持仓，同样通过 0ms 裸奔 repairStop 自动缩量修复
+      const filters = filtersBySymbol.get(intent.symbol);
+      if (!filters) {
+        issues.push({
+          kind: 'POSITION_WITHOUT_STOP',
+          symbol: intent.symbol,
+          intentId: intent.id,
+          detail: `止损数量 ${stopQty} 大于持仓 ${exchangeQty}（缺过滤器）`,
+          resolution: '保持原止损，待获取过滤器后缩量',
+          blocking: false,
+        });
+      } else {
+        const revision = nextStopLossRepairRevision(
+          ordersForIntent(this.db, intent.id).map((row) => row.client_order_id),
+        );
+        const repair = await this.engine.repairStop({
+          intentId: intent.id,
+          symbol: intent.symbol,
+          direction,
+          qty: exchangeQty,
+          stopPrice: intent.planned_stop,
+          filters,
+          revision,
+        });
+        issues.push({
+          kind: 'POSITION_WITHOUT_STOP',
+          symbol: intent.symbol,
+          intentId: intent.id,
+          detail: `止损数量 ${stopQty} 与持仓 ${exchangeQty} 不一致`,
+          resolution: repair.ok
+            ? `已按剩余持仓 ${exchangeQty} 重挂 ${repair.stopLossOrderId} 并撤销超量旧止损`
+            : `缩量重挂失败（保留原止损保护）: ${repair.errors.join(' | ')}`,
+          blocking: false,
+        });
+      }
     }
   }
 

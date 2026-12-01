@@ -20,6 +20,10 @@ export interface MarketRegime {
   state: 'trend' | 'range' | 'transition' | 'volatile';
   /** A DI direction is exposed only in the trend state. */
   direction: 'long' | 'short' | 'neutral';
+  /** Underlying ADX>=25 DI direction preserved even when extreme volatility sets state='volatile'. */
+  trendDirection: 'long' | 'short' | 'neutral';
+  /** True when extreme volatility coincides with ADX>=25 directional expansion (high-vol breakout). */
+  isHighVolBreakout: boolean;
   adx: number | null;
   plusDI: number | null;
   minusDI: number | null;
@@ -82,6 +86,7 @@ export function evaluateMarketRegime(candles: readonly Candle[], options: { asOf
   const bars = closedHistory(candles, cutoff);
   const result: MarketRegime = {
     version: 'wilder-adx14-v1', status: 'insufficient', state: 'transition', direction: 'neutral',
+    trendDirection: 'neutral', isHighVolBreakout: false,
     adx: null, plusDI: null, minusDI: null, atrPct: null, volatilityPercentile: null,
     volatilitySamples: 0, samples: bars.length, asOf: bars.at(-1)?.time ?? 0,
   };
@@ -137,13 +142,19 @@ export function evaluateMarketRegime(candles: readonly Candle[], options: { asOf
   // Clamp only numerical roundoff; ADX/DI ratios mathematically lie in 0..100.
   result.adx = Math.min(100, Math.max(0, adx));
   result.status = 'ready';
+  const hasTrendAdx = atLeast(result.adx, MARKET_REGIME_DEFAULTS.trendAdxAtLeast);
+  const diDirection: 'long' | 'short' | 'neutral' = hasTrendAdx
+    ? (result.plusDI! > result.minusDI! ? 'long' : result.minusDI! > result.plusDI! ? 'short' : 'neutral')
+    : 'neutral';
+  result.trendDirection = diDirection;
   const extreme = atLeast(result.atrPct, MARKET_REGIME_DEFAULTS.absoluteVolatileAtrPct) ||
     (atLeast(result.atrPct, MARKET_REGIME_DEFAULTS.relativeVolatileAtrPct) &&
       result.volatilityPercentile !== null && atLeast(result.volatilityPercentile, MARKET_REGIME_DEFAULTS.volatilePercentileAtLeast));
+  result.isHighVolBreakout = extreme && diDirection !== 'neutral';
   if (extreme) result.state = 'volatile';
-  else if (atLeast(result.adx, MARKET_REGIME_DEFAULTS.trendAdxAtLeast)) {
+  else if (hasTrendAdx) {
     result.state = 'trend';
-    result.direction = result.plusDI! > result.minusDI! ? 'long' : result.minusDI! > result.plusDI! ? 'short' : 'neutral';
+    result.direction = diDirection;
   } else result.state = !atLeast(result.adx, MARKET_REGIME_DEFAULTS.rangeAdxBelow) ? 'range' : 'transition';
   return result;
 }

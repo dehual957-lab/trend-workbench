@@ -13,12 +13,13 @@ import { centerGeometry } from '@/lib/center-geometry';
 import { placePriceTags } from '@/lib/chart-level-layout';
 import { chartWindow, endAtTime } from '@/lib/chart-viewport';
 import { buildStrokeCenters, type StrokeCenter } from '@/lib/center-layers';
+import { collectStrokeDivergences, computeDonchianLevels } from '@/lib/chan-divergence';
 import { analyze } from '@/lib/chan';
 import { translateAnalysis } from '@/lib/analysis-i18n';
-import { formatTrailingRevision } from '@/lib/live-strategy-format';
+import { formatTrailingRevision, stopDriverDisplay } from '@/lib/live-strategy-format';
 import type {CenterLayerMode} from './center-layer-selector';
 
-export interface Layers { strokes: boolean; segments: boolean; centers: boolean; signals: boolean; scenarios: boolean; fractals: boolean; setups: boolean; anchoredVwap?:boolean; live?:boolean }
+export interface Layers { strokes: boolean; segments: boolean; centers: boolean; signals: boolean; scenarios: boolean; fractals: boolean; setups: boolean; anchoredVwap?:boolean; donchian?:boolean; divergence?:boolean; live?:boolean }
 export interface ChartHistoryPaging {
   status:'ready'|'loading'|'end'|'unsupported'|'error';
   onLoad:()=>void;
@@ -35,6 +36,9 @@ export interface LiveChartPosition {
   stopPrice:number|null;
   tpMode?:string|null;
   stopClientOrderId?:string|null;
+  stopDriver?:string|null;
+  initialStop?:number|null;
+  divergenceTrimDone?:boolean;
   unrealizedPnl?:number;
 }
 interface Props { candles: Candle[]; liveBar?:Candle; snapshotCandles?:Candle[]; analysis: Analysis | null; layers: Layers; symbol: string; interval: Interval; market?:Market; source?:string; loading?: boolean; forecast?:MarketForecast; dataFresh?:boolean; strokeCenters?:StrokeCenter[]; centerLayer?:CenterLayerMode; historyPaging?:ChartHistoryPaging; analysisStart?:number; penMode?:'new'|'old'; liveMarkers?:LiveChartMarker[]; livePosition?:LiveChartPosition|null; onLiveDecision?:(id:number)=>void }
@@ -133,10 +137,14 @@ export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=
   const showLivePosition=layers.live!==false&&!!livePosition&&Number.isFinite(livePosition.entryPrice);
   const trailingStop=livePosition?.tpMode==='TRAILING_ONLY'||/_SLR\d+$/.test(livePosition?.stopClientOrderId??'');
   const stopRevision=livePosition?.stopClientOrderId?formatTrailingRevision(livePosition.stopClientOrderId,t):null;
+  const driverText=livePosition?.stopDriver?stopDriverDisplay(livePosition.stopDriver,t):'';
+  const target3R=showLivePosition&&!livePosition.divergenceTrimDone&&livePosition.initialStop&&Number.isFinite(livePosition.initialStop)&&Math.abs(livePosition.entryPrice-livePosition.initialStop)>0
+    ? livePosition.entryPrice + (livePosition.direction==='LONG'?1:-1)*3*Math.abs(livePosition.entryPrice-livePosition.initialStop)
+    : null;
   const liveLevels=showLivePosition?[
     {
       id:'live-entry',
-      label:livePosition.direction==='LONG'?t('实盘多均价','Live long avg'):t('实盘空均价','Live short avg'),
+      label:(livePosition.direction==='LONG'?t('实盘多均价','Live long avg'):t('实盘空均价','Live short avg'))+(livePosition.divergenceTrimDone?t(' · 已半仓锁利',' · 50% trimmed'):''),
       price:livePosition.entryPrice,
       text:priceText(livePosition.entryPrice),
       color:livePosition.direction==='LONG'?'var(--chart-long)':'var(--chart-short)',
@@ -144,11 +152,19 @@ export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=
     },
     ...(livePosition.stopPrice!==null&&Number.isFinite(livePosition.stopPrice)?[{
       id:'live-stop',
-      label:trailingStop?t('移动止损','Trailing stop'):t('实盘止损','Live stop'),
+      label:(trailingStop?t('移动止损','Trailing stop'):t('实盘止损','Live stop'))+(driverText?` · ${driverText}`:''),
       price:livePosition.stopPrice,
       text:priceText(livePosition.stopPrice),
       color:'var(--chart-stop)',
-      description:`${trailingStop?t('移动止损','Trailing stop'):t('实盘止损','Live stop')} · ${priceText(livePosition.stopPrice)}${stopRevision?` · ${stopRevision}`:''}`,
+      description:`${trailingStop?t('移动止损','Trailing stop'):t('实盘止损','Live stop')} · ${priceText(livePosition.stopPrice)}${stopRevision?` · ${stopRevision}`:''}${driverText?` · ${driverText}`:''}`,
+    }]:[]),
+    ...(target3R!==null&&Number.isFinite(target3R)?[{
+      id:'live-3r',
+      label:t('3R 背驰锁利线','3R trim line'),
+      price:target3R,
+      text:priceText(target3R),
+      color:'var(--chart-target)',
+      description:`${t('浮盈达到 3R 后遇反向笔背驰触发 50% 锁利减仓','Triggers 50% trim on opposite stroke divergence at >=3R')} · ${priceText(target3R)}`,
     }]:[]),
   ]:[];
   const hasLiveLevels=liveLevels.length>0;
@@ -203,6 +219,8 @@ export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=
   const visible = candles.slice(start,end);
   const vwap=useBreakoutVwap(!!layers.anchoredVwap,snapshots,Math.min(snapshots.length,end),market,interval,source);
   const visibleVwap=vwap?.status==='ready'?vwap.points.filter(p=>p.index>=start&&p.index<end):[];
+  const donchianLevels=useMemo(()=>layers.donchian?computeDonchianLevels(snapshots.slice(0,Math.min(snapshots.length,end)),45):null,[layers.donchian,snapshots,end]);
+  const strokeDivergences=useMemo(()=>layers.divergence&&analysis?collectStrokeDivergences(analysis.strokes,strokeCenters,snapshots,analysis.macd).filter(sig=>sig.extremeIndex>=start&&sig.extremeIndex<end):[],[layers.divergence,analysis,strokeCenters,snapshots,start,end]);
   const showScenarios=!forecast&&layers.scenarios&&back===0&&!unclear;
   const plan=back===0?selectedPlan:undefined;
   const forecastSide=layers.setups&&back===0&&selectedForecast?.status==='ready'?selectedForecast:null;
@@ -387,6 +405,17 @@ export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=
         <circle cx={x(visibleVwap[visibleVwap.length-1].index)} cy={y(visibleVwap[visibleVwap.length-1].value)} r="2.5" fill="var(--chart-vwap)"/>
       </g>}
       {layers.fractals&&analysis?.fractals.filter(f=>f.index>=start&&f.index<end).map((f,i)=><circle key={i} cx={x(f.index)} cy={y(f.price)} r="2.4" fill={f.type==='bottom'?'var(--chart-long)':'var(--chart-short)'}/>)}
+      {layers.donchian&&donchianLevels&&<g data-testid="chart-donchian-lines">
+        {donchianLevels.upper!==null&&<line x1={LEFT} x2={plotEnd} y1={y(donchianLevels.upper)} y2={y(donchianLevels.upper)} stroke="var(--chart-long)" strokeWidth="1" strokeDasharray="5 4" opacity=".6"><title>{t('Donchian(45) 突破上轨','Donchian(45) upper breakout')} {priceText(donchianLevels.upper)}</title></line>}
+        {donchianLevels.lower!==null&&<line x1={LEFT} x2={plotEnd} y1={y(donchianLevels.lower)} y2={y(donchianLevels.lower)} stroke="var(--chart-short)" strokeWidth="1" strokeDasharray="5 4" opacity=".6"><title>{t('Donchian(45) 突破下轨','Donchian(45) lower breakout')} {priceText(donchianLevels.lower)}</title></line>}
+        {donchianLevels.halfLow!==null&&<line x1={LEFT} x2={plotEnd} y1={y(donchianLevels.halfLow)} y2={y(donchianLevels.halfLow)} stroke="var(--chart-vwap)" strokeWidth="1" strokeDasharray="2 4" opacity=".75"><title>{t('多头 22 根半通道离场线','Long 22-bar half-channel exit')} {priceText(donchianLevels.halfLow)}</title></line>}
+      </g>}
+      {layers.divergence&&strokeDivergences.map((sig,i)=>{const yy=y(sig.extremePrice)+(sig.side==='long'?36:-36);const label=sig.side==='long'?t('笔底背','BD'):t('笔顶背','TD');return <g key={`div-${sig.extremeIndex}-${i}`} data-testid="chart-stroke-divergence">
+        <title>{`${sig.side==='long'?t('因果笔底背驰','Causal bullish stroke divergence'):t('因果笔顶背驰','Causal bearish stroke divergence')} · ${t('面积比','Area ratio')} ${(sig.areaRatio*100).toFixed(0)}%`}</title>
+        <line x1={x(sig.extremeIndex)} x2={x(sig.extremeIndex)} y1={y(sig.extremePrice)} y2={yy} stroke={colors[sig.side]} strokeWidth=".8" strokeDasharray="2 2"/>
+        <rect x={x(sig.extremeIndex)-22} y={yy-9} width="44" height="18" rx="9" fill={sig.side==='long'?'var(--chart-up-tint)':'var(--chart-down-tint)'} stroke={colors[sig.side]} strokeWidth=".8"/>
+        <text x={x(sig.extremeIndex)} y={yy+4} textAnchor="middle" fill={colors[sig.side]} fontSize="11" fontWeight="700">{label}</text>
+      </g>;})}
       {layers.signals&&analysis?.signals.filter(s=>s.index>=start&&s.index<end).map((s,i)=>{const yy=y(s.price)+(s.side==='long'?22:-22), labelWidth=Math.max(52,s.label.length*(locale==='zh-CN'?12:6.7)+12);return <g key={i}><line x1={x(s.index)} x2={x(s.index)} y1={y(s.price)} y2={yy} stroke={colors[s.side]} strokeWidth=".7"/><rect x={x(s.index)-labelWidth/2} y={yy-10} width={labelWidth} height="22" rx="3" fill={s.side==='long'?'var(--chart-up-tint)':'var(--chart-down-tint)'} stroke={colors[s.side]} strokeWidth=".5"/><text x={x(s.index)} y={yy+5} textAnchor="middle" fill={colors[s.side]} fontSize="12">{s.label}</text></g>;})}
       {layers.live!==false&&liveMarkers.map(marker=>{
         const index=candleIndices.get(marker.timeSec);

@@ -1,0 +1,92 @@
+{
+  "configVersion": "v1",
+  "mode": "PAPER",
+  "strategy": "chan_trend_c1_4h",
+  "aiPolicy": "OFF",
+  "decisionPolicy": "PLAN_FIRST",
+  "accountEquityUsd": 221,
+  "equitySource": "CONFIG",
+  "leverage": 1,
+  "marginType": "ISOLATED",
+  "positionMode": "ONE_WAY",
+  "maxConcurrentPositions": 1,
+  "riskPerTradePct": 0.015,
+  "maxNotionalPct": 0.85,
+  "estimatedRoundTripCostPct": 0.0016,
+  "maxDailyLossPct": 0.05,
+  "maxTotalDrawdownPct": 0.2,
+  "maxConsecutiveLosses": 3,
+  "cooldownHours": 4,
+  "planLifecycle": false,
+  "planTtlBars": 12,
+  "stopCooldownBars": 2,
+  "aiTriggerMode": "trigger",
+  "entryMode": "market",
+  "counterTrendGuard": true,
+  "entryDeviation": {
+    "atrMultiplier": 0.25,
+    "stopDistanceMultiplier": 0.25
+  },
+  "minConfidence": 0.62,
+  "donchianTrend": {
+    "donchianN": 55,
+    "slAtr": 2.0,
+    "trailAtr": 3.0,
+    "htfFilter": "HTF_EMA",
+    "cooldownBars": 2,
+    "trailingStopEnabled": true
+  },
+  "chanTrendC1": {
+    "donchianN": 45,
+    "doubleCenterGate": true,
+    "htfFilter": "HTF_EMA",
+    "slAtr": 2.0,
+    "shortTrailAtr": 2.8,
+    "centerProtectAtr": 0.5,
+    "divergenceTrimEnabled": true,
+    "divergenceTrimMinR": 3.0,
+    "divergenceTrimFraction": 0.5,
+    "postTrimTrailAtr": 1.8,
+    "cooldownBars": 2
+  },
+  "symbols": [
+    { "symbol": "BTCUSDT", "enabled": true, "timeframe": "4h", "higherTimeframe": "1d" },
+    { "symbol": "ETHUSDT", "enabled": true, "timeframe": "4h", "higherTimeframe": "1d" },
+    { "symbol": "SOLUSDT", "enabled": true, "timeframe": "4h", "higherTimeframe": "1d" }
+  ],
+  "analysisWindowBars": 420,
+  "entryDelayMs": 5000,
+  "staleGuard": {
+    "closeDelayToleranceMs": 10000,
+    "consecutiveErrorsToHalt": 2,
+    "recoveryCycles": 2
+  },
+  "reconcileIntervalMs": 60000,
+  "protection": {
+    "stopLossRetries": 3,
+    "retryDelayMs": 400,
+    "workingType": "MARK_PRICE",
+    "nakedPositionMaxMs": 5000
+  },
+  "ai": {
+    "baseUrl": "https://api.deepseek.com/v1",
+    "model": "deepseek-chat",
+    "temperature": 0.1,
+    "maxTokens": 8192,
+    "timeoutMs": 90000,
+    "promptVersion": "tw-ai-prompt-v1.2.1",
+    "schemaVersion": "v1",
+    "maxFeatureTokens": 2500
+  },
+  "counterfactual": {
+    "settleAfterHours": 24,
+    "klineInterval": "5m",
+    "roundTripCostBps": 16,
+    "intervalMs": 3600000
+  },
+  "scheduler": {
+    "barIntervalMs": 14400000,
+    "entryOffsetMs": 5000,
+    "catchUpMaxBars": 3
+  }
+}

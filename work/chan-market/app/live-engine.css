@@ -185,3 +185,101 @@
 .arch-B_TREND_ALT { background: rgba(34, 197, 94, 0.14); color: #22c55e; }
 .arch-C_HIGHVOL_BETA { background: rgba(168, 85, 247, 0.16); color: #c084fc; }
 .arch-D_MEAN_REVERT { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
+
+.strategy-macro-banner {
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(148,163,184,0.22));
+  background: rgba(15, 23, 42, 0.35);
+  font-size: 11.5px;
+}
+.strategy-macro-banner.regime-MACRO_CHOP {
+  border-color: rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.08);
+}
+.strategy-macro-banner.regime-MACRO_TREND {
+  border-color: rgba(34, 197, 94, 0.4);
+  background: rgba(34, 197, 94, 0.08);
+}
+.strategy-macro-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+.strategy-macro-banner p {
+  margin: 0;
+  opacity: 0.82;
+  line-height: 1.4;
+}
+.strategy-arch-cell,
+.strategy-drift-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.strategy-meta-sub {
+  font-size: 10.5px;
+  opacity: 0.68;
+}
+.drift-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  line-height: 1.3;
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  white-space: normal;
+  max-width: 240px;
+}
+.strategy-chip-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.strategy-chip {
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  border: 1px solid var(--border, rgba(148,163,184,0.28));
+  background: transparent;
+  color: inherit;
+  opacity: 0.52;
+  cursor: pointer;
+}
+.strategy-chip:hover {
+  opacity: 0.9;
+  border-color: var(--accent, #38bdf8);
+}
+.strategy-chip.on {
+  opacity: 1;
+  font-weight: 600;
+  border-color: rgba(34, 197, 94, 0.55);
+  background: rgba(34, 197, 94, 0.14);
+  color: #22c55e;
+}
+.strategy-chip.on.banned {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+}
+.strategy-chip-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  border: 1px dashed var(--border, rgba(148,163,184,0.35));
+  background: transparent;
+  color: var(--accent, #38bdf8);
+  cursor: pointer;
+}

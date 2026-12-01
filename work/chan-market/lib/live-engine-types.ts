@@ -487,6 +487,18 @@ export interface StrategyPresetSpecView {
   summaryEn: string;
 }
 
+export interface MacroRegimeView {
+  regime: 'MACRO_CHOP' | 'MACRO_NEUTRAL' | 'MACRO_TREND' | 'WARMING_UP';
+  asOfMs: number | null;
+  sampleCoins: number;
+  medianVr12_60d: number | null;
+  medianAtr4hPct_180d: number | null;
+  labelZh: string;
+  labelEn: string;
+  noteZh: string;
+  noteEn: string;
+}
+
 export interface LiveSymbolStrategyStateView {
   symbol: string;
   enabled: boolean;
@@ -497,7 +509,17 @@ export interface LiveSymbolStrategyStateView {
     medAtr4hPct: number | null;
     vr12_4h: number | null;
     vr24_4h: number | null;
+    vr12_60d?: number | null;
     betaToBtc4h: number | null;
+    source?: 'LIVE_ROLLING' | 'EMPIRICAL_BASELINE';
+    baselineCalibratedDate?: string;
+    baselineWindowLabel?: string;
+    rollingWindowDays?: number | null;
+    evaluatedAtMs?: number | null;
+    rollingSuggestedArchetype?: CoinArchetypeView | null;
+    driftDetected?: boolean;
+    driftNoteZh?: string | null;
+    driftNoteEn?: string | null;
     reasonZh: string;
     reasonEn: string;
   };
@@ -529,6 +551,9 @@ export interface StrategiesHubView {
   enabledStrategies: MultiStrategyIdView[];
   symbolOverrides: Record<string, { enabled?: boolean; strategies?: MultiStrategyIdView[] }>;
   updatedAtMs: number | null;
+  baselineCalibratedDate?: string;
+  baselineWindowLabel?: string;
+  macroRegime?: MacroRegimeView;
   hardLimits: {
     leverage: number;
     equityCapUsd?: number | null;

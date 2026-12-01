@@ -24,8 +24,12 @@ import {
 } from '../db/strategy-store.ts';
 import {
   ALL_MULTI_STRATEGY_IDS,
+  BASELINE_CALIBRATED_DATE,
+  BASELINE_WINDOW_LABEL,
+  computeMacroMarketRegime,
   STRATEGY_CATALOG,
   STRATEGY_PRESETS,
+  type MacroRegimeView,
   type MultiStrategyId,
   type StrategyPresetId,
   type StrategyRoutingMode,
@@ -128,6 +132,9 @@ export interface StrategiesHubPayload {
   enabledStrategies: MultiStrategyId[];
   symbolOverrides: Record<string, SymbolStrategyOverride>;
   updatedAtMs: number | null;
+  baselineCalibratedDate: string;
+  baselineWindowLabel: string;
+  macroRegime: MacroRegimeView;
   hardLimits: {
     leverage: number;
     equityCapUsd: number | null;
@@ -152,6 +159,9 @@ export function buildStrategiesHubView(
   const reg = registry ?? new Map<string, LiveSymbolStrategyState>();
   seedArchetypeRegistry(config, db, config.live.symbols, reg);
   const eff = getEffectiveMultiStrategyConfig(config, db);
+  const symbols = config.live.symbols
+    .map((s) => reg.get(s.symbol))
+    .filter((x): x is LiveSymbolStrategyState => x !== undefined);
   return {
     engineStrategyMode: config.live.strategy,
     preset: eff.preset,
@@ -159,6 +169,9 @@ export function buildStrategiesHubView(
     enabledStrategies: eff.enabledStrategies,
     symbolOverrides: eff.symbolOverrides,
     updatedAtMs: eff.updatedAtMs,
+    baselineCalibratedDate: BASELINE_CALIBRATED_DATE,
+    baselineWindowLabel: BASELINE_WINDOW_LABEL,
+    macroRegime: computeMacroMarketRegime(symbols),
     hardLimits: {
       leverage: config.live.leverage,
       equityCapUsd: config.live.equityCapUsd,
@@ -171,9 +184,7 @@ export function buildStrategiesHubView(
     },
     catalog: STRATEGY_CATALOG,
     presets: STRATEGY_PRESETS,
-    symbols: config.live.symbols
-      .map((s) => reg.get(s.symbol))
-      .filter((x): x is LiveSymbolStrategyState => x !== undefined),
+    symbols,
     livePerformance: computeLiveStrategyAttribution(db),
   };
 }

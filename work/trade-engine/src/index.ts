@@ -61,6 +61,7 @@ import {
 import {
   scanMultiStrategyBar,
   seedArchetypeRegistry,
+  warmupArchetypeRegistry,
   type LiveSymbolStrategyState,
 } from './strategy/multi-strategy-runner.ts';
 import { CounterfactualSettler } from './training/counterfactual.ts';
@@ -2764,6 +2765,17 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   }
 
   scheduler.start();
+
+  if (config.live.strategy === 'multi_strategy') {
+    void warmupArchetypeRegistry({
+      config,
+      db,
+      broker,
+      symbols,
+      registry: archetypeRegistry,
+      log,
+    });
+  }
 
   // 运维/混沌测试用：启动后 N 毫秒立刻对最新已收盘 K 线跑一次扫描（0 = 关闭）。
   // 生产环境不设置该变量，扫描完全由「收线 + 5s」调度驱动。

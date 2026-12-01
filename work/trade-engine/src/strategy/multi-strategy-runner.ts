@@ -224,6 +224,70 @@ export function seedArchetypeRegistry(
 
 // 4h K 线在非 4h 收线整点不会变化，按最近已收盘 4h 桶缓存，将常规 1h 扫描 REST 请求量减少 2/3。
 const kline4hCache = new Map<string, { bucketMs: number; klines: Kline[] }>();
+const ARCHETYPE_LOOKBACK_4H_BARS = 1080; // 180 天 4h K 线（单次 Binance REST 请求上限 1500，缓存 4h 复用）
+
+/** 启动后异步预热全部币种的 180 天滚动 ATR4h%/Beta 与宏观 60d VR12，并填好 4h 缓存，避免重启后界面空等整点。 */
+export async function warmupArchetypeRegistry(params: {
+  config: RuntimeConfig;
+  db: Db;
+  broker: BrokerAdapter;
+  symbols: readonly SymbolConfig[];
+  registry: Map<string, LiveSymbolStrategyState>;
+  log: (line: string) => void;
+}): Promise<void> {
+  const { config, db, broker, symbols, registry, log } = params;
+  const nowMs = Date.now();
+  const latest4hBucketMs = Math.floor(nowMs / MS_4H) * MS_4H;
+  const limit4h = Math.max(ARCHETYPE_LOOKBACK_4H_BARS, config.live.analysisWindowBars);
+  const eff = getEffectiveMultiStrategyConfig(config, db);
+
+  const btc4h = await broker
+    .getKlines('BTCUSDT', '4h', limit4h)
+    .then((bars) => {
+      if (bars.length > 0) kline4hCache.set('BTCUSDT', { bucketMs: latest4hBucketMs, klines: bars });
+      return bars;
+    })
+    .catch(() => [] as Kline[]);
+
+  let warmed = 0;
+  let drifts = 0;
+  await runPool(symbols, 6, async (sc) => {
+    try {
+      const k4 = await broker.getKlines(sc.symbol, '4h', limit4h);
+      if (k4.length === 0) return;
+      kline4hCache.set(sc.symbol, { bucketMs: latest4hBucketMs, klines: k4 });
+      const metrics = classifyCoinArchetypeFrom4h(sc.symbol, k4, btc4h, Date.now());
+      const arch = metrics.archetype;
+      const lbl = archetypeLabels(arch);
+      const symOverride = eff.symbolOverrides[sc.symbol];
+      const active = resolveStrategiesForSymbol({
+        symbol: sc.symbol,
+        archetype: arch,
+        enabledStrategies: eff.enabledStrategies,
+        routingMode: eff.routingMode,
+        symbolOverride: symOverride,
+        customBudgets: config.live.multiStrategy.strategyBudgets,
+      });
+      registry.set(sc.symbol, {
+        symbol: sc.symbol,
+        enabled: sc.enabled && symOverride?.enabled !== false,
+        archetype: arch,
+        archetypeLabelZh: lbl.zh,
+        archetypeLabelEn: lbl.en,
+        metrics,
+        recommendedStrategies: recommendedStrategiesForArchetype(arch),
+        bannedStrategies: bannedStrategiesForArchetype(arch),
+        activeStrategies: active,
+        lastEvaluatedAtMs: metrics.evaluatedAtMs ?? Date.now(),
+      });
+      warmed += 1;
+      if (metrics.driftDetected) drifts += 1;
+    } catch {
+      /* 单个币预热失败不影响实盘，下根整点会自动补齐 */
+    }
+  });
+  log(`[boot] 180d 性格分型预热完成 warmed=${warmed}/${symbols.length} drifts=${drifts}`);
+}
 
 export async function scanMultiStrategyBar(
   deps: MultiStrategyRunnerDeps,
@@ -248,7 +312,7 @@ export async function scanMultiStrategyBar(
     error?: string;
   }
 
-  const fetchLimit4h = Math.max(360, config.live.analysisWindowBars);
+  const fetchLimit4h = Math.max(ARCHETYPE_LOOKBACK_4H_BARS, config.live.analysisWindowBars);
   // 首个币种拿到新鲜收盘 K 线后立即向 StaleGuard 报到，避免 16 币串行/并发总耗时被误判为「交易所收盘延迟」
   let freshReported = false;
   const reportFirstFresh = (klines1h: readonly Kline[]) => {
@@ -267,7 +331,7 @@ export async function scanMultiStrategyBar(
     !is4hClose && cachedBtc4h && cachedBtc4h.bucketMs === latest4hBucketMs
       ? Promise.resolve(cachedBtc4h.klines)
       : broker
-          .getKlines('BTCUSDT', '4h', 300)
+          .getKlines('BTCUSDT', '4h', fetchLimit4h)
           .then((bars) => {
             if (bars.length > 0) kline4hCache.set('BTCUSDT', { bucketMs: latest4hBucketMs, klines: bars });
             return bars;

@@ -15,7 +15,9 @@ import {
 } from '../src/db/strategy-store.ts';
 import {
   bannedStrategiesForArchetype,
+  BASELINE_CALIBRATED_DATE,
   classifyCoinArchetypeFrom4h,
+  computeMacroMarketRegime,
   recommendedStrategiesForArchetype,
   resolveStrategiesForSymbol,
   STRATEGY_PRESETS,
@@ -272,5 +274,45 @@ describe('multi-strategy archetype routing & plugins', () => {
     assert.equal(baseLow.ok, false);
     assert.equal(rl.effectiveEquityUsd(300, 0, 600), 300);
     db.close();
+  });
+
+  it('uses 180d persistent ATR/Beta for drift detection and separates 60d macro VR12', () => {
+    // High-volatility synthetic 4h bars (>3.2% ATR) on a B-type coin (UNIUSDT) -> triggers C-tier drift warning
+    const startSec = 1_700_000_000;
+    const highVolBars: Kline[] = [];
+    let p = 10;
+    for (let i = 0; i < 400; i++) {
+      const open = p;
+      const close = i % 2 === 0 ? open * 1.03 : open / 1.03; // oscillating -> low VR12, high ATR (~3.5%)
+      highVolBars.push({
+        time: startSec + i * 14_400,
+        open,
+        high: Math.max(open, close) * 1.01,
+        low: Math.min(open, close) * 0.99,
+        close,
+        volume: 1000,
+        takerBuyVolume: 500,
+        closed: true,
+      });
+      p = close;
+    }
+    const nowMs = Date.UTC(2026, 11, 1, 9, 45, 0);
+    const m = classifyCoinArchetypeFrom4h('UNIUSDT', highVolBars, undefined, nowMs);
+    assert.equal(m.archetype, 'B_TREND_ALT');
+    assert.equal(m.baselineCalibratedDate, BASELINE_CALIBRATED_DATE);
+    assert.equal(m.evaluatedAtMs, nowMs);
+    assert.equal(m.rollingSuggestedArchetype, 'C_HIGHVOL_BETA');
+    assert.equal(m.driftDetected, true);
+    assert.ok(m.driftNoteZh?.includes('C类高波区'));
+
+    // Unknown coin with oscillating 60d VR12 but high ATR should NOT be misclassified as D_MEAN_REVERT
+    const unknown = classifyCoinArchetypeFrom4h('NEWCOINUSDT', highVolBars, undefined, nowMs);
+    assert.equal(unknown.archetype, 'C_HIGHVOL_BETA');
+
+    // Macro regime aggregates 60d VR12 across coins into MACRO_CHOP cleanly
+    const macro = computeMacroMarketRegime([{ metrics: m }, { metrics: m }, { metrics: m }]);
+    assert.equal(macro.regime, 'MACRO_CHOP');
+    assert.equal(macro.asOfMs, nowMs);
+    assert.equal(macro.sampleCoins, 3);
   });
 });

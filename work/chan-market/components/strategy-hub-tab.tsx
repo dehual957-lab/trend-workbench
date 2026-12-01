@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, RefreshCw, RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
 
 import { useLanguage } from '@/lib/language';
 import type { LiveEngineClient } from '@/lib/live-engine-client';
@@ -41,6 +41,13 @@ function money(val: number | null | undefined): string {
   return `${val > 0 ? '+' : val < 0 ? '-' : ''}$${Math.abs(val).toFixed(2)}`;
 }
 
+function fmtDateTime(ms: number | null | undefined): string {
+  if (!ms || !Number.isFinite(ms)) return '—';
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export default function StrategyHubTab({ client, busy, onSaveStrategies }: Props) {
   const { t } = useLanguage();
   const [hub, setHub] = useState<StrategiesHubView | null>(null);
@@ -54,6 +61,7 @@ export default function StrategyHubTab({ client, busy, onSaveStrategies }: Props
   const [draftRouting, setDraftRouting] = useState<StrategyRoutingModeView>('ARCHETYPE_AUTO');
   const [draftEnabled, setDraftEnabled] = useState<MultiStrategyIdView[]>([]);
   const [draftSymbolEnabled, setDraftSymbolEnabled] = useState<Record<string, boolean>>({});
+  const [draftSymbolStrategies, setDraftSymbolStrategies] = useState<Record<string, MultiStrategyIdView[] | undefined>>({});
   const [dirty, setDirty] = useState(false);
 
   const loadHub = useCallback(async () => {
@@ -66,8 +74,16 @@ export default function StrategyHubTab({ client, busy, onSaveStrategies }: Props
       setDraftRouting(data.routingMode);
       setDraftEnabled(data.enabledStrategies);
       const symMap: Record<string, boolean> = {};
-      for (const s of data.symbols) symMap[s.symbol] = s.enabled;
+      const symStratMap: Record<string, MultiStrategyIdView[] | undefined> = {};
+      for (const s of data.symbols) {
+        symMap[s.symbol] = s.enabled;
+        const ov = data.symbolOverrides?.[s.symbol];
+        if (ov?.strategies && ov.strategies.length > 0) {
+          symStratMap[s.symbol] = [...ov.strategies];
+        }
+      }
       setDraftSymbolEnabled(symMap);
+      setDraftSymbolStrategies(symStratMap);
       setDirty(false);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -109,13 +125,40 @@ export default function StrategyHubTab({ client, busy, onSaveStrategies }: Props
     setNotice(null);
   };
 
+  const toggleSymbolStrategyDraft = (
+    symbol: string,
+    strategyId: MultiStrategyIdView,
+    defaultActive: MultiStrategyIdView[],
+  ) => {
+    setDraftSymbolStrategies((prev) => {
+      const current = prev[symbol] ?? defaultActive;
+      const exists = current.includes(strategyId);
+      const next = exists ? current.filter((x) => x !== strategyId) : [...current, strategyId];
+      if (next.length === 0) return prev; // 若想停掉整个币，请取消左侧启用勾选
+      return { ...prev, [symbol]: next };
+    });
+    setDirty(true);
+    setNotice(null);
+  };
+
+  const resetSymbolStrategyOverride = (symbol: string) => {
+    setDraftSymbolStrategies((prev) => {
+      const copy = { ...prev };
+      delete copy[symbol];
+      return copy;
+    });
+    setDirty(true);
+    setNotice(null);
+  };
+
   const handleSave = async () => {
     if (!hub || draftEnabled.length === 0) return;
     const enabledCodes = draftEnabled.map((s) => strategyShortCode(s)).join('+');
+    const customCoinCount = Object.values(draftSymbolStrategies).filter((arr) => arr && arr.length > 0).length;
     const ok = window.confirm(
       t(
-        `确认将多策略运行配置写入实盘引擎？\n启用策略：${enabledCodes}\n路由模式：${draftRouting === 'ARCHETYPE_AUTO' ? '按币种分型自动推荐' : '手动全币矩阵'}\n\n说明：1× 逐仓杠杆与日亏/总回撤熔断仍硬锁定；已有持仓按原策略善始善终。`,
-        `Apply multi-strategy config to live engine?\nEnabled: ${enabledCodes}\nRouting: ${draftRouting}\n\nNote: 1x isolated leverage and drawdown kill-switches remain hard-locked.`,
+        `确认将多策略运行配置写入实盘引擎？\n启用策略：${enabledCodes}\n路由模式：${draftRouting === 'ARCHETYPE_AUTO' ? '按币种分型自动推荐' : '手动全币矩阵'}${customCoinCount > 0 ? `\n单币手工覆写：${customCoinCount} 个币` : ''}\n\n说明：1× 逐仓杠杆与日亏/总回撤熔断仍硬锁定；已有持仓按原策略善始善终。`,
+        `Apply multi-strategy config to live engine?\nEnabled: ${enabledCodes}\nRouting: ${draftRouting}${customCoinCount > 0 ? `\nManual per-coin overrides: ${customCoinCount}` : ''}\n\nNote: 1x isolated leverage and drawdown kill-switches remain hard-locked.`,
       ),
     );
     if (!ok) return;
@@ -124,10 +167,16 @@ export default function StrategyHubTab({ client, busy, onSaveStrategies }: Props
     setError(null);
     setNotice(null);
     try {
-      const symbolOverrides: Record<string, { enabled?: boolean }> = {};
+      const symbolOverrides: Record<string, { enabled?: boolean; strategies?: MultiStrategyIdView[] }> = {};
       for (const s of hub.symbols) {
         const want = draftSymbolEnabled[s.symbol] ?? true;
-        if (!want) symbolOverrides[s.symbol] = { enabled: false };
+        const customStrats = draftSymbolStrategies[s.symbol];
+        const entry: { enabled?: boolean; strategies?: MultiStrategyIdView[] } = {};
+        if (!want) entry.enabled = false;
+        if (customStrats && customStrats.length > 0) entry.strategies = customStrats;
+        if (entry.enabled !== undefined || entry.strategies !== undefined) {
+          symbolOverrides[s.symbol] = entry;
+        }
       }
       await onSaveStrategies({
         preset: draftPreset,
@@ -323,29 +372,64 @@ export default function StrategyHubTab({ client, busy, onSaveStrategies }: Props
       <section className="live-console-block">
         <div className="live-block-head">
           <h3>{t(`币种性格分型 × 路由矩阵（共 ${hub.symbols.length} 币）`, `Coin archetype routing matrix (${hub.symbols.length})`)}</h3>
-          <span>{t('D类均值回归币自动禁用 C1/C4/F1，仅放行 P1 回踩', 'Mean-reverting coins auto-route to P1 only')}</span>
+          <span>
+            {t(
+              `基线标定：${hub.baselineCalibratedDate ?? '2026-12-01'}（${hub.baselineWindowLabel ?? '2021-12 ~ 2026-11 5年实证'}）· 近180d ATR/Beta 实时监测漂移`,
+              `Baseline: ${hub.baselineCalibratedDate ?? '2026-12-01'} · Live 180d ATR/Beta drift monitor`,
+            )}
+          </span>
         </div>
+
+        {hub.macroRegime && (
+          <div className={`strategy-macro-banner regime-${hub.macroRegime.regime}`}>
+            <div className="strategy-macro-top">
+              <strong>
+                {t(`宏观市场状态：${hub.macroRegime.labelZh}`, `Macro Regime: ${hub.macroRegime.labelEn}`)}
+              </strong>
+              <span className="mono">
+                {hub.macroRegime.medianVr12_60d !== null
+                  ? `60d中位VR12=${hub.macroRegime.medianVr12_60d.toFixed(2)}`
+                  : t('预热中', 'Warming up')}
+                {hub.macroRegime.medianAtr4hPct_180d !== null
+                  ? ` · 180d中位ATR4h=${hub.macroRegime.medianAtr4hPct_180d.toFixed(2)}%`
+                  : ''}
+                {hub.macroRegime.asOfMs
+                  ? ` · ${t('更新于', 'As of')} ${fmtDateTime(hub.macroRegime.asOfMs)}`
+                  : ''}
+              </span>
+            </div>
+            <p>{t(hub.macroRegime.noteZh, hub.macroRegime.noteEn)}</p>
+          </div>
+        )}
+
         <div className="live-table-wrap">
           <table className="live-table">
             <thead>
               <tr>
                 <th>{t('启用', 'On')}</th>
                 <th>{t('币种', 'Symbol')}</th>
-                <th>{t('性格分型', 'Archetype')}</th>
-                <th>{t('推荐策略', 'Recommended')}</th>
-                <th>{t('禁用警示', 'Banned')}</th>
-                <th>{t('当前实际运行', 'Active now')}</th>
+                <th>{t('生效分型 & 标定日期', 'Archetype & Calibrated')}</th>
+                <th>{t('近 180d 实测 (ATR4h / Beta) & 漂移预警', 'Live 180d (ATR4h / Beta) & Drift')}</th>
+                <th>{t('推荐 / 禁用', 'Rec / Ban')}</th>
+                <th>{t('当前实际运行（点击可单币手工覆写）', 'Active now (click to override)')}</th>
               </tr>
             </thead>
             <tbody>
               {groupedSymbols.flatMap((group) =>
                 group.items.map((item) => {
                   const symOn = draftSymbolEnabled[item.symbol] ?? item.enabled;
-                  const effectiveCodes = !symOn
-                    ? []
-                    : draftRouting === 'ARCHETYPE_AUTO'
+                  const autoCodes =
+                    draftRouting === 'ARCHETYPE_AUTO'
                       ? item.recommendedStrategies.filter((s) => draftEnabled.includes(s))
                       : draftEnabled;
+                  const manualOverride = draftSymbolStrategies[item.symbol];
+                  const effectiveCodes = !symOn
+                    ? []
+                    : manualOverride && manualOverride.length > 0
+                      ? manualOverride.filter((s) => draftEnabled.includes(s))
+                      : autoCodes;
+                  const m = item.metrics;
+                  const hasLive180 = m.medAtr4hPct !== null && m.betaToBtc4h !== null;
                   return (
                     <tr key={item.symbol} className={!symOn ? 'strategy-row-off' : ''}>
                       <td>
@@ -359,16 +443,89 @@ export default function StrategyHubTab({ client, busy, onSaveStrategies }: Props
                       </td>
                       <td className="mono"><strong>{item.symbol}</strong></td>
                       <td>
-                        <span className={`arch-pill arch-${item.archetype}`}>
-                          {t(item.archetypeLabelZh, item.archetypeLabelEn)}
-                        </span>
+                        <div className="strategy-arch-cell">
+                          <span className={`arch-pill arch-${item.archetype}`}>
+                            {t(item.archetypeLabelZh, item.archetypeLabelEn)}
+                          </span>
+                          <small className="strategy-meta-sub mono">
+                            {t(
+                              `基线 ${m.baselineCalibratedDate ?? hub.baselineCalibratedDate ?? '2026-12-01'}`,
+                              `Base ${m.baselineCalibratedDate ?? hub.baselineCalibratedDate ?? '2026-12-01'}`,
+                            )}
+                          </small>
+                        </div>
                       </td>
-                      <td className="mono">{item.recommendedStrategies.map((s) => strategyShortCode(s)).join(' · ')}</td>
-                      <td className="mono negative">
-                        {item.bannedStrategies.length > 0 ? item.bannedStrategies.map((s) => strategyShortCode(s)).join(' · ') : '—'}
+                      <td>
+                        <div className="strategy-drift-cell">
+                          <span className="mono">
+                            {hasLive180
+                              ? `ATR ${m.medAtr4hPct!.toFixed(2)}% · β ${m.betaToBtc4h!.toFixed(2)}`
+                              : t('180d 窗口预热中…', '180d warming up…')}
+                          </span>
+                          {m.evaluatedAtMs && (
+                            <small className="strategy-meta-sub mono">
+                              {t(`${m.rollingWindowDays ?? 180}d 截至 `, `${m.rollingWindowDays ?? 180}d @ `)}
+                              {fmtDateTime(m.evaluatedAtMs)}
+                            </small>
+                          )}
+                          {m.driftDetected && (
+                            <span className="drift-pill" title={t(m.driftNoteZh ?? '', m.driftNoteEn ?? '')}>
+                              <AlertTriangle size={11} aria-hidden="true" />
+                              {t(m.driftNoteZh ?? '180d 波动漂移', m.driftNoteEn ?? '180d drift')}
+                            </span>
+                          )}
+                        </div>
                       </td>
-                      <td className="mono positive">
-                        {effectiveCodes.length > 0 ? effectiveCodes.map((s) => strategyShortCode(s)).join(' + ') : t('休眠', 'Off')}
+                      <td>
+                        <div className="strategy-bt-cell mono">
+                          <span>{item.recommendedStrategies.map((s) => strategyShortCode(s)).join('·')}</span>
+                          {item.bannedStrategies.length > 0 && (
+                            <small className="negative">
+                              {t('禁 ', 'Ban ')}
+                              {item.bannedStrategies.map((s) => strategyShortCode(s)).join('·')}
+                            </small>
+                          )}
+                        </div>
+                      </td>
+                      <td>
+                        {!symOn ? (
+                          <span className="mono strategy-meta-sub">{t('休眠', 'Off')}</span>
+                        ) : (
+                          <div className="strategy-chip-row">
+                            {ORDERED_STRATEGIES.filter((s) => draftEnabled.includes(s)).map((sid) => {
+                              const active = effectiveCodes.includes(sid);
+                              const banned = item.bannedStrategies.includes(sid);
+                              return (
+                                <button
+                                  key={sid}
+                                  type="button"
+                                  disabled={disabled}
+                                  className={`strategy-chip mono ${active ? 'on' : ''} ${banned ? 'banned' : ''}`}
+                                  title={
+                                    banned
+                                      ? t('历史实证该分型禁用此策略（点击可强制手工覆写）', 'Empirically banned for this archetype (click to override)')
+                                      : t('点击切换该币此策略', 'Click to toggle strategy for this coin')
+                                  }
+                                  onClick={() => toggleSymbolStrategyDraft(item.symbol, sid, autoCodes)}
+                                >
+                                  {strategyShortCode(sid)}
+                                </button>
+                              );
+                            })}
+                            {manualOverride && manualOverride.length > 0 && (
+                              <button
+                                type="button"
+                                className="strategy-chip-reset"
+                                disabled={disabled}
+                                title={t('恢复按分型自动推荐', 'Reset to automatic routing')}
+                                onClick={() => resetSymbolStrategyOverride(item.symbol)}
+                              >
+                                <RotateCcw size={11} aria-hidden="true" />
+                                {t('自动', 'Auto')}
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </td>
                     </tr>
                   );
@@ -377,6 +534,20 @@ export default function StrategyHubTab({ client, busy, onSaveStrategies }: Props
             </tbody>
           </table>
         </div>
+        {dirty && (
+          <div className="strategy-save-bar">
+            <span>{t('单币开关或策略覆写尚未保存，点击右侧按钮立即应用。', 'Unsaved per-coin changes — click Apply to save.')}</span>
+            <button
+              type="button"
+              className="live-btn primary"
+              disabled={disabled}
+              onClick={() => void handleSave()}
+            >
+              <CheckCircle2 size={14} />
+              {saving ? t('保存中…', 'Saving…') : t('保存矩阵变更', 'Save Matrix Changes')}
+            </button>
+          </div>
+        )}
       </section>
     </div>
   );

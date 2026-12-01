@@ -185,6 +185,9 @@ export const STRATEGY_PRESETS: Record<StrategyPresetId, StrategyPresetSpec> = {
   },
 };
 
+export const BASELINE_CALIBRATED_DATE = '2026-12-01';
+export const BASELINE_WINDOW_LABEL = '2021-12 ~ 2026-11 (5年)';
+
 export interface ArchetypeMetrics {
   archetype: CoinArchetype;
   labelZh: string;
@@ -192,10 +195,33 @@ export interface ArchetypeMetrics {
   medAtr4hPct: number | null;
   vr12_4h: number | null;
   vr24_4h: number | null;
+  /** 近 60 天 4h 方差比：仅用于聚合「全市场宏观震荡度」，绝不用于单个币种分型切换（统计标准误过高）。 */
+  vr12_60d: number | null;
   betaToBtc4h: number | null;
   source: 'LIVE_ROLLING' | 'EMPIRICAL_BASELINE';
+  baselineCalibratedDate: string;
+  baselineWindowLabel: string;
+  rollingWindowDays: number | null;
+  evaluatedAtMs: number | null;
+  /** 基于高持续性 180d 滚动指标（ATR4h% r=0.73, Beta r=0.72）计算出的参考分型。 */
+  rollingSuggestedArchetype: CoinArchetype | null;
+  driftDetected: boolean;
+  driftNoteZh: string | null;
+  driftNoteEn: string | null;
   reasonZh: string;
   reasonEn: string;
+}
+
+export interface MacroRegimeView {
+  regime: 'MACRO_CHOP' | 'MACRO_NEUTRAL' | 'MACRO_TREND' | 'WARMING_UP';
+  asOfMs: number | null;
+  sampleCoins: number;
+  medianVr12_60d: number | null;
+  medianAtr4hPct_180d: number | null;
+  labelZh: string;
+  labelEn: string;
+  noteZh: string;
+  noteEn: string;
 }
 
 export const EMPIRICAL_ARCHETYPE_BASELINE: Record<string, CoinArchetype> = {
@@ -272,13 +298,67 @@ function varianceRatio(logRets: readonly number[], q: number): number {
 }
 
 /**
- * 依据 4h 收盘序列动态计算微观结构分型；当历史样本不足（< 220 根 4h）时，
- * 回退至 24 币实证基线表（确保冷启动稳定不抖动）。
+ * 依据高持续性 180 天滚动指标（medAtr4hPct r=0.73、Beta r=0.72）评估参考波动/弹性分型，
+ * 严禁使用 60 天单币 VR12/VR24（Lo & MacKinlay 标准误 ~0.20~0.29，跨期相关性 -0.028）误切分型。
+ */
+function suggestArchetypeFromPersistentMetrics(medAtr4hPct: number, beta: number): CoinArchetype {
+  if (medAtr4hPct >= 2.95 || beta >= 1.42) return 'C_HIGHVOL_BETA';
+  if (medAtr4hPct <= 1.65 && beta <= 0.9) return 'D_MEAN_REVERT';
+  if (medAtr4hPct <= 2.35 && beta <= 1.22) return 'A_MAJOR_TREND';
+  return 'B_TREND_ALT';
+}
+
+function evaluateDrift(
+  active: CoinArchetype,
+  suggested: CoinArchetype,
+  medAtr4hPct: number,
+  beta: number,
+  windowDays: number,
+): { driftDetected: boolean; driftNoteZh: string | null; driftNoteEn: string | null } {
+  if (active === suggested) {
+    return { driftDetected: false, driftNoteZh: null, driftNoteEn: null };
+  }
+  const metricsStr = `ATR4h=${medAtr4hPct.toFixed(2)}%, Beta=${beta.toFixed(2)}`;
+  if ((active === 'A_MAJOR_TREND' || active === 'B_TREND_ALT') && suggested === 'C_HIGHVOL_BETA') {
+    return {
+      driftDetected: true,
+      driftNoteZh: `近${windowDays}天升入C类高波区（${metricsStr}），建议复核是否暂停P1回踩`,
+      driftNoteEn: `${windowDays}d shifted to C high-vol (${metricsStr}); review disabling P1`,
+    };
+  }
+  if (active === 'C_HIGHVOL_BETA' && (suggested === 'A_MAJOR_TREND' || suggested === 'D_MEAN_REVERT')) {
+    return {
+      driftDetected: true,
+      driftNoteZh: `近${windowDays}天波动明显降温（${metricsStr}），可复核是否降低高波权重或启用P1`,
+      driftNoteEn: `${windowDays}d vol cooled (${metricsStr}); review enabling P1`,
+    };
+  }
+  if (active === 'B_TREND_ALT' && (suggested === 'A_MAJOR_TREND' || suggested === 'D_MEAN_REVERT') && medAtr4hPct <= 2.0 && beta <= 1.22) {
+    return {
+      driftDetected: true,
+      driftNoteZh: `近${windowDays}天降温至大盘稳健区（${metricsStr}），建议复核是否暂停F1轻仓`,
+      driftNoteEn: `${windowDays}d cooled to A-tier (${metricsStr}); review disabling F1`,
+    };
+  }
+  if (active === 'D_MEAN_REVERT' && (suggested === 'C_HIGHVOL_BETA' || (suggested === 'B_TREND_ALT' && medAtr4hPct >= 2.5 && beta >= 1.3))) {
+    return {
+      driftDetected: true,
+      driftNoteZh: `近${windowDays}天波动与Beta显著抬升（${metricsStr}），建议复核是否放开趋势策略`,
+      driftNoteEn: `${windowDays}d vol/beta rose (${metricsStr}); review trend strategies`,
+    };
+  }
+  return { driftDetected: false, driftNoteZh: null, driftNoteEn: null };
+}
+
+/**
+ * 依据 4h 收盘序列动态计算 180 天稳定微观结构指标（ATR4h% + Beta）与 60 天宏观 VR12；
+ * 当历史样本不足（< 220 根 4h）时，回退至 24 币实证基线表（确保冷启动稳定不抖动）。
  */
 export function classifyCoinArchetypeFrom4h(
   symbol: string,
   candles4h: readonly Kline[],
   btcCandles4h?: readonly Kline[],
+  nowMs = Date.now(),
 ): ArchetypeMetrics {
   const closed = candles4h.filter((b) => b.closed).sort((a, b) => a.time - b.time);
   const baseline = EMPIRICAL_ARCHETYPE_BASELINE[symbol];
@@ -292,25 +372,37 @@ export function classifyCoinArchetypeFrom4h(
       medAtr4hPct: null,
       vr12_4h: null,
       vr24_4h: null,
+      vr12_60d: null,
       betaToBtc4h: null,
       source: 'EMPIRICAL_BASELINE',
-      reasonZh: '基于 5 年实证基线分型（滚动窗口预热中）',
-      reasonEn: 'Empirical 5y baseline archetype (rolling window warming up)',
+      baselineCalibratedDate: BASELINE_CALIBRATED_DATE,
+      baselineWindowLabel: BASELINE_WINDOW_LABEL,
+      rollingWindowDays: null,
+      evaluatedAtMs: null,
+      rollingSuggestedArchetype: null,
+      driftDetected: false,
+      driftNoteZh: null,
+      driftNoteEn: null,
+      reasonZh: `5年实证基线（标定 ${BASELINE_CALIBRATED_DATE}，180d 滚动窗口预热中）`,
+      reasonEn: `5y empirical baseline (${BASELINE_CALIBRATED_DATE}, 180d rolling warming up)`,
     };
   }
 
+  // 取最近最多 1080 根 4h K 线（180 天）计算高持续性指标 ATR4h% & Beta
+  const window180 = closed.slice(-1080);
+  const rollingWindowDays = Math.max(1, Math.round(window180.length / 6));
   const logRets: number[] = [];
-  for (let i = 1; i < closed.length; i++) {
-    const prev = closed[i - 1]!.close;
-    const curr = closed[i]!.close;
+  for (let i = 1; i < window180.length; i++) {
+    const prev = window180[i - 1]!.close;
+    const curr = window180[i]!.close;
     if (prev > 0 && curr > 0) logRets.push(Math.log(curr / prev));
   }
 
-  const atrArr = wilderAtr14(closed);
+  const atrArr = wilderAtr14(window180);
   const atrPcts: number[] = [];
-  for (let i = 30; i < closed.length; i += 2) {
+  for (let i = 30; i < window180.length; i += 2) {
     const atr = atrArr[i];
-    const close = closed[i]!.close;
+    const close = window180[i]!.close;
     if (atr !== undefined && Number.isFinite(atr) && atr > 0 && close > 0) {
       atrPcts.push((atr / close) * 100);
     }
@@ -318,6 +410,8 @@ export function classifyCoinArchetypeFrom4h(
   const medAtr4hPct = Number(median(atrPcts).toFixed(3));
   const vr12 = Number(varianceRatio(logRets, 12).toFixed(3));
   const vr24 = Number(varianceRatio(logRets, 24).toFixed(3));
+  const recent60Rets = logRets.slice(-360);
+  const vr12_60d = recent60Rets.length >= 120 ? Number(varianceRatio(recent60Rets, 12).toFixed(3)) : vr12;
 
   let beta = symbol === 'BTCUSDT' ? 1.0 : 1.15;
   if (symbol !== 'BTCUSDT' && btcCandles4h && btcCandles4h.length >= 100) {
@@ -330,11 +424,11 @@ export function classifyCoinArchetypeFrom4h(
     }
     const xs: number[] = [];
     const ys: number[] = [];
-    for (let i = 1; i < closed.length; i++) {
-      const bx = btcMap.get(closed[i]!.time);
+    for (let i = 1; i < window180.length; i++) {
+      const bx = btcMap.get(window180[i]!.time);
       if (bx === undefined) continue;
-      const p = closed[i - 1]!.close;
-      const c = closed[i]!.close;
+      const p = window180[i - 1]!.close;
+      const c = window180[i]!.close;
       if (p > 0 && c > 0) {
         xs.push(bx);
         ys.push(Math.log(c / p));
@@ -353,20 +447,11 @@ export function classifyCoinArchetypeFrom4h(
     }
   }
 
-  // 对已知 24 币保持 5 年长周期稳态分型优先，避免短窗口 10 天波动导致分型反复横跳；
-  // 未知新币完全按滚动微观结构阈值自动判定。
-  let arch: CoinArchetype;
-  if (baseline) {
-    arch = baseline;
-  } else if (vr12 < 0.935 && vr24 < 0.97) {
-    arch = 'D_MEAN_REVERT';
-  } else if (medAtr4hPct >= 2.95 || beta >= 1.42) {
-    arch = 'C_HIGHVOL_BETA';
-  } else if (medAtr4hPct <= 2.35 && beta <= 1.22) {
-    arch = 'A_MAJOR_TREND';
-  } else {
-    arch = 'B_TREND_ALT';
-  }
+  const rollingSuggested = suggestArchetypeFromPersistentMetrics(medAtr4hPct, beta);
+  // 已知 24 币保持 5 年实证基线运行（同时向 UI 暴露 180d 漂移预警，由人工复核或单币覆写）；
+  // 未知新币按 180d 高持续性 ATR%/Beta 自动分型（彻底弃用噪声极大的 60d 单币 VR12）。
+  const arch: CoinArchetype = baseline ?? rollingSuggested;
+  const drift = evaluateDrift(arch, rollingSuggested, medAtr4hPct, beta, rollingWindowDays);
 
   const lbl = archetypeLabels(arch);
   return {
@@ -376,10 +461,86 @@ export function classifyCoinArchetypeFrom4h(
     medAtr4hPct,
     vr12_4h: vr12,
     vr24_4h: vr24,
+    vr12_60d,
     betaToBtc4h: beta,
     source: baseline ? 'EMPIRICAL_BASELINE' : 'LIVE_ROLLING',
-    reasonZh: `ATR4h=${medAtr4hPct.toFixed(2)}% · VR12=${vr12.toFixed(2)} · Beta=${beta.toFixed(2)}`,
-    reasonEn: `ATR4h=${medAtr4hPct.toFixed(2)}% · VR12=${vr12.toFixed(2)} · Beta=${beta.toFixed(2)}`,
+    baselineCalibratedDate: BASELINE_CALIBRATED_DATE,
+    baselineWindowLabel: BASELINE_WINDOW_LABEL,
+    rollingWindowDays,
+    evaluatedAtMs: nowMs,
+    rollingSuggestedArchetype: rollingSuggested,
+    driftDetected: drift.driftDetected,
+    driftNoteZh: drift.driftNoteZh,
+    driftNoteEn: drift.driftNoteEn,
+    reasonZh: `${rollingWindowDays}d 实测 ATR4h=${medAtr4hPct.toFixed(2)}% · Beta=${beta.toFixed(2)}`,
+    reasonEn: `${rollingWindowDays}d live ATR4h=${medAtr4hPct.toFixed(2)}% · Beta=${beta.toFixed(2)}`,
+  };
+}
+
+/** 聚合全部监控币种的近 60 天横截面中位 VR12 与 180 天中位 ATR%，展示宏观市场状态而不污染个币分型。 */
+export function computeMacroMarketRegime(items: readonly { metrics: ArchetypeMetrics }[]): MacroRegimeView {
+  const vr60List: number[] = [];
+  const atrList: number[] = [];
+  let latestMs: number | null = null;
+  for (const item of items) {
+    const m = item.metrics;
+    if (m.vr12_60d !== null && Number.isFinite(m.vr12_60d)) vr60List.push(m.vr12_60d);
+    if (m.medAtr4hPct !== null && Number.isFinite(m.medAtr4hPct)) atrList.push(m.medAtr4hPct);
+    if (m.evaluatedAtMs !== null && (latestMs === null || m.evaluatedAtMs > latestMs)) {
+      latestMs = m.evaluatedAtMs;
+    }
+  }
+  if (vr60List.length < 3) {
+    return {
+      regime: 'WARMING_UP',
+      asOfMs: latestMs,
+      sampleCoins: vr60List.length,
+      medianVr12_60d: null,
+      medianAtr4hPct_180d: atrList.length > 0 ? Number(median(atrList).toFixed(2)) : null,
+      labelZh: '宏观状态预热中',
+      labelEn: 'Macro regime warming up',
+      noteZh: '等待首次 4h 历史窗口拉取完成后展示全市场 60d 中位 VR12',
+      noteEn: 'Waiting for initial 4h rolling history warmup',
+    };
+  }
+  const medVr = Number(median(vr60List).toFixed(3));
+  const medAtr = atrList.length > 0 ? Number(median(atrList).toFixed(2)) : null;
+  if (medVr < 0.88) {
+    return {
+      regime: 'MACRO_CHOP',
+      asOfMs: latestMs,
+      sampleCoins: vr60List.length,
+      medianVr12_60d: medVr,
+      medianAtr4hPct_180d: medAtr,
+      labelZh: '宏观震荡期',
+      labelEn: 'Macro Chop Regime',
+      noteZh: `全市场 ${vr60List.length} 币近 60d 中位 VR12=${medVr.toFixed(2)}（<0.88），属系统性震荡；仅作环境提示，不误改个币基因分型`,
+      noteEn: `60d cross-sectional median VR12=${medVr.toFixed(2)} across ${vr60List.length} coins (systemic chop; does not overwrite coin DNA)`,
+    };
+  }
+  if (medVr > 1.08) {
+    return {
+      regime: 'MACRO_TREND',
+      asOfMs: latestMs,
+      sampleCoins: vr60List.length,
+      medianVr12_60d: medVr,
+      medianAtr4hPct_180d: medAtr,
+      labelZh: '宏观趋势期',
+      labelEn: 'Macro Trend Regime',
+      noteZh: `全市场 ${vr60List.length} 币近 60d 中位 VR12=${medVr.toFixed(2)}（>1.08），趋势延续性偏强`,
+      noteEn: `60d cross-sectional median VR12=${medVr.toFixed(2)} across ${vr60List.length} coins (strong trend persistence)`,
+    };
+  }
+  return {
+    regime: 'MACRO_NEUTRAL',
+    asOfMs: latestMs,
+    sampleCoins: vr60List.length,
+    medianVr12_60d: medVr,
+    medianAtr4hPct_180d: medAtr,
+    labelZh: '宏观中性期',
+    labelEn: 'Macro Neutral Regime',
+    noteZh: `全市场 ${vr60List.length} 币近 60d 中位 VR12=${medVr.toFixed(2)}，趋势与震荡处于均衡区间`,
+    noteEn: `60d cross-sectional median VR12=${medVr.toFixed(2)} across ${vr60List.length} coins (balanced regime)`,
   };
 }
 

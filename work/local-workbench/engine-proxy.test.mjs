@@ -222,3 +222,59 @@ test('offline snapshot: TRAILING_ONLY 暴露 tpMode 且优先选中活跃止损�
   assert.equal(snapshot.positions[0].protection.stopLoss.clientOrderId, 'tw_ETH_SLR1');
   assert.equal(snapshot.positions[0].protection.stopLoss.status, 'NEW');
 });
+
+test('offline snapshot: chan_trend_c1_4h 暴露 stopDriver / initialStop / divergenceTrimDone', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-offline-c1-'));
+  const dbPath = path.join(tmp, 'ledger.sqlite');
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE runtime_status (id INTEGER PRIMARY KEY, mode TEXT, base_url TEXT, phase TEXT,
+        last_event_loop_tick_at_ms INTEGER, last_loop_tick_at_ms INTEGER, last_market_data_at_ms INTEGER,
+        last_scan_started_ms INTEGER, last_scan_finished_ms INTEGER, last_scan_outcome TEXT, last_error TEXT);
+      CREATE TABLE engine_health (id INTEGER PRIMARY KEY, feed_status TEXT, reconcile_status TEXT, last_scan_ms INTEGER,
+        last_reconcile_ms INTEGER, last_error TEXT, manual_pause INTEGER, pause_reason TEXT);
+      CREATE TABLE risk_daily_state (trade_date_utc TEXT PRIMARY KEY, start_equity_usd REAL, realized_pnl_usd REAL,
+        consecutive_losses INTEGER, cooldown_until_ms INTEGER, daily_tripped INTEGER, global_killed INTEGER,
+        trip_reason TEXT, updated_at_ms INTEGER);
+      CREATE TABLE last_exchange_snapshot (id INTEGER PRIMARY KEY, snapshot_json TEXT, captured_at_ms INTEGER);
+      CREATE TABLE trade_intents (id INTEGER PRIMARY KEY, decision_id INTEGER, symbol TEXT, side TEXT, state TEXT,
+        planned_stop REAL, initial_stop REAL, divergence_trim_done INTEGER, stop_driver TEXT);
+      CREATE TABLE broker_orders (id INTEGER PRIMARY KEY, intent_id INTEGER, role TEXT, client_order_id TEXT,
+        exchange_order_id TEXT, status TEXT, qty REAL, stop_price REAL, working_type TEXT);
+      CREATE TABLE reconcile_reports (id INTEGER PRIMARY KEY, trigger TEXT, started_at_ms INTEGER, finished_at_ms INTEGER,
+        clean INTEGER, blocking INTEGER, issues_json TEXT, summary_json TEXT, created_at_ms INTEGER);
+      CREATE TABLE ai_decisions (id INTEGER PRIMARY KEY, trace_id TEXT, symbol TEXT, timeframe TEXT,
+        closed_bar_time_ms INTEGER, model_id TEXT, prompt_version TEXT, latency_ms INTEGER, prompt_tokens INTEGER,
+        completion_tokens INTEGER, plan_direction TEXT, plan_entry_mid REAL, plan_stop_loss REAL, plan_tp1 REAL,
+        plan_tp2 REAL, ai_action TEXT, ai_confidence REAL, ai_size_multiplier REAL, ai_tp_mode TEXT,
+        ai_risk_flags_json TEXT, ai_reasoning TEXT, final_gate_status TEXT, reject_reason TEXT, label_source TEXT,
+        net_pnl_bps REAL, max_favorable_excursion_bps REAL, max_adverse_excursion_bps REAL, settled_at_ms INTEGER,
+        created_at_ms INTEGER);
+      INSERT INTO runtime_status VALUES (1, 'LIVE', 'https://fapi.binance.com', 'IDLE', 1, 1, 1, NULL, NULL, NULL, NULL);
+      INSERT INTO engine_health VALUES (1, 'HEALTHY', 'CLEAN', 1, 1, NULL, 0, NULL);
+      INSERT INTO risk_daily_state VALUES ('2026-12-01', 221, 0, 0, 0, 0, 0, NULL, 1);
+      INSERT INTO ai_decisions VALUES (1, 'trace-c1', 'SOLUSDT', '4h', 1, 'strategy:chan_trend_c1_4h', 'p', 0, NULL, NULL, 'LONG', 150, 140, 180, NULL, 'LONG', 1, 1, 'TRAILING_ONLY', '[]', 'c1', 'EXECUTED', NULL, NULL, NULL, NULL, NULL, NULL, 1);
+      INSERT INTO trade_intents VALUES (10, 1, 'SOLUSDT', 'BUY', 'EXIT_PROTECTED', 165, 140, 1, 'POST_TRIM_TRAIL_1_8');
+      INSERT INTO broker_orders VALUES (1, 10, 'TP1', 'tw_SOL_T1', '201', 'FILLED', 0.5, 0, 'MARK_PRICE');
+      INSERT INTO broker_orders VALUES (2, 10, 'STOP_LOSS', 'tw_SOL_SLR2', '202', 'NEW', 0.5, 165, 'MARK_PRICE');
+    `);
+    db.prepare('INSERT INTO last_exchange_snapshot VALUES (1, ?, 1)').run(JSON.stringify({
+      account: { totalEquityUsd: 235, availableUsd: 160, unrealizedPnlUsd: 10 },
+      positions: [{ symbol: 'SOLUSDT', positionAmt: 0.5, entryPrice: 150, markPrice: 170, unrealizedPnl: 10, leverage: 1, marginType: 'isolated', positionSide: 'BOTH', updateTimeMs: 1 }],
+      orders: [{ clientOrderId: 'tw_SOL_SLR2', exchangeOrderId: '202', status: 'NEW', origQty: 0.5, stopPrice: 165, workingType: 'MARK_PRICE' }],
+    }));
+  } finally {
+    db.close();
+  }
+  const snapshot = readOfflineSnapshot(dbPath, {
+    strategy: 'chan_trend_c1_4h',
+    aiPolicy: 'OFF',
+    decisionPolicy: 'PLAN_FIRST',
+    scheduler: { barIntervalMs: 14_400_000 },
+  });
+  assert.equal(snapshot.engine.strategy, 'chan_trend_c1_4h');
+  assert.equal(snapshot.positions[0].protection.stopDriver, 'POST_TRIM_TRAIL_1_8');
+  assert.equal(snapshot.positions[0].protection.initialStop, 140);
+  assert.equal(snapshot.positions[0].protection.divergenceTrimDone, true);
+});

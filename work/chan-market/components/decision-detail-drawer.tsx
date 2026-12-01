@@ -50,6 +50,7 @@ function donchianSnapshot(value: unknown): DonchianSnapshot | null {
 }
 
 function sourceLabel(modelId: string, t: Translator): string {
+  if (modelId === 'strategy:chan_trend_c1_4h') return t('4h 缠论装甲趋势 C1 内核', '4h Chan-armored C1 kernel');
   if (modelId === 'strategy:donchian_trend_4h') return t('4h 趋势策略内核', '4h trend strategy kernel');
   if (modelId.startsWith('strategy:')) return t(`策略内核 · ${modelId.slice(9)}`, `Strategy kernel · ${modelId.slice(9)}`);
   if (modelId.startsWith('gray-zone:')) {
@@ -73,6 +74,9 @@ function takeProfitModeLabel(value: string | null, t: Translator): string {
 
 function eventMeta(kind: string, t: Translator): { label: string; tone: string } {
   if (kind === 'TRAILING_STOP_UPDATED') return { label: t('移动止损收紧', 'Trailing stop tightened'), tone: 'trailing' };
+  if (kind === 'PARTIAL_TRIM_EXECUTED') return { label: t('3R 笔背驰半仓锁利', '3R divergence 50% trim'), tone: 'trailing' };
+  if (kind === 'PARTIAL_TRIM_FALLBACK_TIGHTEN') return { label: t('3R 小额降级紧收止损', '3R small-size tighten fallback'), tone: 'gray-zone' };
+  if (kind === 'DONCHIAN_HALF_EXIT') return { label: t('多头半通道离场', 'Long half-channel exit'), tone: 'trailing' };
   if (kind === 'GRAY_ZONE_CHECKED') return { label: t('灰区检查', 'Gray-zone check'), tone: 'gray-zone' };
   return { label: kind, tone: '' };
 }

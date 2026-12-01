@@ -194,6 +194,9 @@ export function readOfflineSnapshot(dbPath, riskConfig) {
                 protectionStale: stopLoss !== null && stopLoss.qty > positionQty,
                 exchangeConfirmed: false,
                 tpMode: decision?.ai_tp_mode ?? null,
+                stopDriver: intent.stop_driver ?? null,
+                initialStop: intent.initial_stop ?? intent.planned_stop ?? null,
+                divergenceTrimDone: Number(intent.divergence_trim_done ?? 0) === 1,
               }
             : null,
           qtyMismatch,

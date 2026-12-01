@@ -18,6 +18,7 @@ test('ADX14 needs 28 closed candles; ATR/DI warm up earlier without reporting a 
   const bars = Array.from({ length: 35 }, (_, i) => candle(i, 100 + i));
   assert.deepEqual(evaluateMarketRegime([]), {
     version: 'wilder-adx14-v1', status: 'insufficient', state: 'transition', direction: 'neutral',
+    trendDirection: 'neutral', isHighVolBreakout: false,
     adx: null, plusDI: null, minusDI: null, atrPct: null, volatilityPercentile: null,
     volatilitySamples: 0, samples: 0, asOf: 0,
   });
@@ -171,5 +172,29 @@ test('an unrepresentable ATR percentage is insufficient rather than a false conf
   const result = evaluateMarketRegime(data);
   assert.equal(result.status, 'insufficient'); assert.equal(result.atrPct, null);
   assert.equal(result.direction, 'neutral');
+  assert.equal(result.trendDirection, 'neutral');
+  assert.equal(result.isHighVolBreakout, false);
   for (const value of [result.adx, result.plusDI, result.minusDI, result.atrPct, result.volatilityPercentile]) assert.ok(value === null || Number.isFinite(value));
+});
+
+test('high-volatility directional breakout preserves trendDirection and flags isHighVolBreakout without breaking state', () => {
+  // Strong monotonic rally with wide candles => ADX>=25 (+DI > -DI) AND atrPct >= 5% (volatile)
+  const rally = Array.from({ length: 45 }, (_, i) => {
+    const close = 100 * Math.pow(1.03, i);
+    return {
+      time: 1_700_000_000 + i * 14_400,
+      open: close * 0.96,
+      high: close * 1.05,
+      low: close * 0.94,
+      close,
+      volume: 1000,
+      closed: true,
+    };
+  });
+  const res = evaluateMarketRegime(rally);
+  assert.equal(res.status, 'ready');
+  assert.equal(res.state, 'volatile');
+  assert.equal(res.direction, 'neutral');
+  assert.equal(res.trendDirection, 'long');
+  assert.equal(res.isHighVolBreakout, true);
 });

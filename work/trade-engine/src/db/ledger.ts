@@ -194,6 +194,8 @@ export interface IntentInsert {
   plannedEntry: number;
   plannedQty: number;
   plannedStop: number;
+  initialStop?: number | null;
+  stopDriver?: string | null;
   plannedTp1: number;
   plannedTp2?: number | null;
   riskUsd: number;
@@ -213,6 +215,9 @@ export interface IntentRow {
   net_filled_qty: number;
   avg_entry_price: number | null;
   planned_stop: number;
+  initial_stop?: number | null;
+  divergence_trim_done?: number;
+  stop_driver?: string | null;
   planned_tp1: number;
   planned_tp2: number | null;
   risk_usd: number;
@@ -231,8 +236,8 @@ export function insertIntent(db: Db, input: IntentInsert): number | null {
   const result = db.run(
     `INSERT INTO trade_intents
       (decision_id, mode, client_order_id, symbol, side, planned_entry, planned_qty, net_filled_qty,
-       avg_entry_price, planned_stop, planned_tp1, planned_tp2, risk_usd, state, created_at_ms, updated_at_ms)
-     VALUES (?,?,?,?,?,?,?,0,NULL,?,?,?,?,?,?,?)`,
+       avg_entry_price, planned_stop, initial_stop, divergence_trim_done, stop_driver, planned_tp1, planned_tp2, risk_usd, state, created_at_ms, updated_at_ms)
+     VALUES (?,?,?,?,?,?,?,0,NULL,?,?,0,?,?,?,?,?,?,?)`,
     [
       input.decisionId,
       input.mode,
@@ -242,6 +247,8 @@ export function insertIntent(db: Db, input: IntentInsert): number | null {
       input.plannedEntry,
       input.plannedQty,
       input.plannedStop,
+      input.initialStop ?? input.plannedStop,
+      nz(input.stopDriver ?? 'INITIAL'),
       input.plannedTp1,
       nz(input.plannedTp2),
       input.riskUsd,
@@ -266,6 +273,9 @@ export interface IntentPatch {
   netFilledQty?: number;
   avgEntryPrice?: number | null;
   plannedStop?: number;
+  initialStop?: number | null;
+  divergenceTrimDone?: boolean;
+  stopDriver?: string | null;
   realizedPnlUsd?: number | null;
   realizedFeeUsd?: number | null;
   realizedFundingUsd?: number | null;
@@ -283,6 +293,9 @@ export function updateIntent(db: Db, id: number, patch: IntentPatch, nowMs: numb
   if (patch.netFilledQty !== undefined) push('net_filled_qty', patch.netFilledQty);
   if (patch.avgEntryPrice !== undefined) push('avg_entry_price', nz(patch.avgEntryPrice));
   if (patch.plannedStop !== undefined) push('planned_stop', patch.plannedStop);
+  if (patch.initialStop !== undefined) push('initial_stop', nz(patch.initialStop));
+  if (patch.divergenceTrimDone !== undefined) push('divergence_trim_done', patch.divergenceTrimDone ? 1 : 0);
+  if (patch.stopDriver !== undefined) push('stop_driver', nz(patch.stopDriver));
   if (patch.realizedPnlUsd !== undefined) push('realized_pnl_usd', nz(patch.realizedPnlUsd));
   if (patch.realizedFeeUsd !== undefined) push('realized_fee_usd', nz(patch.realizedFeeUsd));
   if (patch.realizedFundingUsd !== undefined) push('realized_funding_usd', nz(patch.realizedFundingUsd));

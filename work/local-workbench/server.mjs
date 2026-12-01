@@ -134,7 +134,7 @@ const server=http.createServer(async(req,res)=>{
     if(!info.isFile())return json(res,404,{error:'Not found'});
     const type=mime[extname(asset)];
     if(!type)return json(res,404,{error:'Not found'});
-    res.writeHead(200,{'Content-Type':type,'Content-Length':info.size,'Cache-Control':'no-cache'});
+    res.writeHead(200,{'Content-Type':type,'Content-Length':info.size,'Cache-Control':'no-store'});
     res.end(req.method==='HEAD'?undefined:await readFile(asset));
   }catch(error){
     if(error?.code==='ENOENT')return json(res,404,{error:'Not found'});

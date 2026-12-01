@@ -129,3 +129,63 @@
 }
 .source-quote-line {display:flex; flex-wrap:wrap; align-items:baseline; gap:.25rem 1rem; padding:.35rem 1rem; color:var(--chart-ink); background:var(--chart-paper); font-size:.875rem; font-variant-numeric:tabular-nums;}
 .source-quote-line time {color:var(--chart-muted);}
+
+
+/* C1 四灯场景诊断条 */
+.chan-strategy-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  border-radius: 6px;
+  border: 1px solid var(--chart-line);
+  background: color-mix(in srgb, var(--chart-paper) 92%, var(--chart-ink) 8%);
+  font-size: 12px;
+  line-height: 1.3;
+}
+.chan-bar-title {
+  font-weight: 700;
+  color: var(--chart-ink);
+  margin-right: 4px;
+}
+.chan-light {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--chart-line);
+  color: var(--chart-ink);
+  background: var(--chart-paper);
+}
+.chan-light i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--chart-muted);
+  display: inline-block;
+}
+.chan-light.long {
+  border-color: color-mix(in srgb, var(--chart-long) 55%, transparent);
+  color: var(--chart-long);
+}
+.chan-light.long i { background: var(--chart-long); }
+.chan-light.short {
+  border-color: color-mix(in srgb, var(--chart-short) 55%, transparent);
+  color: var(--chart-short);
+}
+.chan-light.short i { background: var(--chart-short); }
+.chan-light.bad {
+  border-color: color-mix(in srgb, var(--chart-stop) 60%, transparent);
+  color: var(--chart-stop);
+}
+.chan-light.bad i { background: var(--chart-stop); }
+.chan-light.highlight {
+  font-weight: 700;
+  background: color-mix(in srgb, var(--chart-long) 14%, var(--chart-paper));
+}
+.chan-light.highlight.short {
+  background: color-mix(in srgb, var(--chart-short) 14%, var(--chart-paper));
+}

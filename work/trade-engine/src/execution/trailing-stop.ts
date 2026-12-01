@@ -1,9 +1,9 @@
 /**
- * 无裸奔移动止损管理器（0 ms 裸奔不变量）。
+ * 无裸奔移动止损与减仓缩量管理器（0 ms 裸奔不变量）。
  *
  * 严格顺序：
  *   1. 按交易所 tickSize 保守规整新止损价（roundStopForSide）；
- *   2. 校验严格有利收紧，且未穿越当前标记价（LONG < markPrice，SHORT > markPrice）；
+ *   2. 校验严格有利收紧（或减仓后的同价/更紧缩量替换），且未穿越当前标记价（LONG < markPrice，SHORT > markPrice）；
  *   3. 先挂新 STOP_MARKET 单（使用 _SLR{rev} 序号），确认创建成功后才撤销旧 STOP_LOSS 挂单；
  *   4. 新止损挂出失败时绝不撤销旧止损单，保持原保护有效并记录告警。
  */
@@ -48,6 +48,25 @@ export interface RatchetTrailingStopInput {
   alert?: (level: 'INFO' | 'WARN' | 'CRITICAL', title: string, detail: string) => void | Promise<void>;
 }
 
+export interface ApplyProtectiveStopUpdateInput {
+  db: Db;
+  broker: BrokerAdapter;
+  intent: IntentRow;
+  candidateStop: number;
+  stopDriver?: string | null;
+  allowSamePriceResize?: boolean;
+  extremePrice?: number | null;
+  atr14?: number | null;
+  markPrice: number;
+  positionQty: number;
+  filters: ExchangeSymbolFilters;
+  workingType?: WorkingType;
+  traceId?: string;
+  nowMs?: number;
+  logger?: (line: string) => void;
+  alert?: (level: 'INFO' | 'WARN' | 'CRITICAL', title: string, detail: string) => void | Promise<void>;
+}
+
 export interface RatchetTrailingStopOutcome {
   status: 'UPDATED' | 'UNCHANGED' | 'SKIPPED' | 'FAILED';
   previousStop: number;
@@ -58,7 +77,9 @@ export interface RatchetTrailingStopOutcome {
   reason: string;
 }
 
-export async function ratchetTrailingStop(input: RatchetTrailingStopInput): Promise<RatchetTrailingStopOutcome> {
+export async function applyProtectiveStopUpdate(
+  input: ApplyProtectiveStopUpdateInput,
+): Promise<RatchetTrailingStopOutcome> {
   const { db, broker, intent, filters } = input;
   const nowMs = input.nowMs ?? Date.now();
   const log = input.logger ?? (() => {});
@@ -99,18 +120,7 @@ export async function ratchetTrailingStop(input: RatchetTrailingStopInput): Prom
       reason: 'INVALID_MARK_PRICE',
     };
   }
-
-  const direction: 'LONG' | 'SHORT' = intent.side === 'BUY' ? 'LONG' : 'SHORT';
-  const chandelier = computeChandelierStop({
-    direction,
-    currentStop: previousStop,
-    candles4h: input.candles4h,
-    entryTimeMs: input.entryTimeMs,
-    closedBarTimeMs: input.closedBarTimeMs,
-    trailAtr: input.trailAtr,
-  });
-
-  if (!chandelier || !chandelier.changed) {
+  if (!Number.isFinite(input.candidateStop) || !(input.candidateStop > 0)) {
     return {
       status: 'UNCHANGED',
       previousStop,
@@ -118,22 +128,35 @@ export async function ratchetTrailingStop(input: RatchetTrailingStopInput): Prom
       clientOrderId: null,
       exchangeOrderId: null,
       cancelledOldIds: [],
-      reason: chandelier ? 'NO_FAVORABLE_MOVE' : 'CHANDELIER_UNAVAILABLE',
+      reason: 'INVALID_CANDIDATE_STOP',
     };
   }
 
-  const roundedNew = roundStopForSide(direction, chandelier.nextStop, filters.tickSize);
+  const direction: 'LONG' | 'SHORT' = intent.side === 'BUY' ? 'LONG' : 'SHORT';
+  const clampedRaw =
+    direction === 'LONG'
+      ? Math.max(previousStop, input.candidateStop)
+      : Math.min(previousStop, input.candidateStop);
+  let roundedNew = roundStopForSide(direction, clampedRaw, filters.tickSize);
   const strictlyTighter = direction === 'LONG' ? roundedNew > previousStop : roundedNew < previousStop;
+
   if (!strictlyTighter) {
-    return {
-      status: 'UNCHANGED',
-      previousStop,
-      nextStop: roundedNew,
-      clientOrderId: null,
-      exchangeOrderId: null,
-      cancelledOldIds: [],
-      reason: 'ROUNDED_NO_TIGHTENING',
-    };
+    if (!input.allowSamePriceResize) {
+      return {
+        status: 'UNCHANGED',
+        previousStop,
+        nextStop: roundedNew,
+        clientOrderId: null,
+        exchangeOrderId: null,
+        cancelledOldIds: [],
+        reason: 'ROUNDED_NO_TIGHTENING',
+      };
+    }
+    // 减仓缩量重挂：禁止放宽原止损，沿用原止损价（规整至 tickSize）
+    roundedNew = roundStopForSide(direction, previousStop, filters.tickSize);
+    if (direction === 'LONG' ? roundedNew < previousStop : roundedNew > previousStop) {
+      roundedNew = previousStop;
+    }
   }
 
   const crossesMark = direction === 'LONG' ? roundedNew >= input.markPrice : roundedNew <= input.markPrice;
@@ -187,7 +210,7 @@ export async function ratchetTrailingStop(input: RatchetTrailingStopInput): Prom
   }
 
   if (!placed) {
-    const detail = `${intent.symbol} ${direction} 新止损 ${newClientOrderId}@${roundedNew} 创建失败（保留原止损 ${previousStop}）: ${createErrorMessage ?? 'unknown'}`;
+    const detail = `${intent.symbol} ${direction} 新止损 ${newClientOrderId}@${roundedNew} qty=${input.positionQty} 创建失败（保留原止损 ${previousStop}）: ${createErrorMessage ?? 'unknown'}`;
     log(`[trailing] ${detail}`);
     await alert('WARN', `移动止损挂单失败 ${intent.symbol}`, detail);
     return {
@@ -251,7 +274,15 @@ export async function ratchetTrailingStop(input: RatchetTrailingStopInput): Prom
     }
   }
 
-  updateIntent(db, intent.id, { plannedStop: roundedNew }, nowMs);
+  updateIntent(
+    db,
+    intent.id,
+    {
+      plannedStop: roundedNew,
+      ...(input.stopDriver !== undefined ? { stopDriver: input.stopDriver } : {}),
+    },
+    nowMs,
+  );
   insertEngineEvent(db, {
     atMs: nowMs,
     traceId: input.traceId ?? systemTraceId('TRAILING_STOP', nowMs),
@@ -263,9 +294,12 @@ export async function ratchetTrailingStop(input: RatchetTrailingStopInput): Prom
       direction,
       previousStop,
       nextStop: roundedNew,
-      rawNextStop: chandelier.nextStop,
-      extremePrice: chandelier.extremePrice,
-      atr14: chandelier.atr14,
+      rawNextStop: clampedRaw,
+      positionQty: input.positionQty,
+      stopDriver: input.stopDriver ?? null,
+      resized: Boolean(input.allowSamePriceResize && !strictlyTighter),
+      extremePrice: input.extremePrice ?? null,
+      atr14: input.atr14 ?? null,
       newClientOrderId,
       exchangeOrderId: placed.exchangeOrderId,
       cancelledOldIds,
@@ -274,7 +308,7 @@ export async function ratchetTrailingStop(input: RatchetTrailingStopInput): Prom
   });
 
   log(
-    `[trailing] ${intent.symbol} ${direction} 移动止损收紧 ${previousStop} → ${roundedNew} (new=${newClientOrderId}, cancelled=${cancelledOldIds.join(',') || 'none'})`,
+    `[trailing] ${intent.symbol} ${direction} 保护止损更新 ${previousStop} → ${roundedNew} qty=${input.positionQty} driver=${input.stopDriver ?? '-'} (new=${newClientOrderId}, cancelled=${cancelledOldIds.join(',') || 'none'})`,
   );
 
   return {
@@ -284,8 +318,84 @@ export async function ratchetTrailingStop(input: RatchetTrailingStopInput): Prom
     clientOrderId: newClientOrderId,
     exchangeOrderId: placed.exchangeOrderId,
     cancelledOldIds,
-    reason: 'TRAILING_STOP_UPDATED',
+    reason: input.allowSamePriceResize && !strictlyTighter ? 'STOP_RESIZED_AFTER_TRIM' : 'TRAILING_STOP_UPDATED',
   };
+}
+
+export async function ratchetTrailingStop(input: RatchetTrailingStopInput): Promise<RatchetTrailingStopOutcome> {
+  const previousStop = input.intent.planned_stop;
+  if (input.intent.state !== 'EXIT_PROTECTED') {
+    return {
+      status: 'SKIPPED',
+      previousStop,
+      nextStop: null,
+      clientOrderId: null,
+      exchangeOrderId: null,
+      cancelledOldIds: [],
+      reason: `NOT_EXIT_PROTECTED(${input.intent.state})`,
+    };
+  }
+  if (!(input.positionQty > 0)) {
+    return {
+      status: 'SKIPPED',
+      previousStop,
+      nextStop: null,
+      clientOrderId: null,
+      exchangeOrderId: null,
+      cancelledOldIds: [],
+      reason: 'NO_POSITION',
+    };
+  }
+  if (!Number.isFinite(input.markPrice) || !(input.markPrice > 0)) {
+    return {
+      status: 'SKIPPED',
+      previousStop,
+      nextStop: null,
+      clientOrderId: null,
+      exchangeOrderId: null,
+      cancelledOldIds: [],
+      reason: 'INVALID_MARK_PRICE',
+    };
+  }
+
+  const direction: 'LONG' | 'SHORT' = input.intent.side === 'BUY' ? 'LONG' : 'SHORT';
+  const chandelier = computeChandelierStop({
+    direction,
+    currentStop: previousStop,
+    candles4h: input.candles4h,
+    entryTimeMs: input.entryTimeMs,
+    closedBarTimeMs: input.closedBarTimeMs,
+    trailAtr: input.trailAtr,
+  });
+
+  if (!chandelier || !chandelier.changed) {
+    return {
+      status: 'UNCHANGED',
+      previousStop,
+      nextStop: previousStop,
+      clientOrderId: null,
+      exchangeOrderId: null,
+      cancelledOldIds: [],
+      reason: chandelier ? 'NO_FAVORABLE_MOVE' : 'CHANDELIER_UNAVAILABLE',
+    };
+  }
+
+  return applyProtectiveStopUpdate({
+    db: input.db,
+    broker: input.broker,
+    intent: input.intent,
+    candidateStop: chandelier.nextStop,
+    extremePrice: chandelier.extremePrice,
+    atr14: chandelier.atr14,
+    markPrice: input.markPrice,
+    positionQty: input.positionQty,
+    filters: input.filters,
+    workingType: input.workingType,
+    traceId: input.traceId,
+    nowMs: input.nowMs,
+    logger: input.logger,
+    alert: input.alert,
+  });
 }
 
 function safeJson(value: unknown): string | null {

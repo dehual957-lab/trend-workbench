@@ -51,8 +51,13 @@ import { RiskLedger, evaluateGate, gateLimitsFrom, netRiskReward } from './risk/
 import { sizePosition } from './risk/position-sizer.ts';
 import { ExecutionEngine, type ClosedEvent, type ExecutionTpMode } from './execution/engine.ts';
 import { Reconciler } from './execution/reconciler.ts';
-import { ratchetTrailingStop } from './execution/trailing-stop.ts';
+import { applyProtectiveStopUpdate, ratchetTrailingStop } from './execution/trailing-stop.ts';
 import { evaluateDonchianTrendSignal, type DonchianSignalMatch } from './strategy/donchian-trend.ts';
+import {
+  evaluateChanTrendC1Position,
+  evaluateChanTrendC1Signal,
+  type ChanTrendC1SignalMatch,
+} from './strategy/chan-trend-c1.ts';
 import { CounterfactualSettler } from './training/counterfactual.ts';
 import { createNotifierFromConfig, type Notifier } from './notify/webhook.ts';
 import { LiveState } from './api/state.ts';
@@ -457,9 +462,11 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
           const intervalMs = config.live.scheduler.barIntervalMs;
           const nextBarMs = Math.floor(event.nowMs / intervalMs) * intervalMs + intervalMs;
           const cooldownBars =
-            config.live.strategy === 'donchian_trend_4h'
-              ? config.live.donchianTrend.cooldownBars
-              : config.live.stopCooldownBars;
+            config.live.strategy === 'chan_trend_c1_4h'
+              ? config.live.chanTrendC1.cooldownBars
+              : config.live.strategy === 'donchian_trend_4h'
+                ? config.live.donchianTrend.cooldownBars
+                : config.live.stopCooldownBars;
           setCooldown(
             db,
             `${event.symbol}:${event.direction.toLowerCase()}`,
@@ -620,12 +627,17 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     logger: log,
   });
   feed.subscribe((event) => {
+    const prevFeedStatus = guard.state().status;
     if (event.type === 'frame') {
       guard.recordFrame(event.atMs);
       state.touchMarket();
     }
     if (event.type === 'stalled') guard.recordWsStall(event.reason);
     if (event.type === 'recovered') log('[feed] WS 有帧了，等待连续健康证据');
+    const nextFeedStatus = guard.state().status;
+    if (nextFeedStatus !== prevFeedStatus) {
+      ledger.updateHealth(db, { feedStatus: nextFeedStatus }, Date.now());
+    }
   });
   feed.start();
 
@@ -746,6 +758,9 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   }
 
   async function scanSymbol(symbolConfig: SymbolConfig, barOpenMs: number): Promise<ScanResult> {
+    if (config.live.strategy === 'chan_trend_c1_4h') {
+      return scanChanTrendC1Symbol(symbolConfig, barOpenMs);
+    }
     if (config.live.strategy === 'donchian_trend_4h') {
       return scanDonchianTrendSymbol(symbolConfig, barOpenMs);
     }
@@ -1950,6 +1965,592 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     await alert(
       outcome.status === 'PROTECTED' ? 'INFO' : 'CRITICAL',
       `Donchian 下单 ${symbol} ${signal.direction}`,
+      `${outcome.status} | qty=${outcome.filledQty} 入场=${outcome.avgEntryPrice} 止损=${stopPrice} SL单=${outcome.stopLossOrderId ?? '—'} mode=TRAILING_ONLY`,
+    );
+    return {
+      symbol,
+      outcome: outcome.status === 'PROTECTED' ? 'EXECUTED' : 'EXEC_FAILED',
+      decisionId: inserted.id,
+      gateStatus: verdict.status,
+      detail: `${outcome.status}: ${outcome.detail}`,
+    };
+  }
+
+  async function scanChanTrendC1Symbol(symbolConfig: SymbolConfig, barOpenMs: number): Promise<ScanResult> {
+    const symbol = symbolConfig.symbol;
+    const timeframe = symbolConfig.timeframe;
+    const traceId = traceIdFor(symbol, timeframe, barOpenMs);
+    state.setScanStarted(symbol);
+    insertEngineEvent(db, {
+      atMs: Date.now(),
+      traceId,
+      kind: 'SCAN_STARTED',
+      symbol,
+      detail: { barOpenMs, timeframe, strategy: 'chan_trend_c1_4h' },
+    });
+
+    const fetchLimit = Math.max(420, config.live.analysisWindowBars);
+    let klines: Kline[];
+    try {
+      klines = await broker.getKlines(symbol, timeframe, fetchLimit);
+    } catch (error) {
+      guard.recordError(`getKlines(${symbol}) 失败: ${(error as Error).message}`);
+      return {
+        symbol,
+        outcome: 'SKIPPED_STALE',
+        decisionId: null,
+        gateStatus: null,
+        detail: `行情拉取失败: ${(error as Error).message}`,
+      };
+    }
+    guard.recordSuccess(latestClosedBarMs(klines), Date.now());
+    state.touchMarket();
+    ledger.updateHealth(db, { feedStatus: guard.state().status }, Date.now());
+    if (!guard.isHealthy) {
+      return { symbol, outcome: 'SKIPPED_STALE', decisionId: null, gateStatus: null, detail: guard.state().detail };
+    }
+
+    const targetSec = Math.floor(barOpenMs / 1000);
+    const closedTimes = klines.filter((bar) => bar.closed).map((bar) => bar.time);
+    if (!closedTimes.includes(targetSec)) {
+      return {
+        symbol,
+        outcome: 'SKIPPED_NO_TARGET_BAR',
+        decisionId: null,
+        gateStatus: null,
+        detail: `目标 K 线 ${targetSec} 不在已收盘序列中`,
+      };
+    }
+    const latestClosedSec = closedTimes.at(-1) ?? null;
+    if (latestClosedSec === null || isCatchUpBar(targetSec * 1000, latestClosedSec * 1000)) {
+      insertEngineEvent(db, {
+        atMs: Date.now(),
+        traceId,
+        kind: 'STALE_TARGET_SKIPPED',
+        symbol,
+        detail: { targetSec, latestClosedSec, barOpenMs },
+      });
+      return {
+        symbol,
+        outcome: 'SKIPPED_NOT_LATEST',
+        decisionId: null,
+        gateStatus: null,
+        detail: `目标 K 线 ${targetSec} 不是最新已收盘 K 线（${latestClosedSec}），补跑不执行交易`,
+      };
+    }
+
+    const symbolFilters = filters.get(symbol);
+    if (!symbolFilters) {
+      return { symbol, outcome: 'ERROR', decisionId: null, gateStatus: null, detail: '缺少交易所过滤器' };
+    }
+
+    const c1Params = config.live.chanTrendC1;
+
+    // 已有活跃意图：优先执行 C1 持仓动态管理（半通道市价离场 / 3R笔背驰50%锁利减仓 / 新笔中枢或非对称止损收紧）
+    const symbolOpenIntents = ledger.openIntents(db).filter((intent) => intent.symbol === symbol);
+    if (symbolOpenIntents.length > 0) {
+      const protectedIntent = symbolOpenIntents.find((intent) => intent.state === 'EXIT_PROTECTED');
+      if (protectedIntent) {
+        const direction: 'LONG' | 'SHORT' = protectedIntent.side === 'BUY' ? 'LONG' : 'SHORT';
+        try {
+          const [positions, premium] = await Promise.all([
+            broker.getPositions(symbol),
+            broker.getPremiumIndex(symbol).catch(() => null),
+          ]);
+          const pos = positions.find(
+            (candidate) =>
+              candidate.symbol === symbol &&
+              Math.abs(candidate.positionAmt) > 0 &&
+              (candidate.positionAmt > 0 ? 'LONG' : 'SHORT') === direction,
+          );
+          if (pos) {
+            const markPrice = pos.markPrice > 0 ? pos.markPrice : (premium?.markPrice ?? 0);
+            const posQty = Math.abs(pos.positionAmt);
+            const intervalMs = config.live.scheduler.barIntervalMs;
+            const entryTimeMs = Math.floor(protectedIntent.created_at_ms / intervalMs) * intervalMs;
+            const entryPrice = protectedIntent.avg_entry_price ?? pos.entryPrice ?? protectedIntent.planned_entry;
+            const initialStop = protectedIntent.initial_stop ?? protectedIntent.planned_stop;
+            const decision = evaluateChanTrendC1Position({
+              direction,
+              entryPrice,
+              initialStop,
+              currentStop: protectedIntent.planned_stop,
+              entryTimeMs,
+              closedBarTimeMs: barOpenMs,
+              candles4h: klines,
+              divergenceTrimDone: Number(protectedIntent.divergence_trim_done ?? 0) === 1,
+              params: c1Params,
+            });
+
+            if (decision.action === 'EXIT_MARKET') {
+              insertEngineEvent(db, {
+                atMs: Date.now(),
+                traceId,
+                kind: 'DONCHIAN_HALF_EXIT',
+                symbol,
+                decisionId: protectedIntent.decision_id,
+                intentId: protectedIntent.id,
+                detail: {
+                  direction,
+                  halfLow: decision.halfLow,
+                  bestUnrealizedR: decision.bestUnrealizedR,
+                  detail: decision.detail,
+                },
+              });
+              const flattened = await engine.flattenPosition({
+                intentId: protectedIntent.id,
+                symbol,
+                direction,
+                qty: posQty,
+                reason: 'DONCHIAN_HALF',
+                nowMs: Date.now(),
+              });
+              await state.refreshExchange(broker);
+              log(`[c1] ${symbol} 多头半通道离场 flattened=${flattened} (${decision.detail})`);
+            } else if (decision.action === 'PARTIAL_TRIM_AND_TIGHTEN') {
+              const trim = await engine.executePartialTrim({
+                intentId: protectedIntent.id,
+                symbol,
+                direction,
+                positionQty: posQty,
+                fraction: decision.trimFraction ?? c1Params.divergenceTrimFraction,
+                markPrice,
+                filters: symbolFilters,
+                reason: 'stroke_divergence_3r_trim',
+                traceId,
+                nowMs: Date.now(),
+              });
+              insertEngineEvent(db, {
+                atMs: Date.now(),
+                traceId,
+                kind:
+                  trim.status === 'TRIMMED'
+                    ? 'PARTIAL_TRIM_EXECUTED'
+                    : trim.status === 'FALLBACK_TIGHTEN_ONLY'
+                      ? 'PARTIAL_TRIM_FALLBACK_TIGHTEN'
+                      : 'PARTIAL_TRIM_SKIPPED',
+                symbol,
+                decisionId: protectedIntent.decision_id,
+                intentId: protectedIntent.id,
+                detail: {
+                  status: trim.status,
+                  trimmedQty: trim.trimmedQty,
+                  remainingQty: trim.remainingQty,
+                  avgFillPrice: trim.avgFillPrice,
+                  bestUnrealizedR: decision.bestUnrealizedR,
+                  divergence: decision.divergence,
+                  detail: trim.detail,
+                },
+              });
+              if (trim.status === 'TRIMMED' || trim.status === 'FALLBACK_TIGHTEN_ONLY') {
+                const refreshedIntent = ledger.getIntent(db, protectedIntent.id) ?? protectedIntent;
+                await applyProtectiveStopUpdate({
+                  db,
+                  broker,
+                  intent: refreshedIntent,
+                  candidateStop: decision.nextStop,
+                  stopDriver: decision.stopDriver ?? 'POST_TRIM_TRAIL_1_8',
+                  allowSamePriceResize: trim.status === 'TRIMMED',
+                  extremePrice: decision.extremePrice,
+                  atr14: decision.atr14,
+                  markPrice,
+                  positionQty: trim.remainingQty > 0 ? trim.remainingQty : posQty,
+                  filters: symbolFilters,
+                  workingType: config.live.protection.workingType,
+                  traceId,
+                  nowMs: Date.now(),
+                  logger: log,
+                  alert,
+                });
+                await state.refreshExchange(broker);
+                await alert(
+                  'INFO',
+                  `3R笔背驰锁利 ${symbol}`,
+                  `${trim.status} | ${trim.detail} | 新止损=${decision.nextStop.toFixed(4)} (${decision.stopDriver ?? 'POST_TRIM_TRAIL_1_8'})`,
+                );
+              }
+            } else if (decision.action === 'TIGHTEN_STOP' && decision.stopChanged) {
+              const ratchet = await applyProtectiveStopUpdate({
+                db,
+                broker,
+                intent: protectedIntent,
+                candidateStop: decision.nextStop,
+                stopDriver: decision.stopDriver,
+                extremePrice: decision.extremePrice,
+                atr14: decision.atr14,
+                markPrice,
+                positionQty: posQty,
+                filters: symbolFilters,
+                workingType: config.live.protection.workingType,
+                traceId,
+                nowMs: Date.now(),
+                logger: log,
+                alert,
+              });
+              if (ratchet.status === 'UPDATED') {
+                await state.refreshExchange(broker);
+              }
+            }
+          }
+        } catch (error) {
+          log(`[c1] ${symbol} 持仓管理异常: ${(error as Error).message}`);
+        }
+      }
+      return {
+        symbol,
+        outcome: 'SKIPPED_NO_PLAN',
+        decisionId: null,
+        gateStatus: null,
+        detail: `已有活跃意图(${symbolOpenIntents.map((item) => item.state).join(',')})，已完成 C1 持仓管理`,
+      };
+    }
+
+    const [book, premium] = await Promise.all([
+      broker.getBookTicker(symbol),
+      broker.getPremiumIndex(symbol),
+    ]);
+    const referencePrice =
+      book.bidPrice > 0 && book.askPrice > 0 ? (book.bidPrice + book.askPrice) / 2 : premium.markPrice;
+
+    const signal = evaluateChanTrendC1Signal({
+      symbol,
+      closedBarTimeMs: barOpenMs,
+      candles4h: klines,
+      referencePrice,
+      params: c1Params,
+    });
+
+    if (!signal.hasSignal) {
+      return {
+        symbol,
+        outcome: 'SKIPPED_NO_PLAN',
+        decisionId: null,
+        gateStatus: null,
+        detail: `C1_${signal.reason}(htf=${signal.htfDirection},bars=${signal.barsUsed})`,
+      };
+    }
+
+    if (isCoolingDown(db, `${symbol}:${signal.direction.toLowerCase()}`, barOpenMs)) {
+      return {
+        symbol,
+        outcome: 'SKIPPED_NO_PLAN',
+        decisionId: null,
+        gateStatus: null,
+        detail: `STOP_COOLDOWN(${signal.direction})`,
+      };
+    }
+
+    const account = await equityForSizing();
+    const todayRow = riskLedger.ensureDay(Date.now(), account.equityUsd);
+    const recent = ledger.recentDecisions(db, 5).map((row) => ({
+      symbol: row.symbol,
+      action: row.ai_action,
+      realizedOrCfPnlBps: row.net_pnl_bps,
+      reasoningSummary: (row.ai_reasoning ?? row.reject_reason ?? '').slice(0, 80),
+    }));
+
+    const baseSnapshot = buildDonchianSnapshot({
+      symbolConfig,
+      closedBarTimeMs: barOpenMs,
+      candles: klines,
+      signal: signal as ChanTrendC1SignalMatch as unknown as DonchianSignalMatch,
+      bestBid: book.bidPrice,
+      bestAsk: book.askPrice,
+      fundingRate8h: premium.fundingRate8h,
+      promptVersion: config.ai.promptVersion,
+      equityUsd: account.equityUsd,
+      hasOpenPosition: ledger.countOpenPositions(db) > 0,
+      dailyRealizedPnlUsd: todayRow.realized_pnl_usd,
+      consecutiveLosses: todayRow.consecutive_losses,
+      recentDecisions5: recent,
+    });
+    const snapshot = {
+      ...baseSnapshot,
+      workbenchSignals: {
+        ...baseSnapshot.workbenchSignals,
+        toolDecision: {
+          direction: signal.direction.toLowerCase(),
+          state: 'TRIGGERED',
+          biasLabel: `chan_trend_c1_4h:${signal.direction}`,
+        },
+        chanContext: {
+          ...baseSnapshot.workbenchSignals.chanContext,
+          activeCenterHigh: signal.dualCenter.latestStrokeCenter?.high ?? signal.upper,
+          activeCenterLow: signal.dualCenter.latestStrokeCenter?.low ?? signal.lower,
+          priceVsCenter: signal.dualCenter.priceVsStrokeCenter,
+          priceVsSegmentCenter: signal.dualCenter.priceVsSegmentCenter,
+          outsideBothCenters:
+            signal.direction === 'LONG' ? signal.dualCenter.outsideBothForLong : signal.dualCenter.outsideBothForShort,
+        },
+        tradePlan: {
+          ...baseSnapshot.workbenchSignals.tradePlan,
+          setupType: 'CHAN_TREND_C1_4H',
+          triggerRule: 'DONCHIAN45_DUAL_CENTER_1D_EMA',
+        },
+      },
+      donchianTrend: {
+        ...baseSnapshot.donchianTrend,
+        strategy: 'chan_trend_c1_4h',
+        donchianN: c1Params.donchianN,
+        halfLow: signal.halfLow,
+        halfHigh: signal.halfHigh,
+        priceVsStrokeCenter: signal.dualCenter.priceVsStrokeCenter,
+        priceVsSegmentCenter: signal.dualCenter.priceVsSegmentCenter,
+        divergence: signal.divergence,
+      },
+    };
+
+    insertEngineEvent(db, {
+      atMs: Date.now(),
+      traceId,
+      kind: 'FEATURE_READY',
+      symbol,
+      detail: {
+        strategy: 'chan_trend_c1_4h',
+        direction: signal.direction,
+        upper: signal.upper,
+        lower: signal.lower,
+        halfLow: signal.halfLow,
+        htfDirection: signal.htfDirection,
+        priceVsStrokeCenter: signal.dualCenter.priceVsStrokeCenter,
+        priceVsSegmentCenter: signal.dualCenter.priceVsSegmentCenter,
+        atr14: signal.atr14,
+        barsUsed: signal.barsUsed,
+      },
+    });
+
+    state.setPhase('DECIDING', symbol);
+    const aiPolicy = config.live.aiPolicy;
+    const aiOff = aiPolicy === 'OFF';
+    const aiGrayZone = aiPolicy === 'GRAY_ZONE';
+    let grayZoneRun: Awaited<ReturnType<typeof runGrayZoneGuard>> | null = null;
+    if (aiGrayZone) {
+      const targetBar = klines.find((bar) => bar.closed && bar.time === targetSec);
+      grayZoneRun = await runGrayZoneGuard(
+        {
+          symbol,
+          direction: signal.direction,
+          entryPrice: referencePrice,
+          stopLoss: signal.stopLoss,
+          tp1: null,
+          netRr: null,
+          fundingRate8h: premium.fundingRate8h,
+          regime: snapshot.workbenchSignals.regime,
+          volatilityPercentile: null,
+          priceVsCenter: signal.dualCenter.priceVsStrokeCenter,
+          adverseWickRatio: adverseWickRatioForBar(targetBar, signal.direction),
+          hasDivergenceCandidate: signal.divergence !== null,
+        },
+        traceId,
+      );
+    }
+
+    const health = ledger.getHealth(db);
+    let openPositions = 0;
+    try {
+      const positions = await broker.getPositions();
+      openPositions = positions.filter((position) => Math.abs(position.positionAmt) > 0).length;
+    } catch {
+      openPositions = ledger.countOpenPositions(db);
+    }
+    const risk = riskLedger.snapshot(
+      { equityUsd: account.equityUsd, unrealizedPnlUsd: account.unrealizedPnlUsd, openPositions },
+      Date.now(),
+    );
+
+    const aiForGate: AiDecision = grayZoneRun
+      ? grayZoneRun.mapped.decision
+      : {
+          action: signal.direction,
+          confidence: 1,
+          sizeMultiplier: 1,
+          tpMode: 'TP1_FULL',
+          riskFlags: [],
+          reasoning: `chan_trend_c1_4h(N=${c1Params.donchianN}, htf=${signal.htfDirection}, center=OUTSIDE_BOTH)`,
+        };
+    const gatePolicy = grayZoneRun ? grayZoneRun.mapped.gatePolicy : 'PLAN_FIRST';
+    const effectiveSizeMultiplier = grayZoneRun ? grayZoneRun.mapped.decision.sizeMultiplier : 1;
+
+    const verdict = evaluateGate({
+      nowMs: Date.now(),
+      planDirection: signal.direction,
+      planEntryMid: signal.entryMid,
+      planEntryLow: signal.entryMid,
+      planEntryHigh: signal.entryMid,
+      planStopLoss: signal.stopLoss,
+      planTp1: signal.tp1,
+      markPrice: referencePrice,
+      roundTripCostPct: config.live.estimatedRoundTripCostPct,
+      tickSize: symbolFilters.tickSize,
+      atr14: signal.atr14,
+      ai: aiForGate,
+      aiFallback: grayZoneRun ? grayZoneRun.mapped.aiFallback : false,
+      policy: gatePolicy,
+      manualPause: Number(health.manual_pause) === 1,
+      health: { feedStatus: health.feedStatus, reconcileStatus: health.reconcileStatus },
+      risk,
+      limits: gateLimitsFrom(config.live),
+      size: (stopPrice) =>
+        sizePosition({
+          equityUsd: account.equityUsd,
+          riskPerTradePct: config.live.riskPerTradePct,
+          maxNotionalPct: config.live.maxNotionalPct,
+          roundTripCostPct: config.live.estimatedRoundTripCostPct,
+          sizeMultiplier: effectiveSizeMultiplier,
+          markPrice: referencePrice,
+          stopPrice,
+          filters: symbolFilters,
+        }),
+    });
+
+    const tpMode: ExecutionTpMode = 'TRAILING_ONLY';
+    const inserted = ledger.insertDecision(db, {
+      traceId,
+      symbol,
+      timeframe,
+      closedBarTimeMs: barOpenMs,
+      modelId: grayZoneRun ? grayZoneRun.modelId : aiOff ? 'strategy:chan_trend_c1_4h' : 'strategy:chan_trend_c1_4h',
+      promptVersion: config.ai.promptVersion,
+      latencyMs: grayZoneRun ? Math.round(grayZoneRun.latencyMs) : 0,
+      promptTokens: null,
+      completionTokens: null,
+      planDirection: signal.direction,
+      planEntryMid: signal.entryMid,
+      planStopLoss: signal.stopLoss,
+      planTp1: signal.tp1,
+      planTp2: null,
+      inputSnapshotJson: JSON.stringify(snapshot),
+      rawResponseText: grayZoneRun ? grayZoneRun.rawText : null,
+      aiAction: aiForGate.action,
+      aiConfidence: aiForGate.confidence,
+      aiSizeMultiplier: aiForGate.sizeMultiplier,
+      aiTpMode: tpMode,
+      aiRiskFlagsJson: JSON.stringify(aiForGate.riskFlags),
+      aiReasoning: aiForGate.reasoning,
+      finalGateStatus: verdict.status,
+      rejectReason: verdict.reason ? `${verdict.reason}: ${verdict.detail}` : null,
+      createdAtMs: Date.now(),
+    });
+
+    insertEngineEvent(db, {
+      atMs: Date.now(),
+      traceId,
+      kind: 'GATE_VERDICT',
+      symbol,
+      decisionId: inserted.id,
+      detail: {
+        status: verdict.status,
+        reason: verdict.reason,
+        codes: verdict.codes,
+        stopPrice: verdict.stopPrice,
+      },
+    });
+    upsertDecisionAudit(
+      db,
+      {
+        decisionId: inserted.id,
+        traceId,
+        sizingJson: verdict.sizing ? JSON.stringify(verdict.sizing) : null,
+        gateJson: JSON.stringify({
+          status: verdict.status,
+          reason: verdict.reason,
+          detail: verdict.detail,
+          codes: verdict.codes,
+          stopPrice: verdict.stopPrice,
+        }),
+        aiFailureCode: grayZoneRun ? grayZoneRun.mapped.failureCode : null,
+      },
+      Date.now(),
+    );
+
+    if (inserted.duplicate) {
+      return {
+        symbol,
+        outcome: 'SKIPPED_DUPLICATE',
+        decisionId: inserted.id,
+        gateStatus: verdict.status,
+        detail: '同一根 K 线的决策已存在（幂等）',
+      };
+    }
+    if (verdict.status !== 'EXECUTED') {
+      await alert(
+        verdict.status === 'VETOED_BY_AI' ? 'INFO' : 'WARN',
+        `${symbol} ${verdict.status}`,
+        `${verdict.reason ?? ''} ${verdict.detail}`,
+      );
+      return {
+        symbol,
+        outcome: verdict.reason === 'AI_VETO_HOLD' || verdict.status === 'VETOED_BY_AI' ? 'GATE_HOLD' : 'GATE_REJECTED',
+        decisionId: inserted.id,
+        gateStatus: verdict.status,
+        detail: `${verdict.reason}: ${verdict.detail}`,
+      };
+    }
+
+    const sizing = verdict.sizing;
+    if (!sizing || !sizing.ok) {
+      return { symbol, outcome: 'ERROR', decisionId: inserted.id, gateStatus: verdict.status, detail: 'EXECUTED 但缺少算仓结果' };
+    }
+
+    state.setPhase('EXECUTING', symbol);
+    const stopPrice = verdict.stopPrice ?? signal.stopLoss;
+    const outcome = await engine.execute({
+      decisionId: inserted.id,
+      symbol,
+      direction: signal.direction,
+      markPrice: referencePrice,
+      qty: sizing.qty,
+      stopPrice,
+      tp1: signal.tp1,
+      tp2: null,
+      tpMode,
+      filters: symbolFilters,
+      riskUsd: sizing.riskUsd,
+      barSec: Math.floor(barOpenMs / 1000),
+    });
+
+    log(`[scan] ${symbol} chan_trend_c1 execute=${outcome.status} ${outcome.detail}`);
+    insertEngineEvent(db, {
+      atMs: Date.now(),
+      traceId,
+      kind: outcome.status === 'PROTECTED' ? 'ORDER_SUBMITTED' : 'EXECUTION_FINISHED',
+      symbol,
+      decisionId: inserted.id,
+      intentId: outcome.intentId,
+      detail: {
+        status: outcome.status,
+        filledQty: outcome.filledQty,
+        avgEntryPrice: outcome.avgEntryPrice,
+        stopLossOrderId: outcome.stopLossOrderId,
+        tpOrders: outcome.tpOrders,
+        nakedMs: outcome.nakedMs,
+        errors: outcome.errors,
+      },
+    });
+    upsertDecisionAudit(
+      db,
+      {
+        decisionId: inserted.id,
+        traceId,
+        executionJson: JSON.stringify({
+          status: outcome.status,
+          intentId: outcome.intentId,
+          clientOrderId: outcome.clientOrderId,
+          filledQty: outcome.filledQty,
+          avgEntryPrice: outcome.avgEntryPrice,
+          stopLossOrderId: outcome.stopLossOrderId,
+          tpOrders: outcome.tpOrders,
+          nakedMs: outcome.nakedMs,
+          errors: outcome.errors,
+          detail: outcome.detail,
+        }),
+      },
+      Date.now(),
+    );
+    await state.refreshExchange(broker);
+    await alert(
+      outcome.status === 'PROTECTED' ? 'INFO' : 'CRITICAL',
+      `C1 缠论趋势下单 ${symbol} ${signal.direction}`,
       `${outcome.status} | qty=${outcome.filledQty} 入场=${outcome.avgEntryPrice} 止损=${stopPrice} SL单=${outcome.stopLossOrderId ?? '—'} mode=TRAILING_ONLY`,
     );
     return {

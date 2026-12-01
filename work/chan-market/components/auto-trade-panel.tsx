@@ -112,12 +112,18 @@ export default function AutoTradePanel({ snapshot, status, error, busy, client, 
   });
   const higherTimeframe = enabledSymbols[0]?.higherTimeframe ?? '1d';
   const donchian = liveConfig?.donchianTrend;
-  const strategyKernel = strategy === 'donchian_trend_4h'
+  const chanC1 = liveConfig?.chanTrendC1;
+  const strategyKernel = strategy === 'chan_trend_c1_4h'
     ? t(
-      `4h 趋势突破（Donchian N${donchian?.donchianN ?? 55} · ${donchian?.trailAtr ?? 3}×ATR 移动止损 · ${higherTimeframe} EMA 过滤）`,
-      `4h trend breakout (Donchian N${donchian?.donchianN ?? 55} · ${donchian?.trailAtr ?? 3}×ATR trailing stop · ${higherTimeframe} EMA filter)`,
+      `4h 缠论装甲趋势 C1（Donchian N${chanC1?.donchianN ?? 45} · 双中枢外门控 · 多头半通道/空头${chanC1?.shortTrailAtr ?? 2.8}ATR · 3R笔背驰半锁利）`,
+      `4h Chan-armored trend C1 (Donchian N${chanC1?.donchianN ?? 45} · dual-center gate · long half-ch / short ${chanC1?.shortTrailAtr ?? 2.8}ATR · 3R div trim)`,
     )
-    : strategyDisplay(strategy, t);
+    : strategy === 'donchian_trend_4h'
+      ? t(
+        `4h 趋势突破（Donchian N${donchian?.donchianN ?? 55} · ${donchian?.trailAtr ?? 3}×ATR 移动止损 · ${higherTimeframe} EMA 过滤）`,
+        `4h trend breakout (Donchian N${donchian?.donchianN ?? 55} · ${donchian?.trailAtr ?? 3}×ATR trailing stop · ${higherTimeframe} EMA filter)`,
+      )
+      : strategyDisplay(strategy, t);
   const aiStrategy = aiPolicy === 'OFF'
     ? t('纯策略（AI 关闭，0 Token）', 'Pure strategy (AI off, 0 tokens)')
     : aiPolicy === 'GRAY_ZONE'
@@ -182,15 +188,20 @@ export default function AutoTradePanel({ snapshot, status, error, busy, client, 
               <span className={`live-light ${live ? 'ok' : 'warn'}`}><i />{live ? t('实盘模式', 'LIVE') : t('模拟模式', 'PAPER')}</span>
             </div>
             <p className="auto-trade-note">
-              <ShieldCheck size={13} /> {strategy === 'donchian_trend_4h'
+              <ShieldCheck size={13} /> {strategy === 'chan_trend_c1_4h'
                 ? t(
-                  '交易所侧 0 ms 裸奔移动止损（Chandelier 3×ATR），不设固定止盈，让肥尾趋势奔跑。',
-                  'Exchange-side 0 ms trailing stop (Chandelier 3×ATR), with no fixed take-profit so fat-tail trends can run.',
+                  '交易所侧 0 ms 裸奔非对称保护：新笔中枢垫高止损、空头 2.8×ATR 快收、浮盈 ≥3R 笔背驰自动半仓锁利（小额不足门槛自动降级紧收止损）。',
+                  'Exchange-side 0 ms asymmetric protection: new stroke-center stop ratchet, 2.8×ATR short trail, and >=3R stroke-divergence 50% trim (auto tighten fallback on small notional).',
                 )
-                : t(
-                  '止损与止盈由引擎挂在交易所侧；暂停后仍监控已有仓位。恢复开仓请通过 SSH 执行 scripts/control.ts resume。',
-                  'Stop-loss and take-profit live on the exchange. Pausing keeps existing positions monitored. Resume via SSH: scripts/control.ts resume.',
-                )}
+                : strategy === 'donchian_trend_4h'
+                  ? t(
+                    '交易所侧 0 ms 裸奔移动止损（Chandelier 3×ATR），不设固定止盈，让肥尾趋势奔跑。',
+                    'Exchange-side 0 ms trailing stop (Chandelier 3×ATR), with no fixed take-profit so fat-tail trends can run.',
+                  )
+                  : t(
+                    '止损与止盈由引擎挂在交易所侧；暂停后仍监控已有仓位。恢复开仓请通过 SSH 执行 scripts/control.ts resume。',
+                    'Stop-loss and take-profit live on the exchange. Pausing keeps existing positions monitored. Resume via SSH: scripts/control.ts resume.',
+                  )}
             </p>
             <div className="auto-trade-actions">
               <button type="button" className="live-action pause" disabled={!online || paused || killed || busy} onClick={onPause}>

@@ -374,20 +374,21 @@ html[lang=en] .brand b{font-size:17px;letter-spacing:1px}html[lang=en] .page-hea
 
 .topbar {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
 }
-.topbar-start { display: flex; align-items: center; gap: clamp(16px, 2vw, 34px); height: 100%; }
+.topbar-start { display: flex; align-items: center; gap: clamp(16px, 2vw, 34px); height: 100%; min-width: 0; }
 .topbar .brand { min-width: 0; flex-shrink: 0; }
 .topbar .brand b { font-size: 21px; letter-spacing: .02em; }
 html[lang=en] .topbar .brand b { font-size: 18px; letter-spacing: 0; }
 .topbar .top-nav { white-space: nowrap; }
-.topbar .top-right { justify-self: end; margin-left: 0; white-space: nowrap; }
+.topbar .top-right { justify-self: end; margin-left: 0; white-space: nowrap; flex-shrink: 0; }
 .official-links {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
   justify-self: center;
+  min-width: 0;
 }
 .official-links a {
   display: inline-flex;
@@ -409,6 +410,7 @@ html[lang=en] .topbar .brand b { font-size: 18px; letter-spacing: 0; }
 .official-links a:focus-visible, .topbar .brand:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 @media (max-width: 1240px) {
   .topbar .connection { display: none; }
+  .official-links a { padding: 5px 7px; gap: 5px; font-size: 13px; }
 }
 @media (max-width: 1060px) {
   .topbar .top-nav { display: none; }

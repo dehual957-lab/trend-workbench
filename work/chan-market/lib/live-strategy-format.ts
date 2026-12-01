@@ -30,6 +30,9 @@ function utcClock(ms: number): string {
 }
 
 export function strategyDisplay(strategy: StrategyView | null | undefined, t: StrategyTranslator): string {
+  if (strategy === 'chan_trend_c1_4h') {
+    return t('4h 缠论装甲趋势 (C1·N45)', '4h Chan-armored trend (C1·N45)');
+  }
   if (strategy === 'donchian_trend_4h') {
     return t('4h 趋势突破 (Donchian N55)', '4h trend breakout (Donchian N55)');
   }
@@ -37,6 +40,14 @@ export function strategyDisplay(strategy: StrategyView | null | undefined, t: St
     return t('缠论看盘计划 (1h)', 'Chan forecast plan (1h)');
   }
   return t('未识别策略', 'Unknown strategy');
+}
+
+export function stopDriverDisplay(driver: string | null | undefined, t: StrategyTranslator): string {
+  if (driver === 'CENTER_PROTECT') return t('新笔中枢垫高', 'New stroke center');
+  if (driver === 'SHORT_TRAIL_2_8') return t('空头 2.8×ATR', 'Short 2.8×ATR');
+  if (driver === 'POST_TRIM_TRAIL_1_8') return t('锁利后 1.8×ATR', 'Post-trim 1.8×ATR');
+  if (driver === 'INITIAL') return t('初始 2×ATR', 'Initial 2×ATR');
+  return driver ?? '';
 }
 
 export function aiPolicyDisplay(

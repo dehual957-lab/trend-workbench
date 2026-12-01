@@ -12,7 +12,7 @@
  */
 import type { Db } from './client.ts';
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 export const CORE_TABLES = [
   'ai_decisions',
@@ -328,6 +328,9 @@ export function migrate(db: Db, options: { nowMs?: number } = {}): MigrationRepo
   addColumnIfMissing(db, 'ai_decisions', 'plan_anchor_key', 'plan_anchor_key TEXT');
   addColumnIfMissing(db, 'trade_intents', 'plan_id', 'plan_id INTEGER');
   addColumnIfMissing(db, 'trade_intents', 'exit_reason', 'exit_reason TEXT');
+  addColumnIfMissing(db, 'trade_intents', 'initial_stop', 'initial_stop REAL');
+  addColumnIfMissing(db, 'trade_intents', 'divergence_trim_done', 'divergence_trim_done INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'trade_intents', 'stop_driver', 'stop_driver TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS idx_ai_decisions_plan ON ai_decisions (plan_id);');
   db.exec('CREATE INDEX IF NOT EXISTS idx_trade_intents_plan ON trade_intents (plan_id);');
   addColumnIfMissing(db, 'engine_health', 'manual_pause', 'manual_pause INTEGER NOT NULL DEFAULT 0');

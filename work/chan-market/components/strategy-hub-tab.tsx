@@ -1,12 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, RefreshCw, RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
+import { AlertTriangle, CalendarClock, CheckCircle2, RefreshCw, RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
 
 import { useLanguage } from '@/lib/language';
 import type { LiveEngineClient } from '@/lib/live-engine-client';
 import type {
   CoinArchetypeView,
+  DailyReviewDecisionView,
   MultiStrategyIdView,
   StrategiesHubView,
   StrategyPresetIdView,
@@ -63,6 +64,9 @@ export default function StrategyHubTab({ client, busy, onSaveStrategies }: Props
   const [draftSymbolEnabled, setDraftSymbolEnabled] = useState<Record<string, boolean>>({});
   const [draftSymbolStrategies, setDraftSymbolStrategies] = useState<Record<string, MultiStrategyIdView[] | undefined>>({});
   const [dirty, setDirty] = useState(false);
+  const [selectedReviewDate, setSelectedReviewDate] = useState<string | null>(null);
+  const [reviewOnlyAttention, setReviewOnlyAttention] = useState(false);
+  const [reviewBusy, setReviewBusy] = useState(false);
 
   const loadHub = useCallback(async () => {
     setLoading(true);
@@ -84,6 +88,11 @@ export default function StrategyHubTab({ client, busy, onSaveStrategies }: Props
       }
       setDraftSymbolEnabled(symMap);
       setDraftSymbolStrategies(symStratMap);
+      setSelectedReviewDate((prev) => {
+        const list = data.dailyReviews ?? [];
+        if (prev && list.some((r) => r.reviewDateUtc === prev)) return prev;
+        return list[0]?.reviewDateUtc ?? null;
+      });
       setDirty(false);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -191,6 +200,82 @@ export default function StrategyHubTab({ client, busy, onSaveStrategies }: Props
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleRunDailyReview = async () => {
+    setReviewBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await onSaveStrategies({ mode: 'RUN_DAILY_REVIEW' });
+      setNotice(t('已完成最新 180d 性格分型巡检并写入今日日志。', 'Daily archetype review refreshed and saved.'));
+      await loadHub();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
+  const handleReviewDecision = async (
+    reviewDateUtc: string,
+    symbol: string,
+    decisionAction: 'ACCEPT_CHANGE' | 'CONFIRM_MAINTAIN',
+    proposedLabel?: string,
+  ) => {
+    if (decisionAction === 'ACCEPT_CHANGE') {
+      const ok = window.confirm(
+        t(
+          `确认采纳 ${symbol} 的漂移变更建议？\n策略将调整为：${proposedLabel ?? '建议策略'}\n\n说明：该决定与量化理由将永久记入 ${reviewDateUtc} 巡检日志；已有持仓按原策略善始善终。`,
+          `Accept strategy change for ${symbol} -> ${proposedLabel ?? 'proposed'}?`,
+        ),
+      );
+      if (!ok) return;
+    }
+    setReviewBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await onSaveStrategies({
+        mode: 'REVIEW_DECISION',
+        reviewDateUtc,
+        symbol,
+        decisionAction,
+      });
+      setNotice(
+        decisionAction === 'ACCEPT_CHANGE'
+          ? t(`已采纳 ${symbol} 策略变更并写入 ${reviewDateUtc} 巡检日志。`, `Accepted change for ${symbol}.`)
+          : t(`已确认维持 ${symbol} 原路由并写入 ${reviewDateUtc} 巡检日志。`, `Confirmed maintain for ${symbol}.`),
+      );
+      await loadHub();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
+  const decisionBadgeLabel = (decision: DailyReviewDecisionView): string => {
+    switch (decision) {
+      case 'MAINTAIN':
+        return t('维持', 'Maintain');
+      case 'WATCH_DRIFT':
+        return t('维持·观察', 'Watch Drift');
+      case 'RECOMMEND_CHANGE':
+        return t('建议变更', 'Recommend');
+      case 'ACCEPTED_CHANGE':
+        return t('已采纳变更', 'Accepted');
+      case 'DISMISSED_MAINTAIN':
+        return t('人工确认维持', 'Confirmed Keep');
+      case 'MANUAL_OVERRIDE':
+        return t('人工覆写', 'Manual');
+    }
+  };
+
+  const triggerLabel = (src: 'SCHEDULED_DAILY' | 'BOOT_INIT' | 'MANUAL_REFRESH'): string => {
+    if (src === 'SCHEDULED_DAILY') return t('每日定时 08:05', 'Scheduled 08:05');
+    if (src === 'MANUAL_REFRESH') return t('手动刷新', 'Manual');
+    return t('启动自动补齐', 'Boot init');
   };
 
   const groupedSymbols = useMemo(() => {
@@ -548,6 +633,177 @@ export default function StrategyHubTab({ client, busy, onSaveStrategies }: Props
             </button>
           </div>
         )}
+      </section>
+
+      {/* 4. 每日性格分型巡检日志（维持 / 漂移观察 / 建议变更与理由 + 半自动审批） */}
+      <section className="live-console-block">
+        <div className="live-block-head">
+          <h3>
+            <CalendarClock size={14} aria-hidden="true" />{' '}
+            {t('每日分型巡检日志（维持 / 变更与量化理由）', 'Daily Archetype Review Log')}
+          </h3>
+          <div className="review-head-actions">
+            <span className="strategy-meta-sub">
+              {hub.dailyReviewScheduleZh ?? t('每日 08:05（UTC 00:05）自动巡检', 'Daily 08:05 (UTC 00:05) auto-review')}
+            </span>
+            <button
+              type="button"
+              className="live-btn"
+              disabled={disabled || reviewBusy}
+              onClick={() => void handleRunDailyReview()}
+            >
+              <RefreshCw size={13} />
+              {reviewBusy ? t('巡检中…', 'Running…') : t('立即执行今日巡检', 'Run Review Now')}
+            </button>
+          </div>
+        </div>
+
+        {(() => {
+          const reviews = hub.dailyReviews ?? [];
+          if (reviews.length === 0) {
+            return (
+              <p className="live-empty">
+                {t('暂无巡检日志，点击右上角「立即执行今日巡检」即可生成今日 16 币完整记录。', 'No daily review logs yet.')}
+              </p>
+            );
+          }
+          const activeReview = reviews.find((r) => r.reviewDateUtc === selectedReviewDate) ?? reviews[0]!;
+          const visibleItems = reviewOnlyAttention
+            ? activeReview.items.filter((x) => x.decision !== 'MAINTAIN')
+            : activeReview.items;
+
+          return (
+            <>
+              <div className="review-date-strip">
+                {reviews.map((rev) => (
+                  <button
+                    key={rev.reviewDateUtc}
+                    type="button"
+                    className={`review-date-pill mono ${rev.reviewDateUtc === activeReview.reviewDateUtc ? 'active' : ''}`}
+                    onClick={() => setSelectedReviewDate(rev.reviewDateUtc)}
+                  >
+                    <span>{rev.reviewDateUtc}</span>
+                    {rev.recommendCount > 0 && <em className="review-pill-alert">建议{rev.recommendCount}</em>}
+                    {rev.recommendCount === 0 && rev.watchDriftCount > 0 && (
+                      <em className="review-pill-watch">观察{rev.watchDriftCount}</em>
+                    )}
+                  </button>
+                ))}
+              </div>
+
+              <div className="review-summary-bar">
+                <div className="review-summary-meta">
+                  <strong>{activeReview.reviewDateUtc}</strong>
+                  <span className="mono">{triggerLabel(activeReview.triggerSource)} · {fmtDateTime(activeReview.reviewedAtMs)}</span>
+                  <span>{activeReview.summaryZh}</span>
+                </div>
+                <label className="review-filter-toggle">
+                  <input
+                    type="checkbox"
+                    checked={reviewOnlyAttention}
+                    onChange={(e) => setReviewOnlyAttention(e.target.checked)}
+                  />
+                  {t('仅看漂移/建议/已变更', 'Only drift / actions')}
+                </label>
+              </div>
+
+              <div className="live-table-wrap">
+                <table className="live-table">
+                  <thead>
+                    <tr>
+                      <th>{t('币种', 'Symbol')}</th>
+                      <th>{t('今日结论', 'Decision')}</th>
+                      <th>{t('180d 实测 & 连续天数', '180d Metrics & Streak')}</th>
+                      <th>{t('路由策略', 'Strategies')}</th>
+                      <th>{t('量化理由 & 人工审批', 'Quantitative Reason & Approval')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleItems.map((item) => {
+                      const currCodes = item.currentStrategies.map((s) => strategyShortCode(s)).join('+');
+                      const propCodes = item.proposedStrategies?.map((s) => strategyShortCode(s)).join('+') ?? null;
+                      const canApprove =
+                        (item.decision === 'RECOMMEND_CHANGE' || item.decision === 'WATCH_DRIFT') &&
+                        propCodes !== null &&
+                        propCodes !== currCodes;
+                      return (
+                        <tr key={item.symbol}>
+                          <td className="mono"><strong>{item.symbol}</strong></td>
+                          <td>
+                            <span className={`review-badge decision-${item.decision}`}>
+                              {decisionBadgeLabel(item.decision)}
+                            </span>
+                          </td>
+                          <td className="mono">
+                            <div>
+                              {item.medAtr4hPct !== null && item.betaToBtc4h !== null
+                                ? `ATR ${item.medAtr4hPct.toFixed(2)}% · β ${item.betaToBtc4h.toFixed(2)}`
+                                : '—'}
+                            </div>
+                            {item.driftStreakDays > 0 && (
+                              <small className="strategy-meta-sub">
+                                {t(`连续漂移 ${item.driftStreakDays}/${item.confirmThresholdDays} 天`, `Streak ${item.driftStreakDays}/${item.confirmThresholdDays}d`)}
+                              </small>
+                            )}
+                          </td>
+                          <td className="mono">
+                            <span>{currCodes || t('休眠', 'Off')}</span>
+                            {propCodes && propCodes !== currCodes && (
+                              <div className="review-proposed">→ {propCodes}</div>
+                            )}
+                          </td>
+                          <td>
+                            <div className="review-reason-cell">
+                              <span>{item.reasonZh}</span>
+                              {item.operatorActionAtMs && (
+                                <small className="strategy-meta-sub mono">
+                                  {item.operatorNoteZh ?? ''} · {fmtDateTime(item.operatorActionAtMs)}
+                                </small>
+                              )}
+                              {canApprove && (
+                                <div className="review-actions">
+                                  <button
+                                    type="button"
+                                    className="review-action-btn accept"
+                                    disabled={disabled || reviewBusy}
+                                    onClick={() =>
+                                      void handleReviewDecision(
+                                        activeReview.reviewDateUtc,
+                                        item.symbol,
+                                        'ACCEPT_CHANGE',
+                                        propCodes ?? undefined,
+                                      )
+                                    }
+                                  >
+                                    {t(`采纳变更 (${propCodes})`, `Accept (${propCodes})`)}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="review-action-btn keep"
+                                    disabled={disabled || reviewBusy}
+                                    onClick={() =>
+                                      void handleReviewDecision(
+                                        activeReview.reviewDateUtc,
+                                        item.symbol,
+                                        'CONFIRM_MAINTAIN',
+                                      )
+                                    }
+                                  >
+                                    {t('确认维持', 'Confirm Keep')}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          );
+        })()}
       </section>
     </div>
   );

@@ -12,7 +12,7 @@
  */
 import type { Db } from './client.ts';
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 export const CORE_TABLES = [
   'ai_decisions',
@@ -22,6 +22,7 @@ export const CORE_TABLES = [
   'engine_health',
   'pending_plans',
   'runtime_strategy_overrides',
+  'archetype_daily_reviews',
 ] as const;
 
 export const AUDIT_TABLES = [
@@ -304,6 +305,23 @@ CREATE TABLE IF NOT EXISTS runtime_strategy_overrides (
   enabled_strategies_json TEXT NOT NULL,
   symbol_overrides_json TEXT NOT NULL DEFAULT '{}',
   updated_at_ms INTEGER NOT NULL
+);
+
+-- v7: 每日币种性格分型与策略路由巡检日志（维持/观察/建议变更/人工审批全量留痕）
+CREATE TABLE IF NOT EXISTS archetype_daily_reviews (
+  review_date_utc TEXT PRIMARY KEY,
+  reviewed_at_ms INTEGER NOT NULL,
+  trigger_source TEXT NOT NULL CHECK (trigger_source IN ('SCHEDULED_DAILY','BOOT_INIT','MANUAL_REFRESH')),
+  macro_regime TEXT NOT NULL,
+  macro_vr12_60d REAL,
+  macro_atr4h_180d REAL,
+  macro_note_zh TEXT NOT NULL,
+  maintain_count INTEGER NOT NULL DEFAULT 0,
+  watch_drift_count INTEGER NOT NULL DEFAULT 0,
+  recommend_count INTEGER NOT NULL DEFAULT 0,
+  changed_count INTEGER NOT NULL DEFAULT 0,
+  summary_zh TEXT NOT NULL,
+  items_json TEXT NOT NULL
 );
 `;
 

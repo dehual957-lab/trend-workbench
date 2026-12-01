@@ -300,7 +300,7 @@ export async function startControlApi(options: ControlApiOptions): Promise<Contr
         if (action === 'strategies') {
           lastActionAt.set(action, now);
           try {
-            const updated = updateStrategiesControl(control, body, now);
+            const updated = await updateStrategiesControl(control, body, now);
             updateControlAudit(db, auditId, {
               status: 'SUCCEEDED',
               ok: true,

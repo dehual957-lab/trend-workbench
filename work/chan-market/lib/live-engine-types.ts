@@ -544,6 +544,50 @@ export interface LiveStrategyPerformanceView {
   lastTradeAtMs: number | null;
 }
 
+export type DailyReviewDecisionView =
+  | 'MAINTAIN'
+  | 'WATCH_DRIFT'
+  | 'RECOMMEND_CHANGE'
+  | 'ACCEPTED_CHANGE'
+  | 'DISMISSED_MAINTAIN'
+  | 'MANUAL_OVERRIDE';
+
+export interface ArchetypeDailyReviewItemView {
+  symbol: string;
+  enabled: boolean;
+  activeArchetype: CoinArchetypeView;
+  activeArchetypeLabelZh: string;
+  rollingSuggestedArchetype: CoinArchetypeView | null;
+  medAtr4hPct: number | null;
+  betaToBtc4h: number | null;
+  vr12_60d: number | null;
+  rollingWindowDays: number | null;
+  driftStreakDays: number;
+  confirmThresholdDays: number;
+  decision: DailyReviewDecisionView;
+  currentStrategies: MultiStrategyIdView[];
+  proposedStrategies: MultiStrategyIdView[] | null;
+  reasonZh: string;
+  operatorActionAtMs: number | null;
+  operatorNoteZh: string | null;
+}
+
+export interface ArchetypeDailyReviewRecordView {
+  reviewDateUtc: string;
+  reviewedAtMs: number;
+  triggerSource: 'SCHEDULED_DAILY' | 'BOOT_INIT' | 'MANUAL_REFRESH';
+  macroRegime: string;
+  macroVr12_60d: number | null;
+  macroAtr4h_180d: number | null;
+  macroNoteZh: string;
+  maintainCount: number;
+  watchDriftCount: number;
+  recommendCount: number;
+  changedCount: number;
+  summaryZh: string;
+  items: ArchetypeDailyReviewItemView[];
+}
+
 export interface StrategiesHubView {
   engineStrategyMode: string;
   preset: StrategyPresetIdView | null;
@@ -553,6 +597,7 @@ export interface StrategiesHubView {
   updatedAtMs: number | null;
   baselineCalibratedDate?: string;
   baselineWindowLabel?: string;
+  dailyReviewScheduleZh?: string;
   macroRegime?: MacroRegimeView;
   hardLimits: {
     leverage: number;
@@ -568,6 +613,7 @@ export interface StrategiesHubView {
   presets: Record<StrategyPresetIdView, StrategyPresetSpecView>;
   symbols: LiveSymbolStrategyStateView[];
   livePerformance: Record<string, LiveStrategyPerformanceView>;
+  dailyReviews?: ArchetypeDailyReviewRecordView[];
 }
 
 /** 兼容旧版引擎的 unknown 配置：只在对象边界做一次轻量收窄。 */

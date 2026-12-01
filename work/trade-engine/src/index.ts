@@ -64,6 +64,10 @@ import {
   warmupArchetypeRegistry,
   type LiveSymbolStrategyState,
 } from './strategy/multi-strategy-runner.ts';
+import {
+  getDailyArchetypeReview,
+  runDailyArchetypeReview,
+} from './strategy/daily-review.ts';
 import { CounterfactualSettler } from './training/counterfactual.ts';
 import { createNotifierFromConfig, type Notifier } from './notify/webhook.ts';
 import { LiveState } from './api/state.ts';
@@ -2714,6 +2718,9 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   }, 24 * 3_600_000);
   auditPruneTimer.unref?.();
 
+  let dailyReviewTimer: ReturnType<typeof setInterval> | null = null;
+  let dailyReviewRunning = false;
+
   const shutdown = async (reason: string): Promise<void> => {
     log(`[shutdown] 收到 ${reason}，开始优雅退出`);
     scheduler.stop();
@@ -2722,6 +2729,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     clearInterval(counterfactualTimer);
     clearInterval(clockSyncTimer);
     clearInterval(auditPruneTimer);
+    if (dailyReviewTimer) clearInterval(dailyReviewTimer);
     try {
       await api?.close();
     } catch (error) {
@@ -2767,14 +2775,59 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   scheduler.start();
 
   if (config.live.strategy === 'multi_strategy') {
-    void warmupArchetypeRegistry({
-      config,
-      db,
-      broker,
-      symbols,
-      registry: archetypeRegistry,
-      log,
-    });
+    void (async () => {
+      await warmupArchetypeRegistry({
+        config,
+        db,
+        broker,
+        symbols,
+        registry: archetypeRegistry,
+        log,
+      });
+      const todayUtc = new Date().toISOString().slice(0, 10);
+      if (!getDailyArchetypeReview(db, todayUtc)) {
+        try {
+          await runDailyArchetypeReview({
+            config,
+            db,
+            broker,
+            symbols,
+            registry: archetypeRegistry,
+            triggerSource: 'BOOT_INIT',
+            log,
+            skipFetch: true,
+          });
+        } catch (error) {
+          log(`[daily-review] 启动首日巡检落库失败: ${(error as Error).message}`);
+        }
+      }
+    })();
+
+    // 每日 UTC 00:05（北京时间 08:05 日线收盘后）定时刷新 180d 性格分型并写入每日巡检日志
+    dailyReviewTimer = setInterval(() => {
+      if (dailyReviewRunning) return;
+      const now = new Date();
+      if (now.getUTCHours() === 0 && now.getUTCMinutes() < 5) return;
+      const todayUtc = now.toISOString().slice(0, 10);
+      const existing = getDailyArchetypeReview(db, todayUtc);
+      if (existing && existing.triggerSource === 'SCHEDULED_DAILY') return;
+      // 当天还未做过定时巡检（例如刚过 UTC 00:05）则立即执行一次并持久化
+      if (existing && now.getUTCHours() > 0) return;
+      dailyReviewRunning = true;
+      void runDailyArchetypeReview({
+        config,
+        db,
+        broker,
+        symbols,
+        registry: archetypeRegistry,
+        triggerSource: 'SCHEDULED_DAILY',
+        log,
+      })
+        .catch((error) => log(`[daily-review] 每日定时巡检失败: ${(error as Error).message}`))
+        .finally(() => {
+          dailyReviewRunning = false;
+        });
+    }, 60_000);
   }
 
   // 运维/混沌测试用：启动后 N 毫秒立刻对最新已收盘 K 线跑一次扫描（0 = 关闭）。

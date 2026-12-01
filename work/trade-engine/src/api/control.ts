@@ -39,6 +39,14 @@ import {
   seedArchetypeRegistry,
   type LiveSymbolStrategyState,
 } from '../strategy/multi-strategy-runner.ts';
+import {
+  applyDailyReviewDecision,
+  DAILY_REVIEW_SCHEDULE_ZH,
+  listDailyArchetypeReviews,
+  runDailyArchetypeReview,
+  type ArchetypeDailyReviewRecord,
+} from '../strategy/daily-review.ts';
+import { enabledSymbols } from '../config.ts';
 import type { LiveState } from './state.ts';
 
 export interface ControlDeps {
@@ -134,6 +142,7 @@ export interface StrategiesHubPayload {
   updatedAtMs: number | null;
   baselineCalibratedDate: string;
   baselineWindowLabel: string;
+  dailyReviewScheduleZh: string;
   macroRegime: MacroRegimeView;
   hardLimits: {
     leverage: number;
@@ -149,6 +158,7 @@ export interface StrategiesHubPayload {
   presets: typeof STRATEGY_PRESETS;
   symbols: LiveSymbolStrategyState[];
   livePerformance: Record<string, LiveStrategyPerformance>;
+  dailyReviews: ArchetypeDailyReviewRecord[];
 }
 
 export function buildStrategiesHubView(
@@ -171,6 +181,7 @@ export function buildStrategiesHubView(
     updatedAtMs: eff.updatedAtMs,
     baselineCalibratedDate: BASELINE_CALIBRATED_DATE,
     baselineWindowLabel: BASELINE_WINDOW_LABEL,
+    dailyReviewScheduleZh: DAILY_REVIEW_SCHEDULE_ZH,
     macroRegime: computeMacroMarketRegime(symbols),
     hardLimits: {
       leverage: config.live.leverage,
@@ -186,16 +197,55 @@ export function buildStrategiesHubView(
     presets: STRATEGY_PRESETS,
     symbols,
     livePerformance: computeLiveStrategyAttribution(db),
+    dailyReviews: listDailyArchetypeReviews(db, 30),
   };
 }
 
 const VALID_STRAT_IDS = new Set<string>(ALL_MULTI_STRATEGY_IDS);
 
-export function updateStrategiesControl(
+export async function updateStrategiesControl(
   deps: ControlDeps,
   body: Record<string, unknown>,
   nowMs = Date.now(),
-): StrategiesHubPayload {
+): Promise<StrategiesHubPayload> {
+  const reg = deps.archetypeRegistry ?? new Map<string, LiveSymbolStrategyState>();
+
+  if (body.mode === 'RUN_DAILY_REVIEW') {
+    await runDailyArchetypeReview({
+      config: deps.config,
+      db: deps.db,
+      broker: deps.broker,
+      symbols: enabledSymbols(deps.config.live),
+      registry: reg,
+      triggerSource: 'MANUAL_REFRESH',
+      log: (line) => deps.logger?.(line),
+      nowMs,
+    });
+    return buildStrategiesHubView(deps.db, deps.config, reg);
+  }
+
+  if (body.mode === 'REVIEW_DECISION') {
+    const reviewDateUtc = typeof body.reviewDateUtc === 'string' ? body.reviewDateUtc.trim() : '';
+    const symbol = typeof body.symbol === 'string' ? body.symbol.trim().toUpperCase() : '';
+    const decisionAction =
+      body.decisionAction === 'ACCEPT_CHANGE' || body.decisionAction === 'CONFIRM_MAINTAIN'
+        ? body.decisionAction
+        : null;
+    if (!reviewDateUtc || !symbol || !decisionAction) {
+      throw new Error('缺少 reviewDateUtc / symbol / decisionAction 参数');
+    }
+    applyDailyReviewDecision({
+      db: deps.db,
+      config: deps.config,
+      registry: reg,
+      reviewDateUtc,
+      symbol,
+      decisionAction,
+      nowMs,
+      log: (line) => deps.logger?.(line),
+    });
+    return buildStrategiesHubView(deps.db, deps.config, reg);
+  }
   const current = getEffectiveMultiStrategyConfig(deps.config, deps.db);
   let preset: StrategyPresetId | null = current.preset;
   let routingMode: StrategyRoutingMode = current.routingMode;

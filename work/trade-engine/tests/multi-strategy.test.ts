@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 
-import { LiveConfigFileSchema } from '../src/config.ts';
+import { LiveConfigFileSchema, loadConfig } from '../src/config.ts';
 import { RiskLedger } from '../src/risk/guard.ts';
 import { openDatabase } from '../src/db/client.ts';
 import { migrate } from '../src/db/migrations.ts';
@@ -13,6 +13,13 @@ import {
   readStrategyOverrides,
   writeStrategyOverrides,
 } from '../src/db/strategy-store.ts';
+import {
+  applyDailyReviewDecision,
+  buildDailyArchetypeReview,
+  listDailyArchetypeReviews,
+  saveDailyArchetypeReview,
+} from '../src/strategy/daily-review.ts';
+import type { LiveSymbolStrategyState } from '../src/strategy/multi-strategy-runner.ts';
 import {
   bannedStrategiesForArchetype,
   BASELINE_CALIBRATED_DATE,
@@ -314,5 +321,98 @@ describe('multi-strategy archetype routing & plugins', () => {
     assert.equal(macro.regime, 'MACRO_CHOP');
     assert.equal(macro.asOfMs, nowMs);
     assert.equal(macro.sampleCoins, 3);
+  });
+
+  it('tracks multi-day drift streaks in daily reviews and persists operator accept/maintain decisions', () => {
+    const db = openDatabase({ filePath: ':memory:' });
+    migrate(db);
+    const cfgPath = path.resolve(import.meta.dirname, '..', 'config', 'ai-live-m3-multi.json');
+    const config = loadConfig({
+      configPath: cfgPath,
+      env: {
+        TRADE_ENGINE_MODE: 'PAPER',
+        BINANCE_BASE_URL: 'https://testnet.binancefuture.com',
+        LIVE_TRADING_CONFIRM: '',
+      },
+    });
+    const startSec = 1_700_000_000;
+    const highVolBars: Kline[] = [];
+    let p = 10;
+    for (let i = 0; i < 400; i++) {
+      const open = p;
+      const close = i % 2 === 0 ? open * 1.03 : open / 1.03;
+      highVolBars.push({
+        time: startSec + i * 14_400,
+        open,
+        high: Math.max(open, close) * 1.01,
+        low: Math.min(open, close) * 0.99,
+        close,
+        volume: 1000,
+        takerBuyVolume: 500,
+        closed: true,
+      });
+      p = close;
+    }
+
+    const reg = new Map<string, LiveSymbolStrategyState>();
+    const day1Ms = Date.UTC(2026, 11, 1, 0, 5, 0);
+    const uniMetrics = classifyCoinArchetypeFrom4h('UNIUSDT', highVolBars, undefined, day1Ms);
+    reg.set('UNIUSDT', {
+      symbol: 'UNIUSDT',
+      enabled: true,
+      archetype: 'B_TREND_ALT',
+      archetypeLabelZh: 'B类 · 核心趋势山寨',
+      archetypeLabelEn: 'B · Trend Alt',
+      metrics: uniMetrics,
+      recommendedStrategies: recommendedStrategiesForArchetype('B_TREND_ALT'),
+      bannedStrategies: [],
+      activeStrategies: resolveStrategiesForSymbol({
+        symbol: 'UNIUSDT',
+        archetype: 'B_TREND_ALT',
+        enabledStrategies: STRATEGY_PRESETS.M3_QUAD.enabledStrategies,
+        routingMode: 'ARCHETYPE_AUTO',
+      }),
+      lastEvaluatedAtMs: day1Ms,
+    });
+
+    // Day 1 -> WATCH_DRIFT (1/14)
+    const d1 = buildDailyArchetypeReview({ db, config, registry: reg, triggerSource: 'SCHEDULED_DAILY', nowMs: day1Ms });
+    saveDailyArchetypeReview(db, d1);
+    const uniD1 = d1.items.find((x) => x.symbol === 'UNIUSDT')!;
+    assert.equal(uniD1.decision, 'WATCH_DRIFT');
+    assert.equal(uniD1.driftStreakDays, 1);
+    assert.ok(uniD1.proposedStrategies?.includes('chan_mtf_c4_1h'));
+    assert.ok(!uniD1.proposedStrategies?.includes('chan_pullback_p1_4h'));
+
+    // Simulate Day 13 streak in DB -> Day 14 flips to RECOMMEND_CHANGE (14/14)
+    const d13 = structuredClone(d1);
+    d13.reviewDateUtc = '2026-12-13';
+    d13.items.find((x) => x.symbol === 'UNIUSDT')!.driftStreakDays = 13;
+    saveDailyArchetypeReview(db, d13);
+
+    const day14Ms = Date.UTC(2026, 11, 14, 0, 5, 0);
+    const d14 = buildDailyArchetypeReview({ db, config, registry: reg, triggerSource: 'SCHEDULED_DAILY', nowMs: day14Ms });
+    saveDailyArchetypeReview(db, d14);
+    const uniD14 = d14.items.find((x) => x.symbol === 'UNIUSDT')!;
+    assert.equal(uniD14.decision, 'RECOMMEND_CHANGE');
+    assert.equal(uniD14.driftStreakDays, 14);
+    assert.equal(d14.recommendCount, 1);
+
+    // Operator accepts change -> writes override & updates review row cleanly
+    const accepted = applyDailyReviewDecision({
+      db,
+      config,
+      registry: reg,
+      reviewDateUtc: '2026-12-14',
+      symbol: 'UNIUSDT',
+      decisionAction: 'ACCEPT_CHANGE',
+      nowMs: day14Ms + 60_000,
+    });
+    const uniAfter = accepted.items.find((x) => x.symbol === 'UNIUSDT')!;
+    assert.equal(uniAfter.decision, 'ACCEPTED_CHANGE');
+    const storedOverrides = readStrategyOverrides(db);
+    assert.deepEqual(storedOverrides?.symbolOverrides.UNIUSDT?.strategies, uniD14.proposedStrategies);
+    assert.equal(listDailyArchetypeReviews(db, 10).length, 3);
+    db.close();
   });
 });

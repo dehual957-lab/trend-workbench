@@ -57,6 +57,27 @@ import {
   evaluateImpulseF1Position,
   evaluateImpulseF1Signal,
 } from './impulse-f1.ts';
+import { causalDailyEmaSnapshot } from './donchian-trend.ts';
+import {
+  buildTriggerBarSnapshot,
+  computeSignedSlippageBps,
+  detectOrderAnomalies,
+} from '../logging/diagnostics.ts';
+import { captureRuntimeEnv, resolveBuildVersion } from '../logging/runtime-env.ts';
+import {
+  appendOrderAuditJsonl,
+  insertOrderLog,
+  saveOrderReplaySnapshot,
+  updateOrderLogExecution,
+} from '../logging/order-log-store.ts';
+import type {
+  ExecutionSummarySnapshot,
+  MarketEnvSnapshot,
+  OrderLogStage,
+  ParamsSnapshot,
+  StrategyCompetitionCandidate,
+  StrategyContextSnapshot,
+} from '../logging/order-log-types.ts';
 
 const MS_1H = 3_600_000;
 const MS_4H = 14_400_000;
@@ -176,6 +197,8 @@ interface CandidateEntry {
   referencePrice: number;
   reasoning: string;
   snapshotMeta: Record<string, unknown>;
+  triggerBar: Kline | undefined;
+  takerBuySource?: 'KLINE_TAKER_VOL' | 'CLV_PROXY' | null;
   strategyAudits: ScanStrategyAudit[];
 }
 
@@ -335,6 +358,8 @@ export async function scanMultiStrategyBar(
     klines4h: Kline[];
     referencePrice: number;
     fundingBps: number;
+    used4hCache: boolean;
+    cached4hBucketMs: number | null;
     error?: string;
   }
 
@@ -396,6 +421,8 @@ export async function scanMultiStrategyBar(
           klines4h: k4,
           referencePrice: latest1h?.close ?? 0,
           fundingBps: 0,
+          used4hCache: cacheValid,
+          cached4hBucketMs: cacheValid ? cached4h?.bucketMs ?? null : latest4hBucketMs,
         };
       } catch (error) {
         return {
@@ -404,6 +431,8 @@ export async function scanMultiStrategyBar(
           klines4h: [],
           referencePrice: 0,
           fundingBps: 0,
+          used4hCache: false,
+          cached4hBucketMs: null,
           error: (error as Error).message,
         };
       }
@@ -877,6 +906,7 @@ export async function scanMultiStrategyBar(
         });
         if (res.hasSignal) {
           strategyAudits.push({ strategyId: sid, code, status: 'SIGNAL', detail: res.direction });
+          const dailyEma = causalDailyEmaSnapshot(data.klines4h, bar4hOpenMs);
           matchedForSymbol = {
             symbol: sym,
             strategyId: sid,
@@ -895,7 +925,22 @@ export async function scanMultiStrategyBar(
             signalClosePrice: data.referencePrice,
             referencePrice: data.referencePrice,
             reasoning: `C1_4H_N45(${lbl.zh}, htf=${res.htfDirection}, dualCenter=OUTSIDE)`,
-            snapshotMeta: { strategy: sid, archetype: arch, upper: res.upper, lower: res.lower, atr14: res.atr14 },
+            snapshotMeta: {
+              strategy: sid,
+              archetype: arch,
+              upper: res.upper,
+              lower: res.lower,
+              halfLow: res.halfLow,
+              halfHigh: res.halfHigh,
+              atr14: res.atr14,
+              htfDirection: res.htfDirection,
+              dailyEma,
+              dualCenter: res.dualCenter,
+              divergence: res.divergence,
+              barsUsed: res.barsUsed,
+            },
+            triggerBar: latest4hBar,
+            takerBuySource: null,
             strategyAudits,
           };
           break;
@@ -912,6 +957,7 @@ export async function scanMultiStrategyBar(
         });
         if (res.hasSignal) {
           strategyAudits.push({ strategyId: sid, code, status: 'SIGNAL', detail: res.direction });
+          const dailyEma = causalDailyEmaSnapshot(data.klines4h, bar4hOpenMs);
           matchedForSymbol = {
             symbol: sym,
             strategyId: sid,
@@ -930,7 +976,23 @@ export async function scanMultiStrategyBar(
             signalClosePrice: data.referencePrice,
             referencePrice: data.referencePrice,
             reasoning: `P1_4H_PULLBACK(${lbl.zh}, htf=${res.htfDirection}, tbs=${res.takerBuyShare.toFixed(2)})`,
-            snapshotMeta: { strategy: sid, archetype: arch, centerLow: res.centerLow, centerHigh: res.centerHigh, tbs: res.takerBuyShare },
+            snapshotMeta: {
+              strategy: sid,
+              archetype: arch,
+              centerLow: res.centerLow,
+              centerHigh: res.centerHigh,
+              zoneLow: res.zoneLow ?? null,
+              zoneHigh: res.zoneHigh ?? null,
+              atr14: res.atr14,
+              shockRatio: res.shockRatio ?? null,
+              htfDirection: res.htfDirection,
+              dailyEma,
+              tbs: res.takerBuyShare,
+              takerBuySource: res.takerBuySource ?? null,
+              barsUsed: res.barsUsed,
+            },
+            triggerBar: latest4hBar,
+            takerBuySource: res.takerBuySource ?? null,
             strategyAudits,
           };
           break;
@@ -966,6 +1028,7 @@ export async function scanMultiStrategyBar(
             continue;
           }
           strategyAudits.push({ strategyId: sid, code, status: 'SIGNAL', detail: res.direction });
+          const dailyEma = causalDailyEmaSnapshot(data.klines4h, barCloseMs - MS_4H);
           matchedForSymbol = {
             symbol: sym,
             strategyId: sid,
@@ -984,7 +1047,26 @@ export async function scanMultiStrategyBar(
             signalClosePrice: data.referencePrice,
             referencePrice: data.referencePrice,
             reasoning: `C4_MTF_1H(${lbl.zh}, htf=${res.htfDirection}, tbs=${res.takerBuyShare.toFixed(2)}, fund=${liveFundingBps.toFixed(2)}bp)`,
-            snapshotMeta: { strategy: sid, archetype: arch, atr1h: res.atr1h, atr4h: res.atr4h, fundingBps: liveFundingBps },
+            snapshotMeta: {
+              strategy: sid,
+              archetype: arch,
+              atr1h: res.atr1h,
+              atr4h: res.atr4h,
+              fundingBps: liveFundingBps,
+              center4hLow: res.center4hLow ?? null,
+              center4hHigh: res.center4hHigh ?? null,
+              zone4hLow: res.zone4hLow ?? null,
+              zone4hHigh: res.zone4hHigh ?? null,
+              shock4hRatio: res.shock4hRatio ?? null,
+              causal4hCloseBoundaryMs: res.causal4hCloseBoundaryMs ?? null,
+              latest1hStroke: res.latest1hStroke ?? null,
+              htfDirection: res.htfDirection,
+              dailyEma,
+              takerBuyShare: res.takerBuyShare,
+              takerBuySource: res.takerBuySource ?? null,
+            },
+            triggerBar: latest1hBar,
+            takerBuySource: res.takerBuySource ?? null,
             strategyAudits,
           };
           break;
@@ -1018,7 +1100,16 @@ export async function scanMultiStrategyBar(
             signalClosePrice: data.referencePrice,
             referencePrice: data.referencePrice,
             reasoning: `F1_1H_IMPULSE(${lbl.zh}, |body|/ATR=${res.bodyAtrRatio.toFixed(2)}, hold=${msCfg.f1.maxHoldHours}h)`,
-            snapshotMeta: { strategy: sid, archetype: arch, bodyAtrRatio: res.bodyAtrRatio, maxHoldHours: msCfg.f1.maxHoldHours },
+            snapshotMeta: {
+              strategy: sid,
+              archetype: arch,
+              atr1h: res.atr1h,
+              bodyAtrRatio: res.bodyAtrRatio,
+              maxHoldHours: msCfg.f1.maxHoldHours,
+              maxHoldMs: res.maxHoldMs,
+            },
+            triggerBar: latest1hBar,
+            takerBuySource: null,
             strategyAudits,
           };
           break;
@@ -1054,6 +1145,17 @@ export async function scanMultiStrategyBar(
 
   // ---------- Phase 3: 全局优先级排序 + 并发槽/同向/总敞口硬风控执行 ----------
   candidates.sort((a, b) => b.priority - a.priority || a.symbol.localeCompare(b.symbol));
+  const roundCandidatesBrief: StrategyCompetitionCandidate[] = candidates.map((c, idx) => ({
+    symbol: c.symbol,
+    strategyId: c.strategyId,
+    strategyCode: STRATEGY_CATALOG[c.strategyId].code,
+    direction: c.direction,
+    priority: c.priority,
+    riskWeight: c.riskWeight,
+    selectedRank: idx + 1,
+  }));
+  const buildVersion = resolveBuildVersion(config);
+  const scanTraceId = `scan:${barCloseMs}`;
 
   if (candidates.length > 0) {
     const account = await broker.getAccount();
@@ -1077,6 +1179,8 @@ export async function scanMultiStrategyBar(
     for (const cand of candidates) {
       const sym = cand.symbol;
       const symFilters = filters.get(sym);
+      const symData = dataBySymbol.get(sym);
+      const signalReadyAtMs = Date.now();
       if (!symFilters) {
         results.set(sym, {
           symbol: sym,
@@ -1091,8 +1195,11 @@ export async function scanMultiStrategyBar(
         continue;
       }
 
-      // 实时标记价 fail-closed：拉取失败绝不退化为陈旧收盘价，防止追高门失效
-      const livePremium = await getLivePremium(sym);
+      // 实时标记价 fail-closed（同时可选拉取盘口 bid/ask 用于微结构日志）：拉取失败绝不退化为陈旧收盘价，防止追高门失效
+      const [livePremium, liveBook] = await Promise.all([
+        getLivePremium(sym),
+        broker.getBookTicker(sym).catch(() => null),
+      ]);
       if (!livePremium || !(livePremium.markPrice > 0)) {
         log(`[multi] ${sym} 无法获取实时标记价(premiumIndex)，fail-closed 跳过开仓`);
         results.set(sym, {
@@ -1175,10 +1282,25 @@ export async function scanMultiStrategyBar(
       // 额外同向并发硬约束（例如 3 槽上限内同向最多 2 槽，防单边暴跌团灭）
       let finalStatus = verdict.status;
       let rejectReason = verdict.reason ? `${verdict.reason}: ${verdict.detail}` : null;
+      const gateChecks = [...(verdict.checks ?? [])];
       if (finalStatus === 'EXECUTED' && openSameDir >= msCfg.maxSameDirectionPositions) {
         finalStatus = 'REJECTED_BY_RISK';
         rejectReason = `SAME_DIRECTION_CAP: 当前同向(${cand.direction})已有 ${openSameDir}/${msCfg.maxSameDirectionPositions} 仓`;
+        gateChecks.push({
+          gate: 'SAME_DIRECTION_CAP',
+          passed: false,
+          actual: openSameDir,
+          limit: msCfg.maxSameDirectionPositions,
+        });
+      } else {
+        gateChecks.push({
+          gate: 'SAME_DIRECTION_CAP',
+          passed: true,
+          actual: openSameDir,
+          limit: msCfg.maxSameDirectionPositions,
+        });
       }
+      const gateDoneAtMs = Date.now();
 
       const tpMode: ExecutionTpMode = 'TRAILING_ONLY';
       const inserted = ledger.insertDecision(db, {
@@ -1207,7 +1329,7 @@ export async function scanMultiStrategyBar(
         rejectReason,
         strategyId: cand.strategyId,
         coinArchetype: cand.archetype,
-        createdAtMs: Date.now(),
+        createdAtMs: gateDoneAtMs,
       });
 
       upsertDecisionAudit(
@@ -1216,10 +1338,16 @@ export async function scanMultiStrategyBar(
           decisionId: inserted.id,
           traceId,
           sizingJson: verdict.sizing ? JSON.stringify(verdict.sizing) : null,
-          gateJson: JSON.stringify({ status: finalStatus, reason: rejectReason, strategyId: cand.strategyId, archetype: cand.archetype }),
+          gateJson: JSON.stringify({
+            status: finalStatus,
+            reason: rejectReason,
+            strategyId: cand.strategyId,
+            archetype: cand.archetype,
+            checks: gateChecks,
+          }),
           aiFailureCode: null,
         },
-        Date.now(),
+        gateDoneAtMs,
       );
 
       if (inserted.duplicate) {
@@ -1236,7 +1364,228 @@ export async function scanMultiStrategyBar(
         continue;
       }
 
+      // 组装 6 域结构化下单日志上下文（所有写盘包裹在 try/catch，绝不阻断实盘热路径）
+      const archState = archetypeRegistry.get(sym);
+      const effectiveStrategyParams: Record<string, unknown> =
+        cand.strategyId === 'chan_trend_c1_4h'
+          ? { ...c1Params }
+          : cand.strategyId === 'chan_pullback_p1_4h'
+            ? { ...msCfg.p1 }
+            : cand.strategyId === 'chan_mtf_c4_1h'
+              ? { ...msCfg.c4 }
+              : { ...msCfg.f1 };
+      const strategyContext: StrategyContextSnapshot = {
+        strategyId: cand.strategyId,
+        strategyCode: STRATEGY_CATALOG[cand.strategyId].code,
+        timeframe: cand.timeframe,
+        higherTimeframe: cand.timeframe === '4h' ? '1d' : '4h',
+        direction: cand.direction,
+        reasoning: cand.reasoning,
+        triggerBar: buildTriggerBarSnapshot(cand.triggerBar),
+        indicators: cand.snapshotMeta,
+        plan: {
+          entryMid: cand.entryMid,
+          entryLow: cand.entryMid,
+          entryHigh: cand.entryMid,
+          stopLoss: cand.stopLoss,
+          tp1: cand.tp1,
+          tp2: null,
+          tpMode,
+          maxHoldExitAtMs: cand.maxHoldExitAtMs,
+        },
+        symbolStrategyAudits: cand.strategyAudits,
+        roundCandidates: roundCandidatesBrief,
+        competition: {
+          openPositionsBefore: liveOpen.map((item) => ({
+            symbol: item.symbol,
+            strategyId: item.strategy_id ?? null,
+            direction: item.side === 'BUY' ? 'LONG' : 'SHORT',
+            notionalUsd: Number((item.planned_qty * (item.avg_entry_price ?? item.planned_entry)).toFixed(2)),
+            plannedStop: item.planned_stop,
+            state: item.state,
+          })),
+          openCountBefore: liveOpen.length,
+          openSameDirBefore: openSameDir,
+          usedNotionalUsd: Number(usedNotional.toFixed(2)),
+          remainingNotionalPct: Number(remainingNotionalPct.toFixed(4)),
+          perSlotMaxNotionalPct: Number(perSlotMaxNotionalPct.toFixed(4)),
+        },
+      };
+
+      const bestBid = liveBook && liveBook.bidPrice > 0 ? liveBook.bidPrice : null;
+      const bestAsk = liveBook && liveBook.askPrice > 0 ? liveBook.askPrice : null;
+      const spreadBps =
+        bestBid !== null && bestAsk !== null
+          ? Math.round(((bestAsk - bestBid) / ((bestAsk + bestBid) / 2)) * 10_000 * 100) / 100
+          : null;
+      const signalToMarkBps = computeSignedSlippageBps(cand.direction, cand.entryMid, cand.referencePrice);
+      const marketEnv: MarketEnvSnapshot = {
+        signalEntryMid: cand.entryMid,
+        markPrice: cand.referencePrice,
+        indexPrice: null,
+        bestBid,
+        bestAsk,
+        spreadBps,
+        signalToMarkBps,
+        fundingRate8h: livePremium ? livePremium.fundingRate8h : null,
+        fundingBps: livePremium ? Math.round(livePremium.fundingRate8h * 10_000 * 100) / 100 : null,
+        nextFundingTimeMs: livePremium ? livePremium.nextFundingTimeMs : null,
+        archetype: archState
+          ? {
+              code: archState.archetype,
+              labelZh: archState.archetypeLabelZh,
+              source: archState.metrics.source ?? null,
+              medAtr4hPct: archState.metrics.medAtr4hPct,
+              betaToBtc4h: archState.metrics.betaToBtc4h,
+              vr12_60d: archState.metrics.vr12_60d ?? null,
+              driftDetected: archState.metrics.driftDetected ?? null,
+            }
+          : null,
+        macroRegime: null,
+      };
+
+      const paramsSnapshot: ParamsSnapshot = {
+        buildVersion,
+        engineStrategyMode: config.live.strategy,
+        aiPolicy: config.live.aiPolicy,
+        decisionPolicy: config.live.decisionPolicy,
+        routingMode: eff.routingMode,
+        preset: eff.preset,
+        enabledStrategies: eff.enabledStrategies,
+        symbolOverride: eff.symbolOverrides[sym] ? { ...eff.symbolOverrides[sym] } : null,
+        strategyBudget: { riskWeight: cand.riskWeight, priority: cand.priority },
+        effectiveStrategyParams,
+        riskAndEquity: {
+          equitySource: config.live.equitySource,
+          rawExchangeEquityUsd: rawEquityUsd,
+          equityCapUsd: config.live.equityCapUsd,
+          effectiveEquityUsd,
+          sizingEquityUsd,
+          unrealizedPnlUsd: account.unrealizedPnlUsd,
+          leverage: config.live.leverage,
+          riskPerTradePct: config.live.riskPerTradePct,
+          effectiveRiskPct: config.live.riskPerTradePct * cand.riskWeight,
+          maxNotionalPct: config.live.maxNotionalPct,
+          estimatedRoundTripCostPct: config.live.estimatedRoundTripCostPct,
+          maxConcurrentPositions: config.live.maxConcurrentPositions,
+          maxSameDirectionPositions: msCfg.maxSameDirectionPositions,
+          riskLedger: { ...risk },
+        },
+        gateChecks,
+        sizing: verdict.sizing,
+        exchangeFilters: {
+          tickSize: symFilters.tickSize,
+          stepSize: symFilters.stepSize,
+          minQty: symFilters.minQty,
+          minNotional: symFilters.minNotional,
+          pricePrecision: symFilters.pricePrecision,
+          quantityPrecision: symFilters.quantityPrecision,
+          status: symFilters.status,
+        },
+      };
+
+      const snapEngine = state.snapshot('live').engine;
+      const initialRuntimeEnv = captureRuntimeEnv({
+        config,
+        nowMs: gateDoneAtMs,
+        exchangeClockOffsetMs: broker.currentTimeOffsetMs ?? null,
+        barCloseMs,
+        scanStartedAtMs,
+        signalReadyAtMs,
+        gateDoneAtMs,
+        feedStatus: health.feedStatus,
+        reconcileStatus: health.reconcileStatus,
+        wsLastFrameAgeMs: snapEngine.ages.marketDataMs,
+        lastReconcileAgeMs:
+          health.last_reconcile_ms !== null ? Math.max(0, gateDoneAtMs - health.last_reconcile_ms) : null,
+        used4hCache: symData?.used4hCache ?? null,
+        cached4hBucketMs: symData?.cached4hBucketMs ?? null,
+        expected4hBucketMs: latest4hBucketMs,
+        kline1hCount: symData?.klines1h.length ?? 0,
+        kline1hLastClosedMs: symData ? latestClosedBarMs(symData.klines1h) : null,
+        kline4hCount: symData?.klines4h.length ?? 0,
+        kline4hLastClosedMs: symData ? latestClosedBarMs(symData.klines4h) : null,
+        premiumFetchOk: livePremium !== null,
+        bookFetchOk: liveBook !== null,
+      });
+
+      const initialAnomalies = detectOrderAnomalies({
+        takerBuySource: cand.takerBuySource ?? null,
+        runtimeEnv: initialRuntimeEnv,
+      });
+
+      const initialStage: OrderLogStage =
+        finalStatus === 'EXECUTED' && verdict.sizing?.ok
+          ? 'SUBMITTED'
+          : finalStatus === 'VETOED_BY_AI' || finalStatus === 'AI_FALLBACK_HOLD'
+            ? 'VETOED'
+            : 'REJECTED';
+
+      let orderLogId: number | null = null;
+      try {
+        orderLogId = insertOrderLog(db, {
+          traceId,
+          scanTraceId,
+          decisionId: inserted.id,
+          symbol: sym,
+          timeframe: cand.timeframe,
+          closedBarTimeMs: cand.closedBarTimeMs,
+          barCloseTimeMs: barCloseMs,
+          strategyId: cand.strategyId,
+          strategyCode: STRATEGY_CATALOG[cand.strategyId].code,
+          coinArchetype: cand.archetype,
+          direction: cand.direction,
+          stage: initialStage,
+          finalGateStatus: finalStatus,
+          rejectReason,
+          plannedEntry: cand.entryMid,
+          markPrice: cand.referencePrice,
+          plannedStop: verdict.stopPrice ?? cand.stopLoss,
+          plannedQty: verdict.sizing?.ok ? verdict.sizing.qty : null,
+          riskUsd: verdict.sizing?.ok ? verdict.sizing.riskUsd : null,
+          anomalyFlags: initialAnomalies,
+          strategyContext,
+          marketEnv,
+          paramsSnapshot,
+          runtimeEnv: initialRuntimeEnv,
+          nowMs: gateDoneAtMs,
+        });
+      } catch (err) {
+        log(`[order-log] 写入初始日志失败（不阻断交易）: ${(err as Error).message}`);
+      }
+
       if (finalStatus !== 'EXECUTED' || !verdict.sizing || !verdict.sizing.ok) {
+        if (orderLogId !== null) {
+          try {
+            if (symData) {
+              saveOrderReplaySnapshot(db, orderLogId, {
+                klines1h: symData.klines1h,
+                klines4h: symData.klines4h,
+                btc4h,
+                nowMs: gateDoneAtMs,
+              });
+            }
+            appendOrderAuditJsonl(
+              config.logDir,
+              {
+                event: 'ORDER_LOG_REJECTED',
+                orderLogId,
+                traceId,
+                decisionId: inserted.id,
+                symbol: sym,
+                strategyId: cand.strategyId,
+                direction: cand.direction,
+                finalGateStatus: finalStatus,
+                rejectReason,
+                anomalyFlags: initialAnomalies,
+                paramsVersion: buildVersion,
+              },
+              gateDoneAtMs,
+            );
+          } catch (err) {
+            log(`[order-log] 拒绝单黑匣子写入失败: ${(err as Error).message}`);
+          }
+        }
         results.set(sym, {
           symbol: sym,
           outcome: 'GATE_REJECTED',
@@ -1250,7 +1599,8 @@ export async function scanMultiStrategyBar(
         continue;
       }
 
-      const submitAtMs = Date.now();
+      const orderSubmitAtMs = Date.now();
+      const submitAtMs = orderSubmitAtMs;
       const execOutcome = await engine.execute({
         decisionId: inserted.id,
         symbol: sym,
@@ -1269,6 +1619,7 @@ export async function scanMultiStrategyBar(
         maxHoldExitAtMs: cand.maxHoldExitAtMs,
       });
       const filledAtMs = Date.now();
+      const protectedAtMs = filledAtMs;
       phase3Mutated = true;
 
       const signalClose = cand.signalClosePrice;
@@ -1279,6 +1630,164 @@ export async function scanMultiStrategyBar(
           : null;
       const isFundingSettlementHour = Math.floor(barCloseMs / MS_1H) % 8 === 0;
 
+      const entryFilledAtMs =
+        execOutcome.status === 'PROTECTED' || execOutcome.status === 'EMERGENCY_CLOSED'
+          ? Math.max(orderSubmitAtMs, protectedAtMs - Math.max(0, execOutcome.nakedMs))
+          : null;
+      const slipVsSignal = computeSignedSlippageBps(cand.direction, cand.entryMid, execOutcome.avgEntryPrice);
+      const slipVsMark = computeSignedSlippageBps(cand.direction, cand.referencePrice, execOutcome.avgEntryPrice);
+      const roundedStop = verdict.stopPrice ?? cand.stopLoss;
+      const stopDistancePct =
+        execOutcome.avgEntryPrice && execOutcome.avgEntryPrice > 0
+          ? Number(((Math.abs(execOutcome.avgEntryPrice - roundedStop) / execOutcome.avgEntryPrice) * 100).toFixed(4))
+          : null;
+      const barCloseToSubmitMs = Math.max(0, orderSubmitAtMs - barCloseMs);
+
+      const finalRuntimeEnv = captureRuntimeEnv({
+        config,
+        nowMs: protectedAtMs,
+        exchangeClockOffsetMs: broker.currentTimeOffsetMs ?? null,
+        barCloseMs,
+        scanStartedAtMs,
+        signalReadyAtMs,
+        gateDoneAtMs,
+        orderSubmitAtMs,
+        entryFilledAtMs,
+        protectedAtMs,
+        nakedMs: execOutcome.nakedMs,
+        feedStatus: health.feedStatus,
+        reconcileStatus: health.reconcileStatus,
+        wsLastFrameAgeMs: snapEngine.ages.marketDataMs,
+        lastReconcileAgeMs:
+          health.last_reconcile_ms !== null ? Math.max(0, protectedAtMs - health.last_reconcile_ms) : null,
+        used4hCache: symData?.used4hCache ?? null,
+        cached4hBucketMs: symData?.cached4hBucketMs ?? null,
+        expected4hBucketMs: latest4hBucketMs,
+        kline1hCount: symData?.klines1h.length ?? 0,
+        kline1hLastClosedMs: symData ? latestClosedBarMs(symData.klines1h) : null,
+        kline4hCount: symData?.klines4h.length ?? 0,
+        kline4hLastClosedMs: symData ? latestClosedBarMs(symData.klines4h) : null,
+        premiumFetchOk: livePremium !== null,
+        bookFetchOk: liveBook !== null,
+      });
+
+      const executionSummary: ExecutionSummarySnapshot = {
+        status: execOutcome.status,
+        intentId: execOutcome.intentId,
+        clientOrderId: execOutcome.clientOrderId,
+        plannedEntry: cand.entryMid,
+        markPriceAtSubmit: cand.referencePrice,
+        avgEntryPrice: execOutcome.avgEntryPrice,
+        plannedQty: verdict.sizing.qty,
+        filledQty: execOutcome.filledQty,
+        fillRatio:
+          verdict.sizing.qty > 0
+            ? Number((execOutcome.filledQty / verdict.sizing.qty).toFixed(4))
+            : null,
+        slippageVsSignalBps: slipVsSignal,
+        slippageVsMarkBps: slipVsMark,
+        plannedStopRaw: cand.stopLoss,
+        roundedStop,
+        stopDistancePct,
+        stopLossOrderId: execOutcome.stopLossOrderId,
+        stopLossAttempts: execOutcome.stopLossAttempts ?? null,
+        tpOrders: execOutcome.tpOrders,
+        nakedMs: execOutcome.nakedMs,
+        errors: execOutcome.errors,
+        detail: execOutcome.detail,
+      };
+
+      const execAnomalies = detectOrderAnomalies({
+        slippageVsSignalBps: slipVsSignal,
+        slippageVsMarkBps: slipVsMark,
+        barCloseToSubmitMs,
+        nakedMs: execOutcome.nakedMs,
+        stopLossAttempts: execOutcome.stopLossAttempts ?? null,
+        plannedQty: verdict.sizing.qty,
+        filledQty: execOutcome.filledQty,
+        execStatus: execOutcome.status,
+        takerBuySource: cand.takerBuySource ?? null,
+        runtimeEnv: finalRuntimeEnv,
+      });
+
+      const finalStage: OrderLogStage =
+        execOutcome.status === 'PROTECTED'
+          ? 'PROTECTED'
+          : execOutcome.status === 'EMERGENCY_CLOSED'
+            ? 'CLOSED'
+            : execOutcome.status === 'PAUSED_BEFORE_SUBMIT' || execOutcome.status === 'DUPLICATE_SUPPRESSED'
+              ? 'CANCELED'
+              : 'FAILED';
+
+      // 补写 decision_audit.execution_json（修复多策略模式下长期为 null 的盲区）
+      try {
+        upsertDecisionAudit(
+          db,
+          {
+            decisionId: inserted.id,
+            traceId,
+            executionJson: JSON.stringify(executionSummary),
+          },
+          protectedAtMs,
+        );
+      } catch (err) {
+        log(`[order-log] 回写 decision_audit.execution_json 失败: ${(err as Error).message}`);
+      }
+
+      // 保护单落定后再补写 order_logs 与压缩黑匣子，确保热路径 0ms 增量延迟
+      if (orderLogId !== null) {
+        try {
+          updateOrderLogExecution(db, orderLogId, {
+            stage: finalStage,
+            intentId: execOutcome.intentId,
+            clientOrderId: execOutcome.clientOrderId,
+            execStatus: execOutcome.status,
+            avgEntryPrice: execOutcome.avgEntryPrice,
+            filledQty: execOutcome.filledQty,
+            slippageVsSignalBps: slipVsSignal,
+            slippageVsMarkBps: slipVsMark,
+            barCloseToSubmitMs,
+            nakedMs: execOutcome.nakedMs,
+            anomalyFlags: execAnomalies,
+            runtimeEnv: finalRuntimeEnv,
+            executionSummary,
+            nowMs: protectedAtMs,
+          });
+          if (symData) {
+            saveOrderReplaySnapshot(db, orderLogId, {
+              klines1h: symData.klines1h,
+              klines4h: symData.klines4h,
+              btc4h,
+              nowMs: protectedAtMs,
+            });
+          }
+          appendOrderAuditJsonl(
+            config.logDir,
+            {
+              event: 'ORDER_LOG_EXECUTED',
+              orderLogId,
+              traceId,
+              decisionId: inserted.id,
+              intentId: execOutcome.intentId,
+              clientOrderId: execOutcome.clientOrderId,
+              symbol: sym,
+              strategyId: cand.strategyId,
+              direction: cand.direction,
+              stage: finalStage,
+              execStatus: execOutcome.status,
+              slippageVsSignalBps: slipVsSignal,
+              slippageVsMarkBps: slipVsMark,
+              barCloseToSubmitMs,
+              nakedMs: execOutcome.nakedMs,
+              anomalyFlags: execAnomalies,
+              paramsVersion: buildVersion,
+            },
+            protectedAtMs,
+          );
+        } catch (err) {
+          log(`[order-log] 补写执行日志/黑匣子失败（不阻断交易）: ${(err as Error).message}`);
+        }
+      }
       insertEngineEvent(db, {
         atMs: filledAtMs,
         traceId,
@@ -1287,11 +1796,15 @@ export async function scanMultiStrategyBar(
         decisionId: inserted.id,
         intentId: execOutcome.intentId ?? undefined,
         detail: {
+          orderLogId,
           strategyId: cand.strategyId,
           archetype: cand.archetype,
           status: execOutcome.status,
           filledQty: execOutcome.filledQty,
           avgEntryPrice: execOutcome.avgEntryPrice,
+          slippageVsSignalBps: slipVsSignal,
+          nakedMs: execOutcome.nakedMs,
+          anomalyFlags: execAnomalies,
           tca: {
             barCloseMs,
             scanStartedAtMs,
@@ -1315,7 +1828,7 @@ export async function scanMultiStrategyBar(
         `${sym} [${STRATEGY_CATALOG[cand.strategyId].code}] ${cand.direction} ${execOutcome.status}`,
         `${cand.reasoning} · qty=${execOutcome.filledQty} @ ${execOutcome.avgEntryPrice ?? cand.referencePrice}`,
       );
-      log(`[multi:${STRATEGY_CATALOG[cand.strategyId].code}] ${sym} ${cand.direction} -> ${execOutcome.status} (intent=${execOutcome.intentId})`);
+      log(`[multi:${STRATEGY_CATALOG[cand.strategyId].code}] ${sym} ${cand.direction} -> ${execOutcome.status} (intent=${execOutcome.intentId} orderLog=${orderLogId ?? '-'})`);
 
       results.set(sym, {
         symbol: sym,

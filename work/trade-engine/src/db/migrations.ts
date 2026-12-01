@@ -12,7 +12,7 @@
  */
 import type { Db } from './client.ts';
 
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 export const CORE_TABLES = [
   'ai_decisions',
@@ -33,6 +33,8 @@ export const AUDIT_TABLES = [
   'control_audit',
   'last_exchange_snapshot',
   'preflight_reports',
+  'order_logs',
+  'order_replay_snapshots',
 ] as const;
 
 export type CoreTable = (typeof CORE_TABLES)[number];
@@ -330,6 +332,82 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_engine_events_scan_completed
   ON engine_events (trace_id) WHERE kind = 'SCAN_COMPLETED';
 `;
 
+/**
+ * v9: 策略下单与全链路回溯日志系统（冷热分层：order_logs 轻索引宽表 + order_replay_snapshots gzip 黑匣子）。
+ * 同时补齐 engine_events 的 intent_id / decision_id 索引，修复持仓期事件断链。
+ */
+export const SCHEMA_V9_SQL = `
+CREATE TABLE IF NOT EXISTS order_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  schema_version TEXT NOT NULL DEFAULT 'order-log.v1',
+  trace_id TEXT NOT NULL,
+  scan_trace_id TEXT,
+  decision_id INTEGER REFERENCES ai_decisions(id),
+  intent_id INTEGER REFERENCES trade_intents(id),
+  client_order_id TEXT,
+  symbol TEXT NOT NULL,
+  timeframe TEXT NOT NULL,
+  closed_bar_time_ms INTEGER NOT NULL,
+  bar_close_time_ms INTEGER NOT NULL,
+  strategy_id TEXT NOT NULL,
+  strategy_code TEXT NOT NULL,
+  coin_archetype TEXT,
+  direction TEXT NOT NULL CHECK (direction IN ('LONG','SHORT')),
+  stage TEXT NOT NULL CHECK (stage IN (
+    'REJECTED','VETOED','SUBMITTED','PROTECTED','CLOSED','FAILED','CANCELED'
+  )),
+  final_gate_status TEXT NOT NULL,
+  reject_reason TEXT,
+  exec_status TEXT,
+  exit_reason TEXT,
+  planned_entry REAL,
+  mark_price REAL,
+  avg_entry_price REAL,
+  planned_stop REAL,
+  planned_qty REAL,
+  filled_qty REAL,
+  risk_usd REAL,
+  slippage_vs_signal_bps REAL,
+  slippage_vs_mark_bps REAL,
+  bar_close_to_submit_ms INTEGER,
+  naked_ms INTEGER,
+  realized_pnl_usd REAL,
+  net_pnl_bps REAL,
+  git_commit TEXT,
+  config_version TEXT,
+  config_hash TEXT,
+  anomaly_count INTEGER NOT NULL DEFAULT 0,
+  anomaly_flags_json TEXT NOT NULL DEFAULT '[]',
+  strategy_context_json TEXT NOT NULL,
+  market_env_json TEXT NOT NULL,
+  params_snapshot_json TEXT NOT NULL,
+  runtime_env_json TEXT NOT NULL,
+  execution_summary_json TEXT,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_logs_created ON order_logs (created_at_ms DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_order_logs_symbol_strategy ON order_logs (symbol, strategy_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_order_logs_stage_anomaly ON order_logs (stage, anomaly_count, id DESC);
+CREATE INDEX IF NOT EXISTS idx_order_logs_decision ON order_logs (decision_id);
+CREATE INDEX IF NOT EXISTS idx_order_logs_intent ON order_logs (intent_id);
+CREATE INDEX IF NOT EXISTS idx_order_logs_trace ON order_logs (trace_id);
+CREATE INDEX IF NOT EXISTS idx_order_logs_cid ON order_logs (client_order_id);
+
+CREATE TABLE IF NOT EXISTS order_replay_snapshots (
+  order_log_id INTEGER PRIMARY KEY REFERENCES order_logs(id) ON DELETE CASCADE,
+  encoding TEXT NOT NULL DEFAULT 'gzip+json',
+  kline_digest_json TEXT NOT NULL,
+  kline_window_blob BLOB NOT NULL,
+  byte_size INTEGER NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_engine_events_intent ON engine_events (intent_id, id ASC);
+CREATE INDEX IF NOT EXISTS idx_engine_events_decision ON engine_events (decision_id, id ASC);
+`;
+
 function hasColumn(db: Db, table: string, column: string): boolean {
   return db.all<{ name: string }>(`PRAGMA table_info(${table})`).some((row) => row.name === column);
 }
@@ -357,6 +435,7 @@ export function migrate(db: Db, options: { nowMs?: number } = {}): MigrationRepo
   // v2 全部对象都是 IF NOT EXISTS / 列检查，重复执行安全；这样也能修复半截迁移。
   db.exec(SCHEMA_V2_SQL);
   db.exec(SCHEMA_V3_SQL);
+  db.exec(SCHEMA_V9_SQL);
   addColumnIfMissing(db, 'ai_decisions', 'trace_id', 'trace_id TEXT');
   addColumnIfMissing(db, 'ai_decisions', 'plan_id', 'plan_id INTEGER');
   addColumnIfMissing(db, 'ai_decisions', 'plan_anchor_key', 'plan_anchor_key TEXT');

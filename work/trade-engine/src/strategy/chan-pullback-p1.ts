@@ -61,6 +61,10 @@ export interface ChanPullbackP1SignalMatch {
   centerLow: number;
   centerHigh: number;
   takerBuyShare: number;
+  takerBuySource?: 'KLINE_TAKER_VOL' | 'CLV_PROXY';
+  zoneLow?: number;
+  zoneHigh?: number;
+  shockRatio?: number;
   barsUsed: number;
 }
 
@@ -243,6 +247,16 @@ export function evaluateChanPullbackP1Signal(input: {
   const stopLoss = direction === 'LONG' ? ref - risk : ref + risk;
   const tp1 = direction === 'LONG' ? ref + params.referenceTpR * risk : ref - params.referenceTpR * risk;
 
+  const takerBuySource: 'KLINE_TAKER_VOL' | 'CLV_PROXY' =
+    input.takerBuyShare !== undefined && input.takerBuyShare !== null && Number.isFinite(input.takerBuyShare)
+      ? 'KLINE_TAKER_VOL'
+      : 'CLV_PROXY';
+  const shockRatio = prevAtr > 0 ? Number((tr / prevAtr).toFixed(4)) : 0;
+  const zoneLow =
+    direction === 'LONG' ? center.high - params.zoneBelowAtr * atr14 : center.low - params.zoneAboveAtr * atr14;
+  const zoneHigh =
+    direction === 'LONG' ? center.high + params.zoneAboveAtr * atr14 : center.low + params.zoneBelowAtr * atr14;
+
   return {
     hasSignal: true,
     symbol: input.symbol,
@@ -257,6 +271,10 @@ export function evaluateChanPullbackP1Signal(input: {
     centerLow: center.low,
     centerHigh: center.high,
     takerBuyShare: tbs,
+    takerBuySource,
+    zoneLow,
+    zoneHigh,
+    shockRatio,
     barsUsed: closed.length,
   };
 }

@@ -166,6 +166,7 @@ export interface ExecuteOutcome {
   filledQty: number;
   avgEntryPrice: number | null;
   stopLossOrderId: string | null;
+  stopLossAttempts?: number;
   tpOrders: string[];
   nakedMs: number;
   errors: string[];
@@ -345,6 +346,7 @@ export class ExecutionEngine {
         filledQty,
         avgEntryPrice: avgPrice,
         stopLossOrderId: null,
+        stopLossAttempts: protection.stopLossAttempts,
         tpOrders: protection.tpOrders,
         nakedMs,
         errors,
@@ -370,6 +372,7 @@ export class ExecutionEngine {
       filledQty,
       avgEntryPrice: avgPrice,
       stopLossOrderId: protection.stopLossOrderId,
+      stopLossAttempts: protection.stopLossAttempts,
       tpOrders: protection.tpOrders,
       nakedMs,
       errors,
@@ -660,15 +663,17 @@ export class ExecutionEngine {
     cidBase: string,
     filledQty: number,
     errors: string[],
-  ): Promise<{ stopLossOrderId: string | null; tpOrders: string[] }> {
+  ): Promise<{ stopLossOrderId: string | null; stopLossAttempts: number; tpOrders: string[] }> {
     const { symbol, direction, filters } = request;
     const exitSide = OPPOSITE(ENTRY_SIDE(direction));
     const stopPrice = roundStopForSide(direction, request.stopPrice, filters.tickSize);
 
     const slClientId = childClientOrderId(cidBase, 'STOP_LOSS');
     let stopLossOrderId: string | null = null;
+    let stopLossAttempts = 0;
     let lastStopError: string | null = null;
     for (let attempt = 1; attempt <= this.stopLossRetries; attempt += 1) {
+      stopLossAttempts = attempt;
       try {
         const placed = await this.placeChild({
           intentId,
@@ -720,7 +725,7 @@ export class ExecutionEngine {
       errors.push(`STOP_LOSS 全部失败: ${lastStopError ?? 'unknown'}`);
     }
 
-    return { stopLossOrderId, tpOrders };
+    return { stopLossOrderId, stopLossAttempts, tpOrders };
   }
 
   private async tryPlaceTp(

@@ -189,6 +189,8 @@ export function isUnknownOutcomeError(error: unknown): boolean {
 export interface BrokerAdapter {
   readonly name: string;
   readonly mode: 'PAPER' | 'LIVE';
+  /** 当前校准后的本地与交易所时钟偏移（毫秒，正数表示本地慢；可选） */
+  readonly currentTimeOffsetMs?: number;
 
   ping(): Promise<void>;
   getServerTimeMs(): Promise<number>;

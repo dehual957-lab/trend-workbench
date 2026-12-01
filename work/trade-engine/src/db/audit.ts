@@ -532,17 +532,76 @@ export function latestPreflightReport(db: Db): PreflightReportRow | undefined {
   return db.get<PreflightReportRow>('SELECT * FROM preflight_reports ORDER BY id DESC LIMIT 1');
 }
 
-/** 保留周期：默认保留 30 天或 5 万条事件，避免小 VPS 磁盘与 WAL 膨胀。 */
-export function pruneAuditRows(db: Db, nowMs: number, options: { retentionMs?: number; maxEvents?: number } = {}): void {
+/**
+ * 保留周期治理：
+ *   - engine_events：30 天或 5 万条（优先保留仍关联活跃持仓的事件）；
+ *   - order_logs：365 天（永不删未平仓关联记录）；
+ *   - order_replay_snapshots：180 天 + 200 MB 软上限（超限时先裁剪 REJECTED/VETOED 最老黑匣子）。
+ */
+export function pruneAuditRows(
+  db: Db,
+  nowMs: number,
+  options: {
+    retentionMs?: number;
+    maxEvents?: number;
+    orderLogRetentionMs?: number;
+    replayRetentionMs?: number;
+    replayMaxBytes?: number;
+  } = {},
+): void {
   const retentionMs = options.retentionMs ?? 30 * 24 * 3_600_000;
   const cutoff = nowMs - retentionMs;
-  db.run('DELETE FROM engine_events WHERE at_ms < ?', [cutoff]);
+  db.run(
+    `DELETE FROM engine_events
+      WHERE at_ms < ?
+        AND (intent_id IS NULL OR intent_id NOT IN (
+          SELECT id FROM trade_intents WHERE state IN ('PENDING_SUBMIT','ENTRY_FILLED','EXIT_PROTECTED','ERROR_RECONCILE')
+        ))`,
+    [cutoff],
+  );
   db.run('DELETE FROM reconcile_reports WHERE created_at_ms < ?', [cutoff]);
   db.run('DELETE FROM control_audit WHERE requested_at_ms < ?', [nowMs - 365 * 24 * 3_600_000]);
   const maxEvents = options.maxEvents ?? 50_000;
   db.run(
     `DELETE FROM engine_events
-      WHERE id NOT IN (SELECT id FROM engine_events ORDER BY id DESC LIMIT ?)`,
+      WHERE id NOT IN (SELECT id FROM engine_events ORDER BY id DESC LIMIT ?)
+        AND (intent_id IS NULL OR intent_id NOT IN (
+          SELECT id FROM trade_intents WHERE state IN ('PENDING_SUBMIT','ENTRY_FILLED','EXIT_PROTECTED','ERROR_RECONCILE')
+        ))`,
     [maxEvents],
   );
+
+  // order_logs 与黑匣子（兼容旧库表尚未创建的情况）
+  try {
+    const orderRetentionMs = options.orderLogRetentionMs ?? 365 * 24 * 3_600_000;
+    db.run(
+      `DELETE FROM order_logs
+        WHERE created_at_ms < ?
+          AND (intent_id IS NULL OR intent_id NOT IN (
+            SELECT id FROM trade_intents WHERE state IN ('PENDING_SUBMIT','ENTRY_FILLED','EXIT_PROTECTED','ERROR_RECONCILE')
+          ))`,
+      [nowMs - orderRetentionMs],
+    );
+    const replayRetentionMs = options.replayRetentionMs ?? 180 * 24 * 3_600_000;
+    db.run('DELETE FROM order_replay_snapshots WHERE created_at_ms < ?', [nowMs - replayRetentionMs]);
+    const replayMaxBytes = options.replayMaxBytes ?? 200 * 1024 * 1024;
+    const totalRow = db.get<{ total: number }>('SELECT COALESCE(SUM(byte_size), 0) AS total FROM order_replay_snapshots');
+    let totalBytes = Number(totalRow?.total ?? 0);
+    if (totalBytes > replayMaxBytes) {
+      const candidates = db.all<{ order_log_id: number; byte_size: number }>(
+        `SELECT s.order_log_id, s.byte_size
+           FROM order_replay_snapshots s
+           JOIN order_logs o ON o.id = s.order_log_id
+          ORDER BY CASE WHEN o.stage IN ('REJECTED','VETOED') AND o.anomaly_count = 0 THEN 0 ELSE 1 END ASC,
+                   s.created_at_ms ASC`,
+      );
+      for (const row of candidates) {
+        if (totalBytes <= replayMaxBytes) break;
+        db.run('DELETE FROM order_replay_snapshots WHERE order_log_id = ?', [row.order_log_id]);
+        totalBytes -= Number(row.byte_size ?? 0);
+      }
+    }
+  } catch {
+    /* 兼容尚未执行 v9 迁移的历史数据库 */
+  }
 }

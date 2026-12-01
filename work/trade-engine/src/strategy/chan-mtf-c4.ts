@@ -58,7 +58,22 @@ export interface ChanMtfC4SignalMatch {
   atr4h: number;
   htfDirection: HtfDirection;
   takerBuyShare: number;
+  takerBuySource?: 'KLINE_TAKER_VOL' | 'CLV_PROXY';
   fundingBps: number;
+  center4hLow?: number;
+  center4hHigh?: number;
+  zone4hLow?: number;
+  zone4hHigh?: number;
+  shock4hRatio?: number;
+  causal4hCloseBoundaryMs?: number;
+  latest1hStroke?: {
+    direction: string;
+    startTime: number;
+    endTime: number;
+    startPrice: number;
+    endPrice: number;
+    confirmedAt: number;
+  } | null;
 }
 
 export interface ChanMtfC4SignalNone {
@@ -203,6 +218,14 @@ export function evaluateChanMtfC4Signal(input: {
   const stopLoss = direction === 'LONG' ? ref - risk : ref + risk;
   const tp1 = direction === 'LONG' ? ref + params.referenceTpR * risk : ref - params.referenceTpR * risk;
 
+  const takerBuySource: 'KLINE_TAKER_VOL' | 'CLV_PROXY' =
+    input.takerBuyShare1h !== undefined && input.takerBuyShare1h !== null && Number.isFinite(input.takerBuyShare1h)
+      ? 'KLINE_TAKER_VOL'
+      : 'CLV_PROXY';
+  const shock4hRatio = prevAtr4h > 0 ? Number((tr4h / prevAtr4h).toFixed(4)) : 0;
+  const zone4hLow = direction === 'LONG' ? center4h.high - 0.5 * atr4h : center4h.low - 1.2 * atr4h;
+  const zone4hHigh = direction === 'LONG' ? center4h.high + 1.2 * atr4h : center4h.low + 0.5 * atr4h;
+
   return {
     hasSignal: true,
     symbol: input.symbol,
@@ -216,7 +239,24 @@ export function evaluateChanMtfC4Signal(input: {
     atr4h,
     htfDirection,
     takerBuyShare: tbs,
+    takerBuySource,
     fundingBps,
+    center4hLow: center4h.low,
+    center4hHigh: center4h.high,
+    zone4hLow,
+    zone4hHigh,
+    shock4hRatio,
+    causal4hCloseBoundaryMs: closeBoundaryMs,
+    latest1hStroke: lastStroke1h
+      ? {
+          direction: lastStroke1h.direction,
+          startTime: lastStroke1h.from.time,
+          endTime: lastStroke1h.to.time,
+          startPrice: lastStroke1h.from.price,
+          endPrice: lastStroke1h.to.price,
+          confirmedAt: lastStroke1h.confirmedAt,
+        }
+      : null,
   };
 }
 

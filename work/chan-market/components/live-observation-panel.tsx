@@ -26,6 +26,7 @@ import {
   strategyDisplay,
 } from '@/lib/live-strategy-format';
 import { strategyShortCode } from '@/lib/strategy-recommender';
+import OrderLogsTab from './order-logs-tab';
 import StrategyHubTab from './strategy-hub-tab';
 import {
   translateDecisionHeadline,
@@ -34,7 +35,7 @@ import {
   translateTpMode,
 } from '@/lib/live-cockpit';
 
-type Tab = 'positions' | 'strategies' | 'ledger' | 'counterfactual' | 'review' | 'config';
+type Tab = 'positions' | 'logs' | 'strategies' | 'ledger' | 'counterfactual' | 'review' | 'config';
 type ReviewAttribution = 'symbol' | 'direction' | 'funding' | 'exit';
 
 interface Props {
@@ -47,6 +48,8 @@ interface Props {
   onRefresh: () => void;
   onControl: (action: 'pause' | 'reconcile' | 'kill' | 'strategies', payload?: Record<string, unknown>) => Promise<unknown>;
   onDecision: (id: number) => void;
+  onOrderLog?: (id: number) => void;
+  onJumpToChart?: (target: { symbol: string; timeframe: string; barTimeMs: number }) => void;
   autoKill?: boolean;
   onAutoKillConsumed?: () => void;
   autoPause?: boolean;
@@ -175,6 +178,8 @@ export default function LiveObservationPanel({
   onRefresh,
   onControl,
   onDecision,
+  onOrderLog,
+  onJumpToChart,
   autoKill = false,
   onAutoKillConsumed,
   autoPause = false,
@@ -193,7 +198,7 @@ export default function LiveObservationPanel({
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [reviewUnsupported, setReviewUnsupported] = useState(false);
   const [reviewAttribution, setReviewAttribution] = useState<ReviewAttribution>('symbol');
-  const [decisionSymbol, setDecisionSymbol] = useState<'ALL' | 'BTC' | 'ETH' | 'SOL'>('ALL');
+  const [decisionSymbol, setDecisionSymbol] = useState<string>('ALL');
   const [killOpen, setKillOpen] = useState(false);
   const [killConfirm, setKillConfirm] = useState('');
   const [killReason, setKillReason] = useState('MANUAL_KILL');
@@ -268,9 +273,16 @@ export default function LiveObservationPanel({
   const aiPolicy = liveConfig?.aiPolicy ?? engine?.aiPolicy;
   const decisionPolicy = liveConfig?.decisionPolicy ?? engine?.decisionPolicy;
   const donchian = liveConfig?.donchianTrend;
+  const decisionSymbols = useMemo(() => {
+    const set = new Set<string>(['ALL']);
+    for (const item of snapshot?.recentDecisions ?? []) {
+      set.add(item.symbol.replace(/USDT$/, ''));
+    }
+    return [...set];
+  }, [snapshot?.recentDecisions]);
   const filteredDecisions = useMemo(
     () => (snapshot?.recentDecisions ?? []).filter((decision) => (
-      decisionSymbol === 'ALL' || decision.symbol.startsWith(decisionSymbol)
+      decisionSymbol === 'ALL' || decision.symbol.replace(/USDT$/, '') === decisionSymbol
     )),
     [decisionSymbol, snapshot?.recentDecisions],
   );
@@ -324,6 +336,7 @@ export default function LiveObservationPanel({
         <nav className="live-tabs" aria-label={t('实盘视图', 'Live views')}>
           {([
             ['positions', t('持仓与风控', 'Positions & risk')],
+            ['logs', t('下单日志', 'Order logs')],
             ['strategies', t('策略中心', 'Strategy hub')],
             ['ledger', t('账本绩效', 'Ledger')],
             ['counterfactual', t('反事实复盘', 'Counterfactual')],
@@ -337,6 +350,14 @@ export default function LiveObservationPanel({
         {error && <p className="live-error">{error}</p>}
         {dataError && <p className="live-error">{dataError}</p>}
         {lastResult && <p className="live-notice">{lastResult}</p>}
+
+        {tab === 'logs' && (
+          <OrderLogsTab
+            client={client}
+            onSelectOrderLog={(id) => (onOrderLog ? onOrderLog(id) : onDecision(id))}
+            onJumpToChart={onJumpToChart}
+          />
+        )}
 
         {tab === 'strategies' && (
           <StrategyHubTab
@@ -467,7 +488,7 @@ export default function LiveObservationPanel({
               {snapshot?.recentDecisions.length ? (
                 <>
                   <div className="live-decision-filter" role="group" aria-label={t('按标的筛选决策', 'Filter decisions by symbol')}>
-                    {(['ALL', 'BTC', 'ETH', 'SOL'] as const).map((symbol) => (
+                    {decisionSymbols.map((symbol) => (
                       <button type="button" key={symbol} className={decisionSymbol === symbol ? 'active' : ''} onClick={() => setDecisionSymbol(symbol)}>
                         {symbol === 'ALL' ? t('全部', 'All') : symbol}
                       </button>

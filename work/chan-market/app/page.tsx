@@ -34,6 +34,7 @@ import LiveCockpitOverview from '@/components/live-cockpit-overview';
 import LiveObservationPanel from '@/components/live-observation-panel';
 import AutoTradePanel from '@/components/auto-trade-panel';
 import DecisionDetailDrawer from '@/components/decision-detail-drawer';
+import OrderLogDetailDrawer from '@/components/order-log-detail-drawer';
 import { useLiveEngine } from '@/hooks/use-live-engine';
 import { intervalFromBarMs, parseWorkspaceMode, WORKSPACE_MODE_STORAGE_KEY, type WorkspaceMode } from '@/lib/live-cockpit';
 import { useExecutionNotifications } from '@/hooks/use-execution-notifications';
@@ -79,7 +80,7 @@ export default function Home(){return <LanguageProvider><HomeContent/></Language
 function HomeContent(){
   const {language,setLanguage,t,locale}=useLanguage();
   const liveEngine=useLiveEngine();
-  const [liveOpen,setLiveOpen]=useState(false),[liveDecision,setLiveDecision]=useState<number|null>(null),[liveAutoKill,setLiveAutoKill]=useState(false),[liveAutoPause,setLiveAutoPause]=useState(false);
+  const [liveOpen,setLiveOpen]=useState(false),[liveDecision,setLiveDecision]=useState<number|null>(null),[liveOrderLog,setLiveOrderLog]=useState<number|null>(null),[liveAutoKill,setLiveAutoKill]=useState(false),[liveAutoPause,setLiveAutoPause]=useState(false);
   const [autoTradeOpen,setAutoTradeOpen]=useState(false);
   const [desktopNotify,setDesktopNotify]=useState(false);
   useEffect(()=>{try{setDesktopNotify(window.localStorage.getItem('tw-desktop-notify')==='1');}catch{}} ,[]);
@@ -499,6 +500,19 @@ function HomeContent(){
       onRefresh={()=>void liveEngine.refresh()}
       onControl={liveEngine.sendControl}
       onDecision={id=>setLiveDecision(id)}
+      onOrderLog={id=>setLiveOrderLog(id)}
+      onJumpToChart={({symbol,timeframe,barTimeMs})=>{
+        const matched=PRESETS.find(item=>item.market==='crypto'&&item.symbol===symbol);
+        const nextInstrument:Instrument=matched??{id:`crypto:${symbol}`,symbol,name:displaySymbol(symbol),market:'crypto',exchange:'Binance',currency:'USDT'};
+        setMarket('crypto');
+        setSelected(nextInstrument);
+        if(timeframe==='1h'||timeframe==='4h'||timeframe==='1d'){
+          userPickedInterval.current=true;
+          setInterval(timeframe);
+        }
+        setLiveOpen(false);
+        setToast(t(`已切换至 ${symbol} · ${timeframe}（触发K线 ${new Date(barTimeMs).toLocaleString(locale,{hour12:false})}）`,`Switched chart to ${symbol} · ${timeframe} (bar ${new Date(barTimeMs).toLocaleString(locale,{hour12:false})})`));
+      }}
       autoKill={liveAutoKill}
       onAutoKillConsumed={()=>setLiveAutoKill(false)}
       autoPause={liveAutoPause}
@@ -518,6 +532,23 @@ function HomeContent(){
       onEnableDesktopNotify={()=>void enableDesktopNotify()}
     />}
     <DecisionDetailDrawer decisionId={liveDecision} client={liveEngine.client} onClose={()=>setLiveDecision(null)}/>
+    <OrderLogDetailDrawer
+      orderLogId={liveOrderLog}
+      client={liveEngine.client}
+      onClose={()=>setLiveOrderLog(null)}
+      onJumpToChart={({symbol,timeframe,barTimeMs})=>{
+        const matched=PRESETS.find(item=>item.market==='crypto'&&item.symbol===symbol);
+        const nextInstrument:Instrument=matched??{id:`crypto:${symbol}`,symbol,name:displaySymbol(symbol),market:'crypto',exchange:'Binance',currency:'USDT'};
+        setMarket('crypto');
+        setSelected(nextInstrument);
+        if(timeframe==='1h'||timeframe==='4h'||timeframe==='1d'){
+          userPickedInterval.current=true;
+          setInterval(timeframe);
+        }
+        setLiveOpen(false);
+        setToast(t(`已切换至 ${symbol} · ${timeframe}（触发K线 ${new Date(barTimeMs).toLocaleString(locale,{hour12:false})}）`,`Switched chart to ${symbol} · ${timeframe} (bar ${new Date(barTimeMs).toLocaleString(locale,{hour12:false})})`));
+      }}
+    />
     {toast&&<div className="toast" role="status"><Check size={16}/>{toast}</div>}
     {searchOpen&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setSearchOpen(false);}}><div className="search-modal" role="dialog" aria-modal="true" aria-labelledby="search-title"><div className="modal-search-input"><Search size={21}/><input ref={searchInput} id="search-title" value={query} onChange={e=>setQuery(e.target.value)} placeholder={isCockpit?t('搜索加密交易对，如 BTC、ETH、SOL…','Search crypto pairs, e.g. BTC, ETH, SOL…'):t('搜索代码或名称，如 BTC、黄金、原油…','Search by name or symbol, e.g. BTC, Gold, WTI…')}/><button onClick={()=>setSearchOpen(false)} aria-label={t("关闭搜索","Close search")}><X size={20}/></button></div>{!isCockpit&&<div className="search-markets"><button className={searchMarket==='all'?'active':''} onClick={()=>setSearchMarket('all')}>{t('全市场','All markets')}</button>{MARKETS.map(m=><button key={m.id} className={searchMarket===m.id?'active':''} onClick={()=>setSearchMarket(m.id)}>{t(m.title,m.en)}</button>)}<span>{query?t('搜索结果','Results'):t('常用标的','Popular')}</span></div>}{searchWarning&&<p className="search-warning">{mt(searchWarning)}</p>}<div className="search-results">{searching?<div className="search-empty"><span className="spinner"/>{t('正在搜索行情目录','Searching market directories')}</div>:searchResults.length?searchResults.map(i=><button key={i.id} onClick={()=>choose(i)}><span className="search-result-symbol">{displaySymbol(i.symbol)}</span><span className="search-result-name">{instrumentName(i.name)}</span><small>{t(MARKETS.find(m=>m.id===i.market)!.title,MARKETS.find(m=>m.id===i.market)!.en)}{marketVenueSuffix(i.exchange,language)}</small><ChevronRight size={15}/></button>):<div className="search-empty">{t("未找到匹配标的。请尝试完整代码、英文名或六位股票代码。","No matching instruments. Try the company name, full ticker or six-digit A-share code.")}</div>}</div><div className="search-foot"><span>{isCockpit?t('极简实盘模式仅显示加密货币标的','Live Cockpit filters to cryptocurrency pairs'):t("按市场查找，避免同名代码混淆","Search all markets or filter by exchange group")}</span><kbd>{t("ESC 关闭","ESC Close")}</kbd></div></div></div>}
   </div>;

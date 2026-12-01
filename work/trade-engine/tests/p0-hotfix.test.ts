@@ -45,6 +45,11 @@ function makeRuntimeConfig(symbols: SymbolConfig[]): RuntimeConfig {
     equitySource: 'CONFIG',
     accountEquityUsd: 600,
     equityCapUsd: 600,
+    multiStrategy: {
+      ...raw.multiStrategy,
+      preset: 'M3_QUAD',
+      enabledStrategies: ['chan_trend_c1_4h', 'chan_pullback_p1_4h', 'chan_mtf_c4_1h', 'impulse_f1_1h'],
+    },
     symbols,
   });
   return {

@@ -1,0 +1,3531 @@
+{
+  "generatedAt": "2026-12-01T15:36:22.433Z",
+  "parityAgg": {
+    "C1": {
+      "prod": 3281,
+      "res": 3280,
+      "both": 3277,
+      "prodOnly": 4,
+      "resOnly": 3
+    },
+    "P1": {
+      "prod": 900,
+      "res": 901,
+      "both": 899,
+      "prodOnly": 1,
+      "resOnly": 2
+    },
+    "C4": {
+      "prod": 1475,
+      "res": 1479,
+      "both": 1471,
+      "prodOnly": 4,
+      "resOnly": 8
+    },
+    "F1": {
+      "prod": 2939,
+      "res": 2939,
+      "both": 2939,
+      "prodOnly": 0,
+      "resOnly": 0
+    }
+  },
+  "lookaheadReports": [
+    {
+      "symbol": "ETHUSDT",
+      "tested": 100,
+      "violations": 0
+    },
+    {
+      "symbol": "SOLUSDT",
+      "tested": 100,
+      "violations": 0
+    },
+    {
+      "symbol": "1000PEPEUSDT",
+      "tested": 102,
+      "violations": 0
+    },
+    {
+      "symbol": "BNBUSDT",
+      "tested": 100,
+      "violations": 0
+    }
+  ],
+  "results": {
+    "FIX_M1_1PCT_8BP": {
+      "name": "FIX_M1_1PCT_8BP",
+      "finalEquity": 1088.57,
+      "totalReturnPct": 81.4,
+      "cagrPct": 22,
+      "mtmMaxDdPct": 14.3,
+      "closedMaxDdPct": 11,
+      "mtmSharpe": 1.22,
+      "mtmCalmar": 1.54,
+      "tradesCount": 478,
+      "winRatePct": 34.7,
+      "profitFactor": 1.38,
+      "totalFeeUsd": 91.15,
+      "totalFundingUsd": -31.83,
+      "minEqSeen": 573.55,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 21,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 12,
+      "exTop5Usd": 225.35,
+      "exTop10Usd": 33.19,
+      "top10SharePct": 93.2,
+      "longUsd": 181.14,
+      "shortUsd": 307.43,
+      "byStrategy": {
+        "C1": {
+          "trades": 272,
+          "netUsd": 215.8,
+          "wr": 32,
+          "pf": 1.25,
+          "recent12mUsd": 68.31
+        },
+        "P1": {
+          "trades": 206,
+          "netUsd": 272.76,
+          "wr": 38.3,
+          "pf": 1.62,
+          "recent12mUsd": 87.38
+        },
+        "C4": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 5.2,
+          "netUsd": 32.7,
+          "trades": 14,
+          "maxDdPct": 8.6
+        },
+        "2024": {
+          "retPct": 15.9,
+          "netUsd": 101.2,
+          "trades": 157,
+          "maxDdPct": 14.3
+        },
+        "2025": {
+          "retPct": 27.6,
+          "netUsd": 202.6,
+          "trades": 140,
+          "maxDdPct": 7.7
+        },
+        "2026": {
+          "retPct": 16,
+          "netUsd": 152.1,
+          "trades": 167,
+          "maxDdPct": 11.5
+        }
+      },
+      "dsr": {
+        "srAnn": 1.22,
+        "skew": 1.35,
+        "kurt": 10.69,
+        "DSR_N10": 0.711,
+        "DSR_N50": 0.431
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 0
+      },
+      "boot1000": {
+        "retP5": -8.9,
+        "retP50": 23.2,
+        "retP95": 67.4,
+        "mddP50": 11.8,
+        "mddP95": 21.6,
+        "probHit480Pct": 2.3,
+        "probHitPeak20Pct": 9.7
+      }
+    },
+    "FIX_M1_1PCT_12BP": {
+      "name": "FIX_M1_1PCT_12BP",
+      "finalEquity": 1041.74,
+      "totalReturnPct": 73.6,
+      "cagrPct": 20.3,
+      "mtmMaxDdPct": 14.4,
+      "closedMaxDdPct": 11.8,
+      "mtmSharpe": 1.12,
+      "mtmCalmar": 1.41,
+      "tradesCount": 478,
+      "winRatePct": 34.5,
+      "profitFactor": 1.33,
+      "totalFeeUsd": 136.67,
+      "totalFundingUsd": -31.79,
+      "minEqSeen": 573.09,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 21,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 12,
+      "exTop5Usd": 179.08,
+      "exTop10Usd": -12.6,
+      "top10SharePct": 102.9,
+      "longUsd": 161.41,
+      "shortUsd": 280.33,
+      "byStrategy": {
+        "C1": {
+          "trades": 272,
+          "netUsd": 193.29,
+          "wr": 32,
+          "pf": 1.22,
+          "recent12mUsd": 60.73
+        },
+        "P1": {
+          "trades": 206,
+          "netUsd": 248.45,
+          "wr": 37.9,
+          "pf": 1.55,
+          "recent12mUsd": 75.36
+        },
+        "C4": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 5,
+          "netUsd": 31.7,
+          "trades": 14,
+          "maxDdPct": 8.6
+        },
+        "2024": {
+          "retPct": 13.6,
+          "netUsd": 86.2,
+          "trades": 157,
+          "maxDdPct": 14.4
+        },
+        "2025": {
+          "retPct": 26.4,
+          "netUsd": 189.4,
+          "trades": 140,
+          "maxDdPct": 8.2
+        },
+        "2026": {
+          "retPct": 14.6,
+          "netUsd": 134.4,
+          "trades": 167,
+          "maxDdPct": 12.2
+        }
+      },
+      "dsr": {
+        "srAnn": 1.115,
+        "skew": 1.34,
+        "kurt": 10.61,
+        "DSR_N10": 0.643,
+        "DSR_N50": 0.36
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 0
+      },
+      "boot1000": {
+        "retP5": -10.9,
+        "retP50": 21.6,
+        "retP95": 66.4,
+        "mddP50": 12.4,
+        "mddP95": 23.2,
+        "probHit480Pct": 3.3,
+        "probHitPeak20Pct": 11.7
+      }
+    },
+    "FIX_M1_1PCT_15BP": {
+      "name": "FIX_M1_1PCT_15BP",
+      "finalEquity": 1007.01,
+      "totalReturnPct": 67.8,
+      "cagrPct": 18.9,
+      "mtmMaxDdPct": 14.5,
+      "closedMaxDdPct": 12.4,
+      "mtmSharpe": 1.04,
+      "mtmCalmar": 1.3,
+      "tradesCount": 478,
+      "winRatePct": 34.3,
+      "profitFactor": 1.3,
+      "totalFeeUsd": 170.75,
+      "totalFundingUsd": -31.79,
+      "minEqSeen": 572.18,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 21,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 12,
+      "exTop5Usd": 144.76,
+      "exTop10Usd": -46.56,
+      "top10SharePct": 111.4,
+      "longUsd": 146.83,
+      "shortUsd": 260.18,
+      "byStrategy": {
+        "C1": {
+          "trades": 272,
+          "netUsd": 176.72,
+          "wr": 31.6,
+          "pf": 1.2,
+          "recent12mUsd": 55.05
+        },
+        "P1": {
+          "trades": 206,
+          "netUsd": 230.28,
+          "wr": 37.9,
+          "pf": 1.49,
+          "recent12mUsd": 66.34
+        },
+        "C4": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 4.9,
+          "netUsd": 31,
+          "trades": 14,
+          "maxDdPct": 8.7
+        },
+        "2024": {
+          "retPct": 11.9,
+          "netUsd": 75.4,
+          "trades": 157,
+          "maxDdPct": 14.5
+        },
+        "2025": {
+          "retPct": 25.4,
+          "netUsd": 179.6,
+          "trades": 140,
+          "maxDdPct": 8.5
+        },
+        "2026": {
+          "retPct": 13.5,
+          "netUsd": 121,
+          "trades": 167,
+          "maxDdPct": 12.8
+        }
+      },
+      "dsr": {
+        "srAnn": 1.038,
+        "skew": 1.34,
+        "kurt": 10.56,
+        "DSR_N10": 0.59,
+        "DSR_N50": 0.31
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 0
+      },
+      "boot1000": {
+        "retP5": -12.7,
+        "retP50": 20.1,
+        "retP95": 65.1,
+        "mddP50": 13,
+        "mddP95": 24.1,
+        "probHit480Pct": 4,
+        "probHitPeak20Pct": 14.1
+      }
+    },
+    "FIX_M1_1PCT_20BP": {
+      "name": "FIX_M1_1PCT_20BP",
+      "finalEquity": 963.36,
+      "totalReturnPct": 60.6,
+      "cagrPct": 17.2,
+      "mtmMaxDdPct": 15.3,
+      "closedMaxDdPct": 13.6,
+      "mtmSharpe": 0.94,
+      "mtmCalmar": 1.12,
+      "tradesCount": 476,
+      "winRatePct": 33.4,
+      "profitFactor": 1.27,
+      "totalFeeUsd": 226.61,
+      "totalFundingUsd": -31.53,
+      "minEqSeen": 566.43,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 21,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 12,
+      "exTop5Usd": 103.35,
+      "exTop10Usd": -87.37,
+      "top10SharePct": 124,
+      "longUsd": 132.78,
+      "shortUsd": 230.58,
+      "byStrategy": {
+        "C1": {
+          "trades": 270,
+          "netUsd": 154.2,
+          "wr": 31.1,
+          "pf": 1.17,
+          "recent12mUsd": 52.68
+        },
+        "P1": {
+          "trades": 206,
+          "netUsd": 209.16,
+          "wr": 36.4,
+          "pf": 1.44,
+          "recent12mUsd": 60.55
+        },
+        "C4": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 4.6,
+          "netUsd": 29.6,
+          "trades": 14,
+          "maxDdPct": 8.7
+        },
+        "2024": {
+          "retPct": 8.7,
+          "netUsd": 55.4,
+          "trades": 157,
+          "maxDdPct": 15.3
+        },
+        "2025": {
+          "retPct": 23.8,
+          "netUsd": 163.2,
+          "trades": 140,
+          "maxDdPct": 9.3
+        },
+        "2026": {
+          "retPct": 13.4,
+          "netUsd": 115.2,
+          "trades": 165,
+          "maxDdPct": 13.8
+        }
+      },
+      "dsr": {
+        "srAnn": 0.938,
+        "skew": 1.36,
+        "kurt": 10.62,
+        "DSR_N10": 0.519,
+        "DSR_N50": 0.25
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 0
+      },
+      "boot1000": {
+        "retP5": -14.5,
+        "retP50": 18.4,
+        "retP95": 64.8,
+        "mddP50": 13.7,
+        "mddP95": 25.4,
+        "probHit480Pct": 5.4,
+        "probHitPeak20Pct": 17.4
+      }
+    },
+    "FIX_M1_1PCT_FLASH35": {
+      "name": "FIX_M1_1PCT_FLASH35",
+      "finalEquity": 867.08,
+      "totalReturnPct": 44.5,
+      "cagrPct": 13.1,
+      "mtmMaxDdPct": 17.2,
+      "closedMaxDdPct": 15.9,
+      "mtmSharpe": 0.72,
+      "mtmCalmar": 0.76,
+      "tradesCount": 476,
+      "winRatePct": 32.4,
+      "profitFactor": 1.19,
+      "totalFeeUsd": 135.65,
+      "totalFundingUsd": -31.43,
+      "minEqSeen": 544.71,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 21,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 12,
+      "exTop5Usd": 11.52,
+      "exTop10Usd": -178.77,
+      "top10SharePct": 166.9,
+      "longUsd": 98.81,
+      "shortUsd": 168.27,
+      "byStrategy": {
+        "C1": {
+          "trades": 270,
+          "netUsd": 113.55,
+          "wr": 30,
+          "pf": 1.12,
+          "recent12mUsd": 38.05
+        },
+        "P1": {
+          "trades": 206,
+          "netUsd": 153.53,
+          "wr": 35.4,
+          "pf": 1.3,
+          "recent12mUsd": 32.9
+        },
+        "C4": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 4.4,
+          "netUsd": 28.2,
+          "trades": 14,
+          "maxDdPct": 8.8
+        },
+        "2024": {
+          "retPct": 3.8,
+          "netUsd": 24.3,
+          "trades": 157,
+          "maxDdPct": 17.2
+        },
+        "2025": {
+          "retPct": 21.1,
+          "netUsd": 137.7,
+          "trades": 140,
+          "maxDdPct": 11.3
+        },
+        "2026": {
+          "retPct": 9.5,
+          "netUsd": 76.9,
+          "trades": 165,
+          "maxDdPct": 16.2
+        }
+      },
+      "dsr": {
+        "srAnn": 0.72,
+        "skew": 1.33,
+        "kurt": 10.49,
+        "DSR_N10": 0.368,
+        "DSR_N50": 0.146
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 0
+      },
+      "boot1000": {
+        "retP5": -18.4,
+        "retP50": 14.2,
+        "retP95": 61.2,
+        "mddP50": 15.4,
+        "mddP95": 28.6,
+        "probHit480Pct": 9,
+        "probHitPeak20Pct": 26.4
+      }
+    },
+    "FIX_M1_1PCT_FLASH75": {
+      "name": "FIX_M1_1PCT_FLASH75",
+      "finalEquity": 638.65,
+      "totalReturnPct": 6.4,
+      "cagrPct": 2.1,
+      "mtmMaxDdPct": 24.2,
+      "closedMaxDdPct": 22.9,
+      "mtmSharpe": 0.2,
+      "mtmCalmar": 0.09,
+      "tradesCount": 476,
+      "winRatePct": 31.3,
+      "profitFactor": 1.03,
+      "totalFeeUsd": 131.77,
+      "totalFundingUsd": -30.36,
+      "minEqSeen": 488.8,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 21,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 12,
+      "exTop5Usd": -202.94,
+      "exTop10Usd": -381.85,
+      "top10SharePct": 1088.1,
+      "longUsd": 3.59,
+      "shortUsd": 35.06,
+      "byStrategy": {
+        "C1": {
+          "trades": 271,
+          "netUsd": -0.53,
+          "wr": 29.2,
+          "pf": 1,
+          "recent12mUsd": 3.72
+        },
+        "P1": {
+          "trades": 205,
+          "netUsd": 39.17,
+          "wr": 34.1,
+          "pf": 1.07,
+          "recent12mUsd": -27.07
+        },
+        "C4": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 3.7,
+          "netUsd": 24.1,
+          "trades": 14,
+          "maxDdPct": 9
+        },
+        "2024": {
+          "retPct": -7.6,
+          "netUsd": -46.7,
+          "trades": 157,
+          "maxDdPct": 23.7
+        },
+        "2025": {
+          "retPct": 12.1,
+          "netUsd": 69.8,
+          "trades": 140,
+          "maxDdPct": 16.4
+        },
+        "2026": {
+          "retPct": -1.6,
+          "netUsd": -8.6,
+          "trades": 165,
+          "maxDdPct": 23.2
+        }
+      },
+      "dsr": {
+        "srAnn": 0.205,
+        "skew": 1.4,
+        "kurt": 11.26,
+        "DSR_N10": 0.11,
+        "DSR_N50": 0.026
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 2.9,
+        "hitPeak20Pct": 41.3,
+        "neg12mPct": 25
+      },
+      "boot1000": {
+        "retP5": -30.8,
+        "retP50": 2.9,
+        "retP95": 50,
+        "mddP50": 20.8,
+        "mddP95": 37.5,
+        "probHit480Pct": 26.7,
+        "probHitPeak20Pct": 53.7
+      }
+    },
+    "FIX_M1_1PCT_DRIFT020": {
+      "name": "FIX_M1_1PCT_DRIFT020",
+      "finalEquity": 1197.48,
+      "totalReturnPct": 99.6,
+      "cagrPct": 26,
+      "mtmMaxDdPct": 16.8,
+      "closedMaxDdPct": 16.3,
+      "mtmSharpe": 1.37,
+      "mtmCalmar": 1.55,
+      "tradesCount": 461,
+      "winRatePct": 35.8,
+      "profitFactor": 1.48,
+      "totalFeeUsd": 132.75,
+      "totalFundingUsd": -30.33,
+      "minEqSeen": 543.25,
+      "chaseGateSkips": 55,
+      "minNotionalRejects": 0,
+      "trimCount": 23,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 13,
+      "exTop5Usd": 308.72,
+      "exTop10Usd": 110.1,
+      "top10SharePct": 81.6,
+      "longUsd": 244.91,
+      "shortUsd": 352.57,
+      "byStrategy": {
+        "C1": {
+          "trades": 263,
+          "netUsd": 240.15,
+          "wr": 31.9,
+          "pf": 1.29,
+          "recent12mUsd": 64.45
+        },
+        "P1": {
+          "trades": 198,
+          "netUsd": 357.33,
+          "wr": 40.9,
+          "pf": 1.85,
+          "recent12mUsd": 157.39
+        },
+        "C4": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 5.1,
+          "netUsd": 32.4,
+          "trades": 14,
+          "maxDdPct": 8.4
+        },
+        "2024": {
+          "retPct": 15.4,
+          "netUsd": 98.7,
+          "trades": 153,
+          "maxDdPct": 15.6
+        },
+        "2025": {
+          "retPct": 34.9,
+          "netUsd": 253.7,
+          "trades": 134,
+          "maxDdPct": 7.9
+        },
+        "2026": {
+          "retPct": 21.4,
+          "netUsd": 212.7,
+          "trades": 160,
+          "maxDdPct": 9.5
+        }
+      },
+      "dsr": {
+        "srAnn": 1.374,
+        "skew": 1.24,
+        "kurt": 10.09,
+        "DSR_N10": 0.798,
+        "DSR_N50": 0.541
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 0
+      },
+      "boot1000": {
+        "retP5": -6.3,
+        "retP50": 27.2,
+        "retP95": 77.5,
+        "mddP50": 11.5,
+        "mddP95": 21.1,
+        "probHit480Pct": 2,
+        "probHitPeak20Pct": 7.2
+      }
+    },
+    "FIX_M1_1PCT_CAUSAL180": {
+      "name": "FIX_M1_1PCT_CAUSAL180",
+      "finalEquity": 843.29,
+      "totalReturnPct": 40.5,
+      "cagrPct": 12.1,
+      "mtmMaxDdPct": 22.2,
+      "closedMaxDdPct": 17,
+      "mtmSharpe": 0.7,
+      "mtmCalmar": 0.54,
+      "tradesCount": 482,
+      "winRatePct": 31.5,
+      "profitFactor": 1.18,
+      "totalFeeUsd": 138.23,
+      "totalFundingUsd": -32.95,
+      "minEqSeen": 553.5,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 21,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 14,
+      "exTop5Usd": -20.61,
+      "exTop10Usd": -216.3,
+      "top10SharePct": 188.9,
+      "longUsd": 185.72,
+      "shortUsd": 57.57,
+      "byStrategy": {
+        "C1": {
+          "trades": 296,
+          "netUsd": 244.79,
+          "wr": 32.1,
+          "pf": 1.27,
+          "recent12mUsd": 62.45
+        },
+        "P1": {
+          "trades": 186,
+          "netUsd": -1.5,
+          "wr": 30.6,
+          "pf": 1,
+          "recent12mUsd": 47.3
+        },
+        "C4": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 9.3,
+          "netUsd": 57.7,
+          "trades": 11,
+          "maxDdPct": 7.6
+        },
+        "2024": {
+          "retPct": 1.3,
+          "netUsd": 9.5,
+          "trades": 159,
+          "maxDdPct": 22.2
+        },
+        "2025": {
+          "retPct": 12.1,
+          "netUsd": 80.6,
+          "trades": 140,
+          "maxDdPct": 12.1
+        },
+        "2026": {
+          "retPct": 12.5,
+          "netUsd": 95.5,
+          "trades": 172,
+          "maxDdPct": 17
+        }
+      },
+      "dsr": {
+        "srAnn": 0.695,
+        "skew": 1.42,
+        "kurt": 11.01,
+        "DSR_N10": 0.352,
+        "DSR_N50": 0.136
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 1,
+        "hitPeak20Pct": 13.5,
+        "neg12mPct": 2.9
+      },
+      "boot1000": {
+        "retP5": -18.9,
+        "retP50": 13.6,
+        "retP95": 55,
+        "mddP50": 15,
+        "mddP95": 27.5,
+        "probHit480Pct": 9.4,
+        "probHitPeak20Pct": 24
+      }
+    },
+    "FIX_M1_1PCT_ALL24": {
+      "name": "FIX_M1_1PCT_ALL24",
+      "finalEquity": 638.51,
+      "totalReturnPct": 6.4,
+      "cagrPct": 2.1,
+      "mtmMaxDdPct": 25.5,
+      "closedMaxDdPct": 26.5,
+      "mtmSharpe": 0.2,
+      "mtmCalmar": 0.08,
+      "tradesCount": 561,
+      "winRatePct": 31.2,
+      "profitFactor": 1.03,
+      "totalFeeUsd": 145.75,
+      "totalFundingUsd": -34.23,
+      "minEqSeen": 471.5,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 23,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 14,
+      "exTop5Usd": -181.42,
+      "exTop10Usd": -326.55,
+      "top10SharePct": 948,
+      "longUsd": -20.22,
+      "shortUsd": 58.73,
+      "byStrategy": {
+        "C1": {
+          "trades": 307,
+          "netUsd": -44.21,
+          "wr": 29.3,
+          "pf": 0.95,
+          "recent12mUsd": 12.13
+        },
+        "P1": {
+          "trades": 254,
+          "netUsd": 82.71,
+          "wr": 33.5,
+          "pf": 1.15,
+          "recent12mUsd": 107.76
+        },
+        "C4": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 0.7,
+          "netUsd": 5.8,
+          "trades": 12,
+          "maxDdPct": 6.6
+        },
+        "2024": {
+          "retPct": -10.5,
+          "netUsd": -63,
+          "trades": 188,
+          "maxDdPct": 25.2
+        },
+        "2025": {
+          "retPct": -1.3,
+          "netUsd": -12.1,
+          "trades": 172,
+          "maxDdPct": 18.9
+        },
+        "2026": {
+          "retPct": 19.3,
+          "netUsd": 107.8,
+          "trades": 189,
+          "maxDdPct": 22.5
+        }
+      },
+      "dsr": {
+        "srAnn": 0.204,
+        "skew": 1.17,
+        "kurt": 9.13,
+        "DSR_N10": 0.11,
+        "DSR_N50": 0.027
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 3.8,
+        "hitPeak20Pct": 40.4,
+        "neg12mPct": 37.5
+      },
+      "boot1000": {
+        "retP5": -28.6,
+        "retP50": 1.9,
+        "retP95": 48.5,
+        "mddP50": 20.2,
+        "mddP95": 35.6,
+        "probHit480Pct": 27.3,
+        "probHitPeak20Pct": 50.5
+      }
+    },
+    "FIX_M1_05PCT_12BP": {
+      "name": "FIX_M1_05PCT_12BP",
+      "finalEquity": 843.47,
+      "totalReturnPct": 40.6,
+      "cagrPct": 12.1,
+      "mtmMaxDdPct": 8.1,
+      "closedMaxDdPct": 8,
+      "mtmSharpe": 1.15,
+      "mtmCalmar": 1.48,
+      "tradesCount": 478,
+      "winRatePct": 34.5,
+      "profitFactor": 1.35,
+      "totalFeeUsd": 77.31,
+      "totalFundingUsd": -17.16,
+      "minEqSeen": 586.37,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 21,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 12,
+      "exTop5Usd": 87.3,
+      "exTop10Usd": -15.73,
+      "top10SharePct": 106.5,
+      "longUsd": 103.83,
+      "shortUsd": 139.63,
+      "byStrategy": {
+        "C1": {
+          "trades": 272,
+          "netUsd": 100.79,
+          "wr": 32,
+          "pf": 1.23,
+          "recent12mUsd": 30.28
+        },
+        "P1": {
+          "trades": 206,
+          "netUsd": 142.67,
+          "wr": 37.9,
+          "pf": 1.55,
+          "recent12mUsd": 59.65
+        },
+        "C4": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 2.6,
+          "netUsd": 16.2,
+          "trades": 14,
+          "maxDdPct": 4.5
+        },
+        "2024": {
+          "retPct": 7.4,
+          "netUsd": 45.6,
+          "trades": 157,
+          "maxDdPct": 7.6
+        },
+        "2025": {
+          "retPct": 14,
+          "netUsd": 92.2,
+          "trades": 140,
+          "maxDdPct": 4.8
+        },
+        "2026": {
+          "retPct": 11.8,
+          "netUsd": 89.5,
+          "trades": 167,
+          "maxDdPct": 8.1
+        }
+      },
+      "dsr": {
+        "srAnn": 1.153,
+        "skew": 1.54,
+        "kurt": 11.57,
+        "DSR_N10": 0.669,
+        "DSR_N50": 0.384
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 0
+      },
+      "boot1000": {
+        "retP5": -5.9,
+        "retP50": 12.4,
+        "retP95": 34.4,
+        "mddP50": 7.1,
+        "mddP95": 13.6,
+        "probHit480Pct": 0.1,
+        "probHitPeak20Pct": 0.5
+      }
+    },
+    "FIX_M1_05PCT_FLASH35": {
+      "name": "FIX_M1_05PCT_FLASH35",
+      "finalEquity": 745.48,
+      "totalReturnPct": 24.2,
+      "cagrPct": 7.5,
+      "mtmMaxDdPct": 10.3,
+      "closedMaxDdPct": 10.3,
+      "mtmSharpe": 0.71,
+      "mtmCalmar": 0.73,
+      "tradesCount": 476,
+      "winRatePct": 32.4,
+      "profitFactor": 1.19,
+      "totalFeeUsd": 76.96,
+      "totalFundingUsd": -17.01,
+      "minEqSeen": 574.58,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 21,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 12,
+      "exTop5Usd": -8.37,
+      "exTop10Usd": -110.48,
+      "top10SharePct": 175.9,
+      "longUsd": 65.87,
+      "shortUsd": 79.61,
+      "byStrategy": {
+        "C1": {
+          "trades": 270,
+          "netUsd": 61.77,
+          "wr": 30,
+          "pf": 1.14,
+          "recent12mUsd": 18.71
+        },
+        "P1": {
+          "trades": 206,
+          "netUsd": 83.71,
+          "wr": 35.4,
+          "pf": 1.28,
+          "recent12mUsd": 29.83
+        },
+        "C4": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 2.2,
+          "netUsd": 14.3,
+          "trades": 14,
+          "maxDdPct": 4.6
+        },
+        "2024": {
+          "retPct": 2.4,
+          "netUsd": 15,
+          "trades": 157,
+          "maxDdPct": 9.4
+        },
+        "2025": {
+          "retPct": 10.2,
+          "netUsd": 64,
+          "trades": 140,
+          "maxDdPct": 6.6
+        },
+        "2026": {
+          "retPct": 7.4,
+          "netUsd": 52.1,
+          "trades": 165,
+          "maxDdPct": 10.3
+        }
+      },
+      "dsr": {
+        "srAnn": 0.709,
+        "skew": 1.56,
+        "kurt": 11.8,
+        "DSR_N10": 0.36,
+        "DSR_N50": 0.14
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 0
+      },
+      "boot1000": {
+        "retP5": -11.1,
+        "retP50": 8.1,
+        "retP95": 31.1,
+        "mddP50": 8.9,
+        "mddP95": 16.9,
+        "probHit480Pct": 0.9,
+        "probHitPeak20Pct": 1.4
+      }
+    },
+    "FIX_M2_1PCT_8BP": {
+      "name": "FIX_M2_1PCT_8BP",
+      "finalEquity": 1304.92,
+      "totalReturnPct": 117.5,
+      "cagrPct": 29.7,
+      "mtmMaxDdPct": 14.1,
+      "closedMaxDdPct": 10.1,
+      "mtmSharpe": 1.45,
+      "mtmCalmar": 2.11,
+      "tradesCount": 610,
+      "winRatePct": 29.5,
+      "profitFactor": 1.41,
+      "totalFeeUsd": 133.25,
+      "totalFundingUsd": -36.18,
+      "minEqSeen": 573.55,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 17,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 12,
+      "exTop5Usd": 281.05,
+      "exTop10Usd": 33.88,
+      "top10SharePct": 95.2,
+      "longUsd": 359.16,
+      "shortUsd": 345.77,
+      "byStrategy": {
+        "C1": {
+          "trades": 233,
+          "netUsd": 276.62,
+          "wr": 31.3,
+          "pf": 1.38,
+          "recent12mUsd": 58.13
+        },
+        "P1": {
+          "trades": 162,
+          "netUsd": 102.96,
+          "wr": 34,
+          "pf": 1.29,
+          "recent12mUsd": 52.72
+        },
+        "C4": {
+          "trades": 215,
+          "netUsd": 325.35,
+          "wr": 24.2,
+          "pf": 1.53,
+          "recent12mUsd": 76.53
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 7.2,
+          "netUsd": 45,
+          "trades": 12,
+          "maxDdPct": 7.8
+        },
+        "2024": {
+          "retPct": 50.6,
+          "netUsd": 326,
+          "trades": 190,
+          "maxDdPct": 14.1
+        },
+        "2025": {
+          "retPct": 13.5,
+          "netUsd": 130.5,
+          "trades": 208,
+          "maxDdPct": 9.7
+        },
+        "2026": {
+          "retPct": 18.3,
+          "netUsd": 203.5,
+          "trades": 200,
+          "maxDdPct": 10.5
+        }
+      },
+      "dsr": {
+        "srAnn": 1.449,
+        "skew": 1.41,
+        "kurt": 10.45,
+        "DSR_N10": 0.836,
+        "DSR_N50": 0.595
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 0
+      },
+      "boot1000": {
+        "retP5": -6.6,
+        "retP50": 30.4,
+        "retP95": 83.3,
+        "mddP50": 12,
+        "mddP95": 22.6,
+        "probHit480Pct": 1.8,
+        "probHitPeak20Pct": 8.6
+      }
+    },
+    "FIX_M2_1PCT_12BP": {
+      "name": "FIX_M2_1PCT_12BP",
+      "finalEquity": 1238.3,
+      "totalReturnPct": 106.4,
+      "cagrPct": 27.4,
+      "mtmMaxDdPct": 14.2,
+      "closedMaxDdPct": 11.1,
+      "mtmSharpe": 1.33,
+      "mtmCalmar": 1.93,
+      "tradesCount": 610,
+      "winRatePct": 29.3,
+      "profitFactor": 1.37,
+      "totalFeeUsd": 199.87,
+      "totalFundingUsd": -36.18,
+      "minEqSeen": 573.09,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 17,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 12,
+      "exTop5Usd": 215.08,
+      "exTop10Usd": -31.38,
+      "top10SharePct": 104.9,
+      "longUsd": 333.16,
+      "shortUsd": 305.14,
+      "byStrategy": {
+        "C1": {
+          "trades": 233,
+          "netUsd": 257.74,
+          "wr": 31.3,
+          "pf": 1.35,
+          "recent12mUsd": 52.2
+        },
+        "P1": {
+          "trades": 162,
+          "netUsd": 84.42,
+          "wr": 33.3,
+          "pf": 1.23,
+          "recent12mUsd": 43.11
+        },
+        "C4": {
+          "trades": 215,
+          "netUsd": 296.15,
+          "wr": 24.2,
+          "pf": 1.47,
+          "recent12mUsd": 65.87
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 7.1,
+          "netUsd": 44.1,
+          "trades": 12,
+          "maxDdPct": 7.8
+        },
+        "2024": {
+          "retPct": 47.6,
+          "netUsd": 306.7,
+          "trades": 190,
+          "maxDdPct": 14.2
+        },
+        "2025": {
+          "retPct": 11.3,
+          "netUsd": 107.4,
+          "trades": 208,
+          "maxDdPct": 11.3
+        },
+        "2026": {
+          "retPct": 16.8,
+          "netUsd": 180,
+          "trades": 200,
+          "maxDdPct": 11.5
+        }
+      },
+      "dsr": {
+        "srAnn": 1.331,
+        "skew": 1.4,
+        "kurt": 10.26,
+        "DSR_N10": 0.777,
+        "DSR_N50": 0.511
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 0
+      },
+      "boot1000": {
+        "retP5": -9.3,
+        "retP50": 28.1,
+        "retP95": 81.8,
+        "mddP50": 12.7,
+        "mddP95": 24,
+        "probHit480Pct": 2.5,
+        "probHitPeak20Pct": 11.9
+      }
+    },
+    "FIX_M2_1PCT_15BP": {
+      "name": "FIX_M2_1PCT_15BP",
+      "finalEquity": 1188.34,
+      "totalReturnPct": 98.1,
+      "cagrPct": 25.7,
+      "mtmMaxDdPct": 14.3,
+      "closedMaxDdPct": 11.9,
+      "mtmSharpe": 1.24,
+      "mtmCalmar": 1.79,
+      "tradesCount": 610,
+      "winRatePct": 28.9,
+      "profitFactor": 1.33,
+      "totalFeeUsd": 249.84,
+      "totalFundingUsd": -36.18,
+      "minEqSeen": 572.75,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 17,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 12,
+      "exTop5Usd": 165.61,
+      "exTop10Usd": -80.33,
+      "top10SharePct": 113.7,
+      "longUsd": 313.67,
+      "shortUsd": 274.68,
+      "byStrategy": {
+        "C1": {
+          "trades": 233,
+          "netUsd": 243.58,
+          "wr": 30.9,
+          "pf": 1.33,
+          "recent12mUsd": 47.74
+        },
+        "P1": {
+          "trades": 162,
+          "netUsd": 70.51,
+          "wr": 33.3,
+          "pf": 1.19,
+          "recent12mUsd": 35.9
+        },
+        "C4": {
+          "trades": 215,
+          "netUsd": 274.25,
+          "wr": 23.3,
+          "pf": 1.42,
+          "recent12mUsd": 57.87
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 6.9,
+          "netUsd": 43.4,
+          "trades": 12,
+          "maxDdPct": 7.9
+        },
+        "2024": {
+          "retPct": 45.4,
+          "netUsd": 292.3,
+          "trades": 190,
+          "maxDdPct": 14.3
+        },
+        "2025": {
+          "retPct": 9.6,
+          "netUsd": 90.2,
+          "trades": 208,
+          "maxDdPct": 12.5
+        },
+        "2026": {
+          "retPct": 15.7,
+          "netUsd": 162.4,
+          "trades": 200,
+          "maxDdPct": 12.3
+        }
+      },
+      "dsr": {
+        "srAnn": 1.242,
+        "skew": 1.39,
+        "kurt": 10.11,
+        "DSR_N10": 0.725,
+        "DSR_N50": 0.447
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 0
+      },
+      "boot1000": {
+        "retP5": -11.4,
+        "retP50": 26.4,
+        "retP95": 80.6,
+        "mddP50": 13.3,
+        "mddP95": 25.1,
+        "probHit480Pct": 3.9,
+        "probHitPeak20Pct": 14.4
+      }
+    },
+    "FIX_M2_1PCT_20BP": {
+      "name": "FIX_M2_1PCT_20BP",
+      "finalEquity": 1111.16,
+      "totalReturnPct": 85.2,
+      "cagrPct": 22.9,
+      "mtmMaxDdPct": 14.5,
+      "closedMaxDdPct": 13.7,
+      "mtmSharpe": 1.1,
+      "mtmCalmar": 1.58,
+      "tradesCount": 609,
+      "winRatePct": 28.1,
+      "profitFactor": 1.28,
+      "totalFeeUsd": 332.59,
+      "totalFundingUsd": -36.14,
+      "minEqSeen": 572.23,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 17,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 12,
+      "exTop5Usd": 89.25,
+      "exTop10Usd": -155.66,
+      "top10SharePct": 130.5,
+      "longUsd": 287.27,
+      "shortUsd": 223.9,
+      "byStrategy": {
+        "C1": {
+          "trades": 232,
+          "netUsd": 226.21,
+          "wr": 30.6,
+          "pf": 1.3,
+          "recent12mUsd": 46.66
+        },
+        "P1": {
+          "trades": 162,
+          "netUsd": 47.34,
+          "wr": 30.9,
+          "pf": 1.12,
+          "recent12mUsd": 23.88
+        },
+        "C4": {
+          "trades": 215,
+          "netUsd": 237.61,
+          "wr": 23.3,
+          "pf": 1.35,
+          "recent12mUsd": 44.54
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 6.7,
+          "netUsd": 42.2,
+          "trades": 12,
+          "maxDdPct": 7.9
+        },
+        "2024": {
+          "retPct": 41.8,
+          "netUsd": 268.1,
+          "trades": 190,
+          "maxDdPct": 14.5
+        },
+        "2025": {
+          "retPct": 6.7,
+          "netUsd": 61.4,
+          "trades": 208,
+          "maxDdPct": 14.5
+        },
+        "2026": {
+          "retPct": 14.3,
+          "netUsd": 139.5,
+          "trades": 199,
+          "maxDdPct": 13.8
+        }
+      },
+      "dsr": {
+        "srAnn": 1.102,
+        "skew": 1.37,
+        "kurt": 9.88,
+        "DSR_N10": 0.634,
+        "DSR_N50": 0.35
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 1.9
+      },
+      "boot1000": {
+        "retP5": -14.3,
+        "retP50": 23.4,
+        "retP95": 79.6,
+        "mddP50": 14.3,
+        "mddP95": 27.2,
+        "probHit480Pct": 5.8,
+        "probHitPeak20Pct": 20.2
+      }
+    },
+    "FIX_M2_1PCT_FLASH35": {
+      "name": "FIX_M2_1PCT_FLASH35",
+      "finalEquity": 968.47,
+      "totalReturnPct": 61.4,
+      "cagrPct": 17.4,
+      "mtmMaxDdPct": 18.9,
+      "closedMaxDdPct": 17.6,
+      "mtmSharpe": 0.84,
+      "mtmCalmar": 0.92,
+      "tradesCount": 609,
+      "winRatePct": 27.3,
+      "profitFactor": 1.19,
+      "totalFeeUsd": 199.45,
+      "totalFundingUsd": -36.14,
+      "minEqSeen": 571.48,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 17,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 12,
+      "exTop5Usd": -51.75,
+      "exTop10Usd": -295.55,
+      "top10SharePct": 180.2,
+      "longUsd": 237.44,
+      "shortUsd": 131.04,
+      "byStrategy": {
+        "C1": {
+          "trades": 232,
+          "netUsd": 194.22,
+          "wr": 29.3,
+          "pf": 1.25,
+          "recent12mUsd": 35.7
+        },
+        "P1": {
+          "trades": 163,
+          "netUsd": 3.91,
+          "wr": 30.1,
+          "pf": 1.01,
+          "recent12mUsd": 1.61
+        },
+        "C4": {
+          "trades": 214,
+          "netUsd": 170.34,
+          "wr": 22.9,
+          "pf": 1.23,
+          "recent12mUsd": 20
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 6.5,
+          "netUsd": 40.9,
+          "trades": 12,
+          "maxDdPct": 7.9
+        },
+        "2024": {
+          "retPct": 35.6,
+          "netUsd": 228.1,
+          "trades": 190,
+          "maxDdPct": 16.3
+        },
+        "2025": {
+          "retPct": 1.4,
+          "netUsd": 11.6,
+          "trades": 208,
+          "maxDdPct": 18.4
+        },
+        "2026": {
+          "retPct": 9.8,
+          "netUsd": 87.9,
+          "trades": 199,
+          "maxDdPct": 16.8
+        }
+      },
+      "dsr": {
+        "srAnn": 0.839,
+        "skew": 1.31,
+        "kurt": 9.34,
+        "DSR_N10": 0.449,
+        "DSR_N50": 0.198
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 10.6
+      },
+      "boot1000": {
+        "retP5": -19.6,
+        "retP50": 17.8,
+        "retP95": 76.1,
+        "mddP50": 16.8,
+        "mddP95": 31.4,
+        "probHit480Pct": 11.5,
+        "probHitPeak20Pct": 33.2
+      }
+    },
+    "FIX_M2_1PCT_FLASH75": {
+      "name": "FIX_M2_1PCT_FLASH75",
+      "finalEquity": 629.89,
+      "totalReturnPct": 5,
+      "cagrPct": 1.6,
+      "mtmMaxDdPct": 38.4,
+      "closedMaxDdPct": 35.4,
+      "mtmSharpe": 0.19,
+      "mtmCalmar": 0.04,
+      "tradesCount": 609,
+      "winRatePct": 25.9,
+      "profitFactor": 1.01,
+      "totalFeeUsd": 198.79,
+      "totalFundingUsd": -36.11,
+      "minEqSeen": 539.95,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 17,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 12,
+      "exTop5Usd": -378.92,
+      "exTop10Usd": -616.48,
+      "top10SharePct": 2162.4,
+      "longUsd": 111.9,
+      "shortUsd": -82.01,
+      "byStrategy": {
+        "C1": {
+          "trades": 232,
+          "netUsd": 103.71,
+          "wr": 28,
+          "pf": 1.12,
+          "recent12mUsd": 9.22
+        },
+        "P1": {
+          "trades": 162,
+          "netUsd": -83.28,
+          "wr": 28.4,
+          "pf": 0.83,
+          "recent12mUsd": -45.78
+        },
+        "C4": {
+          "trades": 215,
+          "netUsd": 9.46,
+          "wr": 21.9,
+          "pf": 1.01,
+          "recent12mUsd": -39.42
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 5.9,
+          "netUsd": 37.2,
+          "trades": 12,
+          "maxDdPct": 8.1
+        },
+        "2024": {
+          "retPct": 19.2,
+          "netUsd": 122.6,
+          "trades": 190,
+          "maxDdPct": 22
+        },
+        "2025": {
+          "retPct": -12.8,
+          "netUsd": -98,
+          "trades": 208,
+          "maxDdPct": 28.8
+        },
+        "2026": {
+          "retPct": -5,
+          "netUsd": -31.9,
+          "trades": 199,
+          "maxDdPct": 28.8
+        }
+      },
+      "dsr": {
+        "srAnn": 0.193,
+        "skew": 1.24,
+        "kurt": 8.49,
+        "DSR_N10": 0.106,
+        "DSR_N50": 0.025
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 29.8,
+        "hitPeak20Pct": 70.2,
+        "neg12mPct": 51
+      },
+      "boot1000": {
+        "retP5": -36.9,
+        "retP50": 1.7,
+        "retP95": 61.8,
+        "mddP50": 25.2,
+        "mddP95": 44.3,
+        "probHit480Pct": 39,
+        "probHitPeak20Pct": 72.8
+      }
+    },
+    "FIX_M2_1PCT_DRIFT020": {
+      "name": "FIX_M2_1PCT_DRIFT020",
+      "finalEquity": 1239.93,
+      "totalReturnPct": 106.7,
+      "cagrPct": 27.5,
+      "mtmMaxDdPct": 13.4,
+      "closedMaxDdPct": 11.3,
+      "mtmSharpe": 1.37,
+      "mtmCalmar": 2.06,
+      "tradesCount": 588,
+      "winRatePct": 31,
+      "profitFactor": 1.38,
+      "totalFeeUsd": 193.53,
+      "totalFundingUsd": -32.84,
+      "minEqSeen": 573.07,
+      "chaseGateSkips": 77,
+      "minNotionalRejects": 0,
+      "trimCount": 20,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 13,
+      "exTop5Usd": 339.77,
+      "exTop10Usd": 90.73,
+      "top10SharePct": 85.8,
+      "longUsd": 263.38,
+      "shortUsd": 376.55,
+      "byStrategy": {
+        "C1": {
+          "trades": 231,
+          "netUsd": 149.79,
+          "wr": 31.6,
+          "pf": 1.2,
+          "recent12mUsd": 51.41
+        },
+        "P1": {
+          "trades": 157,
+          "netUsd": 129.92,
+          "wr": 37.6,
+          "pf": 1.37,
+          "recent12mUsd": 81.71
+        },
+        "C4": {
+          "trades": 200,
+          "netUsd": 360.22,
+          "wr": 25,
+          "pf": 1.63,
+          "recent12mUsd": 120.4
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 8.6,
+          "netUsd": 53.7,
+          "trades": 12,
+          "maxDdPct": 7.5
+        },
+        "2024": {
+          "retPct": 28.4,
+          "netUsd": 181.2,
+          "trades": 183,
+          "maxDdPct": 13.4
+        },
+        "2025": {
+          "retPct": 15.4,
+          "netUsd": 131.9,
+          "trades": 204,
+          "maxDdPct": 11.4
+        },
+        "2026": {
+          "retPct": 28,
+          "netUsd": 273.2,
+          "trades": 189,
+          "maxDdPct": 10.8
+        }
+      },
+      "dsr": {
+        "srAnn": 1.37,
+        "skew": 1.22,
+        "kurt": 8.47,
+        "DSR_N10": 0.796,
+        "DSR_N50": 0.539
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 0
+      },
+      "boot1000": {
+        "retP5": -7.3,
+        "retP50": 28.4,
+        "retP95": 77,
+        "mddP50": 12.2,
+        "mddP95": 22.6,
+        "probHit480Pct": 1.8,
+        "probHitPeak20Pct": 9.8
+      }
+    },
+    "FIX_M2_1PCT_CAUSAL180": {
+      "name": "FIX_M2_1PCT_CAUSAL180",
+      "finalEquity": 1174.23,
+      "totalReturnPct": 95.7,
+      "cagrPct": 25.2,
+      "mtmMaxDdPct": 15.8,
+      "closedMaxDdPct": 14.4,
+      "mtmSharpe": 1.23,
+      "mtmCalmar": 1.59,
+      "tradesCount": 633,
+      "winRatePct": 29.4,
+      "profitFactor": 1.32,
+      "totalFeeUsd": 212.64,
+      "totalFundingUsd": -33.03,
+      "minEqSeen": 571.95,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 19,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 16,
+      "exTop5Usd": 155.72,
+      "exTop10Usd": -76.56,
+      "top10SharePct": 113.3,
+      "longUsd": 308.86,
+      "shortUsd": 265.38,
+      "byStrategy": {
+        "C1": {
+          "trades": 233,
+          "netUsd": 315.14,
+          "wr": 30.9,
+          "pf": 1.43,
+          "recent12mUsd": 81.64
+        },
+        "P1": {
+          "trades": 150,
+          "netUsd": -89.64,
+          "wr": 27.3,
+          "pf": 0.77,
+          "recent12mUsd": 17.85
+        },
+        "C4": {
+          "trades": 250,
+          "netUsd": 348.73,
+          "wr": 29.2,
+          "pf": 1.51,
+          "recent12mUsd": 54.2
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 9.3,
+          "netUsd": 57.7,
+          "trades": 11,
+          "maxDdPct": 7.6
+        },
+        "2024": {
+          "retPct": 41.4,
+          "netUsd": 272,
+          "trades": 202,
+          "maxDdPct": 15.7
+        },
+        "2025": {
+          "retPct": 7,
+          "netUsd": 54.5,
+          "trades": 222,
+          "maxDdPct": 13.3
+        },
+        "2026": {
+          "retPct": 17.9,
+          "netUsd": 190,
+          "trades": 198,
+          "maxDdPct": 15.3
+        }
+      },
+      "dsr": {
+        "srAnn": 1.225,
+        "skew": 1.24,
+        "kurt": 9.7,
+        "DSR_N10": 0.714,
+        "DSR_N50": 0.435
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 0
+      },
+      "boot1000": {
+        "retP5": -10.8,
+        "retP50": 26.1,
+        "retP95": 78.5,
+        "mddP50": 13.3,
+        "mddP95": 24.5,
+        "probHit480Pct": 4.2,
+        "probHitPeak20Pct": 13.7
+      }
+    },
+    "FIX_M2_1PCT_ALL24": {
+      "name": "FIX_M2_1PCT_ALL24",
+      "finalEquity": 657.1,
+      "totalReturnPct": 9.5,
+      "cagrPct": 3.1,
+      "mtmMaxDdPct": 24.2,
+      "closedMaxDdPct": 22.6,
+      "mtmSharpe": 0.25,
+      "mtmCalmar": 0.13,
+      "tradesCount": 764,
+      "winRatePct": 27,
+      "profitFactor": 1.03,
+      "totalFeeUsd": 240.42,
+      "totalFundingUsd": -29.23,
+      "minEqSeen": 469.02,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 20,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 16,
+      "exTop5Usd": -198.42,
+      "exTop10Usd": -388.85,
+      "top10SharePct": 781,
+      "longUsd": -122.92,
+      "shortUsd": 180.01,
+      "byStrategy": {
+        "C1": {
+          "trades": 256,
+          "netUsd": -56.34,
+          "wr": 28.1,
+          "pf": 0.93,
+          "recent12mUsd": 40.41
+        },
+        "P1": {
+          "trades": 175,
+          "netUsd": -19.06,
+          "wr": 29.1,
+          "pf": 0.95,
+          "recent12mUsd": 48.47
+        },
+        "C4": {
+          "trades": 333,
+          "netUsd": 132.5,
+          "wr": 24.9,
+          "pf": 1.15,
+          "recent12mUsd": -43.21
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": -5.9,
+          "netUsd": -33.9,
+          "trades": 14,
+          "maxDdPct": 7.3
+        },
+        "2024": {
+          "retPct": 0.9,
+          "netUsd": 6,
+          "trades": 253,
+          "maxDdPct": 18.7
+        },
+        "2025": {
+          "retPct": 10.2,
+          "netUsd": 45.5,
+          "trades": 257,
+          "maxDdPct": 23.8
+        },
+        "2026": {
+          "retPct": 4.4,
+          "netUsd": 39.4,
+          "trades": 240,
+          "maxDdPct": 24.2
+        }
+      },
+      "dsr": {
+        "srAnn": 0.246,
+        "skew": 1.19,
+        "kurt": 7.08,
+        "DSR_N10": 0.124,
+        "DSR_N50": 0.031
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 2.9,
+        "hitPeak20Pct": 68.3,
+        "neg12mPct": 9.6
+      },
+      "boot1000": {
+        "retP5": -31.5,
+        "retP50": 2.3,
+        "retP95": 61.8,
+        "mddP50": 23.7,
+        "mddP95": 40.7,
+        "probHit480Pct": 34.5,
+        "probHitPeak20Pct": 66.7
+      }
+    },
+    "FIX_M2_05PCT_12BP": {
+      "name": "FIX_M2_05PCT_12BP",
+      "finalEquity": 959.58,
+      "totalReturnPct": 59.9,
+      "cagrPct": 17,
+      "mtmMaxDdPct": 9.2,
+      "closedMaxDdPct": 8.7,
+      "mtmSharpe": 1.35,
+      "mtmCalmar": 1.84,
+      "tradesCount": 610,
+      "winRatePct": 29.3,
+      "profitFactor": 1.37,
+      "totalFeeUsd": 121.41,
+      "totalFundingUsd": -19.53,
+      "minEqSeen": 586.37,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 17,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 12,
+      "exTop5Usd": 114.17,
+      "exTop10Usd": -30.22,
+      "top10SharePct": 108.4,
+      "longUsd": 194.45,
+      "shortUsd": 165.13,
+      "byStrategy": {
+        "C1": {
+          "trades": 233,
+          "netUsd": 130.71,
+          "wr": 31.3,
+          "pf": 1.35,
+          "recent12mUsd": 25.83
+        },
+        "P1": {
+          "trades": 162,
+          "netUsd": 56.71,
+          "wr": 33.3,
+          "pf": 1.27,
+          "recent12mUsd": 46.06
+        },
+        "C4": {
+          "trades": 215,
+          "netUsd": 172.17,
+          "wr": 24.2,
+          "pf": 1.44,
+          "recent12mUsd": 35.2
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 3.6,
+          "netUsd": 22.4,
+          "trades": 12,
+          "maxDdPct": 4.1
+        },
+        "2024": {
+          "retPct": 29.1,
+          "netUsd": 180.9,
+          "trades": 190,
+          "maxDdPct": 8.4
+        },
+        "2025": {
+          "retPct": 4.5,
+          "netUsd": 35.8,
+          "trades": 208,
+          "maxDdPct": 9.2
+        },
+        "2026": {
+          "retPct": 14.3,
+          "netUsd": 120.5,
+          "trades": 200,
+          "maxDdPct": 9
+        }
+      },
+      "dsr": {
+        "srAnn": 1.35,
+        "skew": 1.42,
+        "kurt": 9.47,
+        "DSR_N10": 0.787,
+        "DSR_N50": 0.525
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 1
+      },
+      "boot1000": {
+        "retP5": -5.1,
+        "retP50": 17.1,
+        "retP95": 45.6,
+        "mddP50": 8.3,
+        "mddP95": 15.6,
+        "probHit480Pct": 0.3,
+        "probHitPeak20Pct": 0.5
+      }
+    },
+    "FIX_M2_05PCT_FLASH35": {
+      "name": "FIX_M2_05PCT_FLASH35",
+      "finalEquity": 794.42,
+      "totalReturnPct": 32.4,
+      "cagrPct": 9.8,
+      "mtmMaxDdPct": 15,
+      "closedMaxDdPct": 14.7,
+      "mtmSharpe": 0.77,
+      "mtmCalmar": 0.66,
+      "tradesCount": 609,
+      "winRatePct": 27.3,
+      "profitFactor": 1.18,
+      "totalFeeUsd": 121.12,
+      "totalFundingUsd": -19.55,
+      "minEqSeen": 585.53,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 17,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 12,
+      "exTop5Usd": -48.87,
+      "exTop10Usd": -191.79,
+      "top10SharePct": 198.6,
+      "longUsd": 136.87,
+      "shortUsd": 57.55,
+      "byStrategy": {
+        "C1": {
+          "trades": 232,
+          "netUsd": 98.77,
+          "wr": 29.3,
+          "pf": 1.25,
+          "recent12mUsd": 17.35
+        },
+        "P1": {
+          "trades": 163,
+          "netUsd": 5.89,
+          "wr": 30.1,
+          "pf": 1.02,
+          "recent12mUsd": 18.44
+        },
+        "C4": {
+          "trades": 214,
+          "netUsd": 89.77,
+          "wr": 22.9,
+          "pf": 1.2,
+          "recent12mUsd": 3.72
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 3.3,
+          "netUsd": 20.6,
+          "trades": 12,
+          "maxDdPct": 4.2
+        },
+        "2024": {
+          "retPct": 21.7,
+          "netUsd": 134.8,
+          "trades": 190,
+          "maxDdPct": 10.8
+        },
+        "2025": {
+          "retPct": -2.7,
+          "netUsd": -20.9,
+          "trades": 208,
+          "maxDdPct": 14.1
+        },
+        "2026": {
+          "retPct": 8,
+          "netUsd": 59.8,
+          "trades": 199,
+          "maxDdPct": 12.5
+        }
+      },
+      "dsr": {
+        "srAnn": 0.768,
+        "skew": 1.34,
+        "kurt": 8.99,
+        "DSR_N10": 0.4,
+        "DSR_N50": 0.165
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 32.7
+      },
+      "boot1000": {
+        "retP5": -13.1,
+        "retP50": 9.8,
+        "retP95": 39.4,
+        "mddP50": 11.2,
+        "mddP95": 21.4,
+        "probHit480Pct": 3,
+        "probHitPeak20Pct": 6.5
+      }
+    },
+    "FIX_M3_1PCT_12BP": {
+      "name": "FIX_M3_1PCT_12BP",
+      "finalEquity": 1184.25,
+      "totalReturnPct": 97.4,
+      "cagrPct": 25.5,
+      "mtmMaxDdPct": 15.6,
+      "closedMaxDdPct": 14.3,
+      "mtmSharpe": 1.22,
+      "mtmCalmar": 1.64,
+      "tradesCount": 962,
+      "winRatePct": 34.3,
+      "profitFactor": 1.25,
+      "totalFeeUsd": 301.65,
+      "totalFundingUsd": -36.18,
+      "minEqSeen": 573.09,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 15,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 11,
+      "exTop5Usd": 247.4,
+      "exTop10Usd": 0.93,
+      "top10SharePct": 99.8,
+      "longUsd": 329.93,
+      "shortUsd": 254.32,
+      "byStrategy": {
+        "C1": {
+          "trades": 211,
+          "netUsd": 146.14,
+          "wr": 28.9,
+          "pf": 1.21,
+          "recent12mUsd": 31.72
+        },
+        "P1": {
+          "trades": 159,
+          "netUsd": 75.18,
+          "wr": 33.3,
+          "pf": 1.21,
+          "recent12mUsd": 43.6
+        },
+        "C4": {
+          "trades": 208,
+          "netUsd": 281.59,
+          "wr": 25.5,
+          "pf": 1.47,
+          "recent12mUsd": 79.16
+        },
+        "F1": {
+          "trades": 384,
+          "netUsd": 81.33,
+          "wr": 42.4,
+          "pf": 1.12,
+          "recent12mUsd": 6.86
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 7,
+          "netUsd": 44.5,
+          "trades": 15,
+          "maxDdPct": 7.8
+        },
+        "2024": {
+          "retPct": 32.1,
+          "netUsd": 206,
+          "trades": 312,
+          "maxDdPct": 15.6
+        },
+        "2025": {
+          "retPct": 19.4,
+          "netUsd": 155.2,
+          "trades": 316,
+          "maxDdPct": 11.8
+        },
+        "2026": {
+          "retPct": 16.9,
+          "netUsd": 178.5,
+          "trades": 319,
+          "maxDdPct": 15.1
+        }
+      },
+      "dsr": {
+        "srAnn": 1.225,
+        "skew": 1.07,
+        "kurt": 8.44,
+        "DSR_N10": 0.712,
+        "DSR_N50": 0.435
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 0
+      },
+      "boot1000": {
+        "retP5": -11.5,
+        "retP50": 26,
+        "retP95": 76.3,
+        "mddP50": 13.7,
+        "mddP95": 25.9,
+        "probHit480Pct": 5.1,
+        "probHitPeak20Pct": 16.3
+      }
+    },
+    "FIX_ONLY_C1_12BP": {
+      "name": "FIX_ONLY_C1_12BP",
+      "finalEquity": 825.16,
+      "totalReturnPct": 37.5,
+      "cagrPct": 11.2,
+      "mtmMaxDdPct": 23.8,
+      "closedMaxDdPct": 20.8,
+      "mtmSharpe": 0.66,
+      "mtmCalmar": 0.47,
+      "tradesCount": 364,
+      "winRatePct": 33.5,
+      "profitFactor": 1.21,
+      "totalFeeUsd": 90.61,
+      "totalFundingUsd": -30.19,
+      "minEqSeen": 507.64,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 26,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 15,
+      "exTop5Usd": -19.93,
+      "exTop10Usd": -178.69,
+      "top10SharePct": 179.4,
+      "longUsd": 73.27,
+      "shortUsd": 151.89,
+      "byStrategy": {
+        "C1": {
+          "trades": 364,
+          "netUsd": 225.16,
+          "wr": 33.5,
+          "pf": 1.21,
+          "recent12mUsd": 88.27
+        },
+        "P1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "C4": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": 5,
+          "netUsd": 31.7,
+          "trades": 14,
+          "maxDdPct": 8.6
+        },
+        "2024": {
+          "retPct": -0.7,
+          "netUsd": -7.4,
+          "trades": 133,
+          "maxDdPct": 23.8
+        },
+        "2025": {
+          "retPct": 12.7,
+          "netUsd": 84.2,
+          "trades": 108,
+          "maxDdPct": 11.1
+        },
+        "2026": {
+          "retPct": 16.8,
+          "netUsd": 116.6,
+          "trades": 109,
+          "maxDdPct": 10.9
+        }
+      },
+      "dsr": {
+        "srAnn": 0.664,
+        "skew": 1.49,
+        "kurt": 13.12,
+        "DSR_N10": 0.332,
+        "DSR_N50": 0.124
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 1.9,
+        "hitPeak20Pct": 13.5,
+        "neg12mPct": 1.9
+      },
+      "boot1000": {
+        "retP5": -18,
+        "retP50": 11.9,
+        "retP95": 52.9,
+        "mddP50": 14.5,
+        "mddP95": 26.7,
+        "probHit480Pct": 7.7,
+        "probHitPeak20Pct": 20
+      }
+    },
+    "FIX_ONLY_P1_12BP": {
+      "name": "FIX_ONLY_P1_12BP",
+      "finalEquity": 826.79,
+      "totalReturnPct": 37.8,
+      "cagrPct": 11.3,
+      "mtmMaxDdPct": 14.5,
+      "closedMaxDdPct": 11.4,
+      "mtmSharpe": 0.96,
+      "mtmCalmar": 0.78,
+      "tradesCount": 305,
+      "winRatePct": 36.7,
+      "profitFactor": 1.32,
+      "totalFeeUsd": 102.43,
+      "totalFundingUsd": -10.01,
+      "minEqSeen": 570.09,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 0,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 1,
+      "exTop5Usd": 43.27,
+      "exTop10Usd": -73.29,
+      "top10SharePct": 132.3,
+      "longUsd": 25.56,
+      "shortUsd": 201.23,
+      "byStrategy": {
+        "C1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "P1": {
+          "trades": 305,
+          "netUsd": 226.79,
+          "wr": 36.7,
+          "pf": 1.32,
+          "recent12mUsd": 88.13
+        },
+        "C4": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": -0.9,
+          "netUsd": -5.6,
+          "trades": 1,
+          "maxDdPct": 0.9
+        },
+        "2024": {
+          "retPct": 5.5,
+          "netUsd": 36.1,
+          "trades": 69,
+          "maxDdPct": 13.4
+        },
+        "2025": {
+          "retPct": 18.3,
+          "netUsd": 112,
+          "trades": 107,
+          "maxDdPct": 6.9
+        },
+        "2026": {
+          "retPct": 11.2,
+          "netUsd": 84.2,
+          "trades": 128,
+          "maxDdPct": 12
+        }
+      },
+      "dsr": {
+        "srAnn": 0.959,
+        "skew": 1.49,
+        "kurt": 9.25,
+        "DSR_N10": 0.535,
+        "DSR_N50": 0.261
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 1.9
+      },
+      "boot1000": {
+        "retP5": -7.9,
+        "retP50": 11.1,
+        "retP95": 36.5,
+        "mddP50": 8.3,
+        "mddP95": 15.7,
+        "probHit480Pct": 0,
+        "probHitPeak20Pct": 0.5
+      }
+    },
+    "FIX_ONLY_C4_12BP": {
+      "name": "FIX_ONLY_C4_12BP",
+      "finalEquity": 924.4,
+      "totalReturnPct": 54.1,
+      "cagrPct": 15.6,
+      "mtmMaxDdPct": 24.1,
+      "closedMaxDdPct": 22.8,
+      "mtmSharpe": 1.04,
+      "mtmCalmar": 0.65,
+      "tradesCount": 355,
+      "winRatePct": 26.2,
+      "profitFactor": 1.32,
+      "totalFeeUsd": 145,
+      "totalFundingUsd": -7.86,
+      "minEqSeen": 581.64,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 0,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 2,
+      "exTop5Usd": 36.45,
+      "exTop10Usd": -183.97,
+      "top10SharePct": 156.7,
+      "longUsd": 134.59,
+      "shortUsd": 189.81,
+      "byStrategy": {
+        "C1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "P1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "C4": {
+          "trades": 355,
+          "netUsd": 324.4,
+          "wr": 26.2,
+          "pf": 1.32,
+          "recent12mUsd": 115.31
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2023": {
+          "retPct": -2.9,
+          "netUsd": -17.2,
+          "trades": 4,
+          "maxDdPct": 4.1
+        },
+        "2024": {
+          "retPct": 39.8,
+          "netUsd": 232.1,
+          "trades": 93,
+          "maxDdPct": 10.1
+        },
+        "2025": {
+          "retPct": -4.5,
+          "netUsd": -37.9,
+          "trades": 146,
+          "maxDdPct": 20.3
+        },
+        "2026": {
+          "retPct": 18.7,
+          "netUsd": 147.5,
+          "trades": 112,
+          "maxDdPct": 10.4
+        }
+      },
+      "dsr": {
+        "srAnn": 1.04,
+        "skew": 1.99,
+        "kurt": 14.66,
+        "DSR_N10": 0.593,
+        "DSR_N50": 0.307
+      },
+      "rolling12m": {
+        "windows": 104,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 51
+      },
+      "boot1000": {
+        "retP5": -11.7,
+        "retP50": 13.9,
+        "retP95": 53,
+        "mddP50": 11.1,
+        "mddP95": 20.9,
+        "probHit480Pct": 2.1,
+        "probHitPeak20Pct": 7.3
+      }
+    },
+    "FIX_5Y_M1_1PCT_LIVE16": {
+      "name": "FIX_5Y_M1_1PCT_LIVE16",
+      "finalEquity": 1107.01,
+      "totalReturnPct": 84.5,
+      "cagrPct": 13.5,
+      "mtmMaxDdPct": 18,
+      "closedMaxDdPct": 16.7,
+      "mtmSharpe": 0.8,
+      "mtmCalmar": 0.75,
+      "tradesCount": 745,
+      "winRatePct": 34,
+      "profitFactor": 1.25,
+      "totalFeeUsd": 214.83,
+      "totalFundingUsd": -41.44,
+      "minEqSeen": 529.96,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 33,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 21,
+      "exTop5Usd": 241.59,
+      "exTop10Usd": 40.13,
+      "top10SharePct": 92.1,
+      "longUsd": 167.43,
+      "shortUsd": 339.58,
+      "byStrategy": {
+        "C1": {
+          "trades": 414,
+          "netUsd": 173.44,
+          "wr": 30.7,
+          "pf": 1.13,
+          "recent12mUsd": 115.48
+        },
+        "P1": {
+          "trades": 331,
+          "netUsd": 333.57,
+          "wr": 38.1,
+          "pf": 1.46,
+          "recent12mUsd": 56.91
+        },
+        "C4": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2022": {
+          "retPct": 3.6,
+          "netUsd": 21.1,
+          "trades": 120,
+          "maxDdPct": 16.8
+        },
+        "2023": {
+          "retPct": 8.5,
+          "netUsd": 55.4,
+          "trades": 166,
+          "maxDdPct": 18
+        },
+        "2024": {
+          "retPct": 10.9,
+          "netUsd": 74,
+          "trades": 158,
+          "maxDdPct": 14.1
+        },
+        "2025": {
+          "retPct": 24.9,
+          "netUsd": 185.8,
+          "trades": 140,
+          "maxDdPct": 8.2
+        },
+        "2026": {
+          "retPct": 18.3,
+          "netUsd": 170.7,
+          "trades": 161,
+          "maxDdPct": 10.4
+        }
+      },
+      "dsr": {
+        "srAnn": 0.804,
+        "skew": 1.33,
+        "kurt": 9.76,
+        "DSR_N10": 0.579,
+        "DSR_N50": 0.301
+      },
+      "rolling12m": {
+        "windows": 200,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 10
+      },
+      "boot1000": {
+        "retP5": -15,
+        "retP50": 13.7,
+        "retP95": 56.8,
+        "mddP50": 13.3,
+        "mddP95": 25,
+        "probHit480Pct": 5.6,
+        "probHitPeak20Pct": 15.4
+      }
+    },
+    "FIX_5Y_M1_05PCT_LIVE16": {
+      "name": "FIX_5Y_M1_05PCT_LIVE16",
+      "finalEquity": 898.4,
+      "totalReturnPct": 49.7,
+      "cagrPct": 8.7,
+      "mtmMaxDdPct": 9.7,
+      "closedMaxDdPct": 9,
+      "mtmSharpe": 0.9,
+      "mtmCalmar": 0.9,
+      "tradesCount": 745,
+      "winRatePct": 34,
+      "profitFactor": 1.28,
+      "totalFeeUsd": 122.23,
+      "totalFundingUsd": -21.71,
+      "minEqSeen": 564.25,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 32,
+      "trimFallbackCount": 1,
+      "breachedFlattenCount": 21,
+      "exTop5Usd": 141.42,
+      "exTop10Usd": 34.23,
+      "top10SharePct": 88.5,
+      "longUsd": 127.2,
+      "shortUsd": 171.2,
+      "byStrategy": {
+        "C1": {
+          "trades": 414,
+          "netUsd": 93.16,
+          "wr": 30.7,
+          "pf": 1.14,
+          "recent12mUsd": 57.67
+        },
+        "P1": {
+          "trades": 331,
+          "netUsd": 205.23,
+          "wr": 38.1,
+          "pf": 1.5,
+          "recent12mUsd": 51.64
+        },
+        "C4": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2022": {
+          "retPct": 1.8,
+          "netUsd": 10.8,
+          "trades": 120,
+          "maxDdPct": 9.2
+        },
+        "2023": {
+          "retPct": 8,
+          "netUsd": 50,
+          "trades": 166,
+          "maxDdPct": 9.7
+        },
+        "2024": {
+          "retPct": 5.8,
+          "netUsd": 38.3,
+          "trades": 158,
+          "maxDdPct": 7.4
+        },
+        "2025": {
+          "retPct": 13,
+          "netUsd": 90.4,
+          "trades": 140,
+          "maxDdPct": 4.8
+        },
+        "2026": {
+          "retPct": 13.8,
+          "netUsd": 108.9,
+          "trades": 161,
+          "maxDdPct": 6.9
+        }
+      },
+      "dsr": {
+        "srAnn": 0.901,
+        "skew": 1.48,
+        "kurt": 10.45,
+        "DSR_N10": 0.663,
+        "DSR_N50": 0.38
+      },
+      "rolling12m": {
+        "windows": 200,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 7.5
+      },
+      "boot1000": {
+        "retP5": -7.2,
+        "retP50": 8.8,
+        "retP95": 29.3,
+        "mddP50": 7.3,
+        "mddP95": 13.8,
+        "probHit480Pct": 0.2,
+        "probHitPeak20Pct": 0.3
+      }
+    },
+    "FIX_5Y_M1_1PCT_ALL24_CAUSAL": {
+      "name": "FIX_5Y_M1_1PCT_ALL24_CAUSAL",
+      "finalEquity": 771.67,
+      "totalReturnPct": 28.6,
+      "cagrPct": 5.4,
+      "mtmMaxDdPct": 25.4,
+      "closedMaxDdPct": 24.1,
+      "mtmSharpe": 0.36,
+      "mtmCalmar": 0.21,
+      "tradesCount": 867,
+      "winRatePct": 31.9,
+      "profitFactor": 1.07,
+      "totalFeeUsd": 243.11,
+      "totalFundingUsd": -53.27,
+      "minEqSeen": 468.19,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 37,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 22,
+      "exTop5Usd": -184.82,
+      "exTop10Usd": -369.47,
+      "top10SharePct": 315.2,
+      "longUsd": 127.75,
+      "shortUsd": 43.92,
+      "byStrategy": {
+        "C1": {
+          "trades": 483,
+          "netUsd": 31.6,
+          "wr": 29.8,
+          "pf": 1.02,
+          "recent12mUsd": 32.02
+        },
+        "P1": {
+          "trades": 384,
+          "netUsd": 140.08,
+          "wr": 34.6,
+          "pf": 1.16,
+          "recent12mUsd": 110
+        },
+        "C4": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2022": {
+          "retPct": -11.1,
+          "netUsd": -66.8,
+          "trades": 140,
+          "maxDdPct": 25.4
+        },
+        "2023": {
+          "retPct": 30.4,
+          "netUsd": 165.3,
+          "trades": 187,
+          "maxDdPct": 19.4
+        },
+        "2024": {
+          "retPct": -5.2,
+          "netUsd": -35.6,
+          "trades": 184,
+          "maxDdPct": 21.2
+        },
+        "2025": {
+          "retPct": -2,
+          "netUsd": -18.8,
+          "trades": 171,
+          "maxDdPct": 17.9
+        },
+        "2026": {
+          "retPct": 19.2,
+          "netUsd": 127.6,
+          "trades": 185,
+          "maxDdPct": 20.4
+        }
+      },
+      "dsr": {
+        "srAnn": 0.358,
+        "skew": 1.33,
+        "kurt": 9.16,
+        "DSR_N10": 0.212,
+        "DSR_N50": 0.066
+      },
+      "rolling12m": {
+        "windows": 200,
+        "hit480Pct": 6.5,
+        "hitPeak20Pct": 39,
+        "neg12mPct": 31
+      },
+      "boot1000": {
+        "retP5": -24.1,
+        "retP50": 5,
+        "retP95": 48.9,
+        "mddP50": 18,
+        "mddP95": 32.2,
+        "probHit480Pct": 18.6,
+        "probHitPeak20Pct": 41.2
+      }
+    },
+    "FIX_5Y_M2_1PCT_LIVE16": {
+      "name": "FIX_5Y_M2_1PCT_LIVE16",
+      "finalEquity": 1187.51,
+      "totalReturnPct": 97.9,
+      "cagrPct": 15.2,
+      "mtmMaxDdPct": 22.5,
+      "closedMaxDdPct": 20.1,
+      "mtmSharpe": 0.87,
+      "mtmCalmar": 0.67,
+      "tradesCount": 723,
+      "winRatePct": 28.4,
+      "profitFactor": 1.29,
+      "totalFeeUsd": 231.03,
+      "totalFundingUsd": -46.11,
+      "minEqSeen": 479.17,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 22,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 16,
+      "exTop5Usd": 162.65,
+      "exTop10Usd": -90.66,
+      "top10SharePct": 115.4,
+      "longUsd": 311.24,
+      "shortUsd": 276.27,
+      "byStrategy": {
+        "C1": {
+          "trades": 305,
+          "netUsd": 267.47,
+          "wr": 30.8,
+          "pf": 1.29,
+          "recent12mUsd": 52.2
+        },
+        "P1": {
+          "trades": 172,
+          "netUsd": 87.97,
+          "wr": 32.6,
+          "pf": 1.23,
+          "recent12mUsd": 43.11
+        },
+        "C4": {
+          "trades": 246,
+          "netUsd": 232.06,
+          "wr": 22.4,
+          "pf": 1.33,
+          "recent12mUsd": 65.87
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2022": {
+          "retPct": -7.6,
+          "netUsd": -45.8,
+          "trades": 61,
+          "maxDdPct": 13.6
+        },
+        "2023": {
+          "retPct": 7.6,
+          "netUsd": 44.1,
+          "trades": 64,
+          "maxDdPct": 18.2
+        },
+        "2024": {
+          "retPct": 50.4,
+          "netUsd": 301.7,
+          "trades": 190,
+          "maxDdPct": 15
+        },
+        "2025": {
+          "retPct": 12,
+          "netUsd": 107.4,
+          "trades": 208,
+          "maxDdPct": 11.8
+        },
+        "2026": {
+          "retPct": 17.7,
+          "netUsd": 180,
+          "trades": 200,
+          "maxDdPct": 12
+        }
+      },
+      "dsr": {
+        "srAnn": 0.875,
+        "skew": 1.5,
+        "kurt": 12.4,
+        "DSR_N10": 0.64,
+        "DSR_N50": 0.357
+      },
+      "rolling12m": {
+        "windows": 200,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 20.5
+      },
+      "boot1000": {
+        "retP5": -13.1,
+        "retP50": 16,
+        "retP95": 62.3,
+        "mddP50": 13.5,
+        "mddP95": 24.4,
+        "probHit480Pct": 4.6,
+        "probHitPeak20Pct": 13.3
+      }
+    },
+    "FIX_5Y_M2_05PCT_LIVE16": {
+      "name": "FIX_5Y_M2_05PCT_LIVE16",
+      "finalEquity": 927.54,
+      "totalReturnPct": 54.6,
+      "cagrPct": 9.4,
+      "mtmMaxDdPct": 13.4,
+      "closedMaxDdPct": 12,
+      "mtmSharpe": 0.89,
+      "mtmCalmar": 0.7,
+      "tradesCount": 723,
+      "winRatePct": 28.4,
+      "profitFactor": 1.29,
+      "totalFeeUsd": 141.63,
+      "totalFundingUsd": -24.98,
+      "minEqSeen": 527.84,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 0,
+      "trimCount": 22,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 16,
+      "exTop5Usd": 82.12,
+      "exTop10Usd": -68.02,
+      "top10SharePct": 120.8,
+      "longUsd": 177.79,
+      "shortUsd": 149.75,
+      "byStrategy": {
+        "C1": {
+          "trades": 305,
+          "netUsd": 145.45,
+          "wr": 30.8,
+          "pf": 1.31,
+          "recent12mUsd": 25.83
+        },
+        "P1": {
+          "trades": 172,
+          "netUsd": 57.13,
+          "wr": 32.6,
+          "pf": 1.25,
+          "recent12mUsd": 46.06
+        },
+        "C4": {
+          "trades": 246,
+          "netUsd": 124.95,
+          "wr": 22.4,
+          "pf": 1.28,
+          "recent12mUsd": 35.2
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2022": {
+          "retPct": -4.3,
+          "netUsd": -25.9,
+          "trades": 61,
+          "maxDdPct": 7.6
+        },
+        "2023": {
+          "retPct": 2.9,
+          "netUsd": 17.4,
+          "trades": 64,
+          "maxDdPct": 11.1
+        },
+        "2024": {
+          "retPct": 30.4,
+          "netUsd": 179.7,
+          "trades": 190,
+          "maxDdPct": 8.8
+        },
+        "2025": {
+          "retPct": 4.7,
+          "netUsd": 35.8,
+          "trades": 208,
+          "maxDdPct": 9.6
+        },
+        "2026": {
+          "retPct": 14.8,
+          "netUsd": 120.5,
+          "trades": 200,
+          "maxDdPct": 9.3
+        }
+      },
+      "dsr": {
+        "srAnn": 0.89,
+        "skew": 1.57,
+        "kurt": 12.13,
+        "DSR_N10": 0.654,
+        "DSR_N50": 0.37
+      },
+      "rolling12m": {
+        "windows": 200,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 22
+      },
+      "boot1000": {
+        "retP5": -8.1,
+        "retP50": 9.5,
+        "retP95": 33.6,
+        "mddP50": 8.4,
+        "mddP95": 15.4,
+        "probHit480Pct": 0.5,
+        "probHitPeak20Pct": 1.1
+      }
+    },
+    "FIX_5Y_M2_1PCT_ALL24_CAUSAL": {
+      "name": "FIX_5Y_M2_1PCT_ALL24_CAUSAL",
+      "finalEquity": 727.28,
+      "totalReturnPct": 21.2,
+      "cagrPct": 4.1,
+      "mtmMaxDdPct": 23.2,
+      "closedMaxDdPct": 22,
+      "mtmSharpe": 0.29,
+      "mtmCalmar": 0.18,
+      "tradesCount": 914,
+      "winRatePct": 26.7,
+      "profitFactor": 1.05,
+      "totalFeeUsd": 298.52,
+      "totalFundingUsd": -41.89,
+      "minEqSeen": 505.46,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 1,
+      "trimCount": 26,
+      "trimFallbackCount": 0,
+      "breachedFlattenCount": 20,
+      "exTop5Usd": -151.99,
+      "exTop10Usd": -364.25,
+      "top10SharePct": 386.2,
+      "longUsd": -44.48,
+      "shortUsd": 171.77,
+      "byStrategy": {
+        "C1": {
+          "trades": 341,
+          "netUsd": 78.16,
+          "wr": 29.6,
+          "pf": 1.08,
+          "recent12mUsd": 40.47
+        },
+        "P1": {
+          "trades": 180,
+          "netUsd": -42.14,
+          "wr": 28.3,
+          "pf": 0.91,
+          "recent12mUsd": 48.34
+        },
+        "C4": {
+          "trades": 393,
+          "netUsd": 91.26,
+          "wr": 23.4,
+          "pf": 1.09,
+          "recent12mUsd": -43.21
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2022": {
+          "retPct": -7.1,
+          "netUsd": -42.7,
+          "trades": 76,
+          "maxDdPct": 16.7
+        },
+        "2023": {
+          "retPct": 12,
+          "netUsd": 68.9,
+          "trades": 88,
+          "maxDdPct": 17.3
+        },
+        "2024": {
+          "retPct": 0,
+          "netUsd": 0.8,
+          "trades": 253,
+          "maxDdPct": 19.4
+        },
+        "2025": {
+          "retPct": 11.7,
+          "netUsd": 60.9,
+          "trades": 257,
+          "maxDdPct": 22.5
+        },
+        "2026": {
+          "retPct": 4,
+          "netUsd": 39.4,
+          "trades": 240,
+          "maxDdPct": 22.2
+        }
+      },
+      "dsr": {
+        "srAnn": 0.293,
+        "skew": 1.36,
+        "kurt": 8.97,
+        "DSR_N10": 0.174,
+        "DSR_N50": 0.05
+      },
+      "rolling12m": {
+        "windows": 200,
+        "hit480Pct": 0.5,
+        "hitPeak20Pct": 48.5,
+        "neg12mPct": 30
+      },
+      "boot1000": {
+        "retP5": -27.1,
+        "retP50": 4.6,
+        "retP95": 51.1,
+        "mddP50": 19.3,
+        "mddP95": 34.3,
+        "probHit480Pct": 22,
+        "probHitPeak20Pct": 45.6
+      }
+    },
+    "FIX_5Y_M2_1PCT_3MAJORS": {
+      "name": "FIX_5Y_M2_1PCT_3MAJORS",
+      "finalEquity": 949.75,
+      "totalReturnPct": 58.3,
+      "cagrPct": 10,
+      "mtmMaxDdPct": 18.2,
+      "closedMaxDdPct": 15.5,
+      "mtmSharpe": 0.78,
+      "mtmCalmar": 0.55,
+      "tradesCount": 401,
+      "winRatePct": 28.4,
+      "profitFactor": 1.36,
+      "totalFeeUsd": 132.6,
+      "totalFundingUsd": -33.87,
+      "minEqSeen": 520.65,
+      "chaseGateSkips": 0,
+      "minNotionalRejects": 1,
+      "trimCount": 21,
+      "trimFallbackCount": 1,
+      "breachedFlattenCount": 13,
+      "exTop5Usd": 110.31,
+      "exTop10Usd": -67.02,
+      "top10SharePct": 119.2,
+      "longUsd": 236.17,
+      "shortUsd": 113.59,
+      "byStrategy": {
+        "C1": {
+          "trades": 217,
+          "netUsd": 223.45,
+          "wr": 32.3,
+          "pf": 1.37,
+          "recent12mUsd": 45.43
+        },
+        "P1": {
+          "trades": 50,
+          "netUsd": 108.46,
+          "wr": 32,
+          "pf": 1.9,
+          "recent12mUsd": 73.44
+        },
+        "C4": {
+          "trades": 134,
+          "netUsd": 17.84,
+          "wr": 20.9,
+          "pf": 1.07,
+          "recent12mUsd": -10.49
+        },
+        "F1": {
+          "trades": 0,
+          "netUsd": 0,
+          "wr": 0,
+          "pf": 0,
+          "recent12mUsd": 0
+        }
+      },
+      "byYear": {
+        "2022": {
+          "retPct": -5,
+          "netUsd": -29.9,
+          "trades": 80,
+          "maxDdPct": 13.4
+        },
+        "2023": {
+          "retPct": 23.5,
+          "netUsd": 134.5,
+          "trades": 82,
+          "maxDdPct": 16.7
+        },
+        "2024": {
+          "retPct": 5.3,
+          "netUsd": 41.1,
+          "trades": 81,
+          "maxDdPct": 15.1
+        },
+        "2025": {
+          "retPct": 8.2,
+          "netUsd": 58.6,
+          "trades": 94,
+          "maxDdPct": 6.6
+        },
+        "2026": {
+          "retPct": 18.1,
+          "netUsd": 145.5,
+          "trades": 64,
+          "maxDdPct": 9.2
+        }
+      },
+      "dsr": {
+        "srAnn": 0.781,
+        "skew": 1.82,
+        "kurt": 14.97,
+        "DSR_N10": 0.558,
+        "DSR_N50": 0.281
+      },
+      "rolling12m": {
+        "windows": 200,
+        "hit480Pct": 0,
+        "hitPeak20Pct": 0,
+        "neg12mPct": 23.5
+      },
+      "boot1000": {
+        "retP5": -10.5,
+        "retP50": 9.7,
+        "retP95": 43.5,
+        "mddP50": 10.1,
+        "mddP95": 19,
+        "probHit480Pct": 1.2,
+        "probHitPeak20Pct": 3.2
+      }
+    }
+  }
+}

@@ -20,6 +20,7 @@ import {
   openOrdersForIntent,
   ordersForIntent,
   updateBrokerOrderByClientId,
+  updateHealth,
   updateIntent,
   upsertBrokerOrder,
   type IntentRow,
@@ -596,13 +597,23 @@ export class ExecutionEngine {
       const message = describeError(error);
       errors.push(message);
       if (isUnknownOutcomeError(error)) {
-        // I2：超时/5xx 必先查单
-        const found = await this.queryOrderSafe(request.symbol, cid, errors);
-        if (found) {
-          this.log(`[engine] 入场结果未知但查到了订单 ${cid}（status=${found.status} executedQty=${found.executedQty}）`);
-          order = found;
+        // I2：超时/5xx 必先查单；查单本身失败绝不等价于「交易所未收到」
+        const checked = await this.queryOrderChecked(request.symbol, cid, errors);
+        if (!checked.ok) {
+          this.log(`[engine] 入场结果未知且查单异常 ${cid}，保留 PENDING_SUBMIT 并置 DIRTY 交由对账器确认`);
+          updateHealth(this.db, { reconcileStatus: 'DIRTY' }, this.clock());
+          await this.alert(
+            'CRITICAL',
+            `入场结果未知且查单失败 ${request.symbol}`,
+            `${cid} 保持 PENDING_SUBMIT 且对账已锁 DIRTY，禁止判死以免遗留裸仓: ${errors.join('; ')}`,
+          );
+          return null;
+        }
+        if (checked.order) {
+          this.log(`[engine] 入场结果未知但查到了订单 ${cid}（status=${checked.order.status} executedQty=${checked.order.executedQty}）`);
+          order = checked.order;
         } else {
-          this.log(`[engine] 入场结果未知且查不到订单 ${cid}，判定交易所未收到`);
+          this.log(`[engine] 入场结果未知且交易所确认查无此单 ${cid}，判定未收到`);
           this.markEntryFailed(intentId, cid, `UNKNOWN_OUTCOME_NOT_FOUND: ${message}`);
           return null;
         }
@@ -802,7 +813,8 @@ export class ExecutionEngine {
       this.recordChildFill(input.clientOrderId, order, nowMs);
       return order;
     } catch (error) {
-      if (isUnknownOutcomeError(error)) {
+      const isDuplicateCid = error instanceof BrokerError && error.code === -4116;
+      if (isUnknownOutcomeError(error) || isDuplicateCid) {
         const found = await this.queryOrderSafe(input.symbol, input.clientOrderId, input.errors);
         if (found) {
           upsertBrokerOrder(this.db, {
@@ -870,6 +882,17 @@ export class ExecutionEngine {
         stopPrice: 0,
         errors,
       });
+      const executedQty = order?.executedQty ?? 0;
+      if (order && executedQty > 0 && executedQty < input.qty * 0.999) {
+        const remnant = Number((input.qty - executedQty).toFixed(8));
+        const detail = `平仓单仅部分成交 executed=${executedQty} < requested=${input.qty}（残余仓位 ${remnant} 严禁标 CLOSED 或撤旧止损）`;
+        errors.push(detail);
+        this.log(`[engine] ${input.symbol} ${detail}`);
+        updateIntent(this.db, intent.id, { state: 'ERROR_RECONCILE' }, this.clock());
+        updateHealth(this.db, { reconcileStatus: 'DIRTY' }, this.clock());
+        await this.alert('CRITICAL', `平仓部分成交，残余仓位需立即接管 ${input.symbol}`, detail);
+        return false;
+      }
       let exitPrice = order && order.avgPrice > 0 ? order.avgPrice : 0;
       if (!(exitPrice > 0)) {
         const mark = await this.broker
@@ -882,7 +905,7 @@ export class ExecutionEngine {
       await this.closeIntent({
         intentId: intent.id,
         exitPrice,
-        qty: input.qty,
+        qty: executedQty > 0 ? executedQty : input.qty,
         reason: input.reason,
         nowMs: input.nowMs,
         exitClientOrderId: childClientOrderId(intent.client_order_id, 'EMERGENCY_CLOSE'),
@@ -983,6 +1006,56 @@ export class ExecutionEngine {
 
     const clientOrderId = childClientOrderId(intent.client_order_id, 'TP1');
     const errors: string[] = [];
+    // 崩溃幂等防二次减仓：发新减仓单前先向交易所查 _T1，若上次成交后落库前崩溃则直接采纳；
+    // 若查单本身异常（429/网络超时）则 fail-closed 放弃本轮减仓，严禁盲目重复发市价减半单。
+    const priorRemote = await this.queryOrderChecked(input.symbol, clientOrderId, errors);
+    if (!priorRemote.ok) {
+      const detail = `查单确认 _T1 失败（fail-closed 防二次减仓）：${errors.join('; ') || 'unknown'}`;
+      this.log(`[engine] ${input.symbol} ${detail}`);
+      return {
+        status: 'FAILED',
+        clientOrderId,
+        exchangeOrderId: null,
+        trimmedQty: 0,
+        remainingQty: positionQty,
+        avgFillPrice: null,
+        detail,
+      };
+    }
+    if (priorRemote.order && priorRemote.order.executedQty > 0) {
+      const avgFill = priorRemote.order.avgPrice > 0 ? priorRemote.order.avgPrice : markPrice;
+      upsertBrokerOrder(this.db, {
+        intentId: intent.id,
+        role: 'TP1',
+        clientOrderId,
+        exchangeOrderId: priorRemote.order.exchangeOrderId,
+        orderType: 'MARKET',
+        side: OPPOSITE(ENTRY_SIDE(input.direction)),
+        reduceOnly: true,
+        workingType: this.workingType,
+        stopPrice: 0,
+        qty: priorRemote.order.origQty > 0 ? priorRemote.order.origQty : trimQty,
+        status: priorRemote.order.status,
+        rawResponseJson: safeJson(priorRemote.order.raw ?? priorRemote.order),
+        nowMs,
+      });
+      updateBrokerOrderByClientId(
+        this.db,
+        clientOrderId,
+        { filledQty: priorRemote.order.executedQty, avgFillPrice: avgFill },
+        nowMs,
+      );
+      updateIntent(this.db, intent.id, { divergenceTrimDone: true }, nowMs);
+      return {
+        status: 'ALREADY_TRIMMED',
+        clientOrderId,
+        exchangeOrderId: priorRemote.order.exchangeOrderId,
+        trimmedQty: priorRemote.order.executedQty,
+        remainingQty: positionQty,
+        avgFillPrice: avgFill,
+        detail: `交易所已存在成交减仓单 ${clientOrderId}（防崩溃二次减仓，已回填）`,
+      };
+    }
     try {
       const order = await this.placeChild({
         intentId: intent.id,
@@ -1398,13 +1471,23 @@ export class ExecutionEngine {
     }
   }
 
-  async queryOrderSafe(symbol: string, clientOrderId: string, errors: string[]): Promise<OrderSnapshot | null> {
+  async queryOrderChecked(
+    symbol: string,
+    clientOrderId: string,
+    errors: string[],
+  ): Promise<{ ok: true; order: OrderSnapshot | null } | { ok: false }> {
     try {
-      return await this.broker.queryOrder(symbol, clientOrderId);
+      const order = await this.broker.queryOrder(symbol, clientOrderId);
+      return { ok: true, order };
     } catch (error) {
       errors.push(`queryOrder ${clientOrderId}: ${describeError(error)}`);
-      return null;
+      return { ok: false };
     }
+  }
+
+  async queryOrderSafe(symbol: string, clientOrderId: string, errors: string[]): Promise<OrderSnapshot | null> {
+    const res = await this.queryOrderChecked(symbol, clientOrderId, errors);
+    return res.ok ? res.order : null;
   }
 
   /** 供 reconciler / 测试直接读取意图快照 */

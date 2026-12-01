@@ -24,7 +24,7 @@ import { toCandle, type Kline } from '../brokers/types.ts';
 import { causalDailyEmaDirection, wilderAtr14, type HtfDirection, type HtfFilterMode } from './donchian-trend.ts';
 
 const MIN_BARS_4H = 320;
-const CHAN_WINDOW_BARS = 320;
+const CHAN_WINDOW_BARS = 600;
 
 export type StopDriver = 'INITIAL' | 'CENTER_PROTECT' | 'SHORT_TRAIL_2_8' | 'POST_TRIM_TRAIL_1_8';
 
@@ -277,8 +277,15 @@ export function evaluateChanTrendC1Signal(input: EvaluateChanTrendC1SignalInput)
 
   const { dualCenter, divergence } = runChanPrefix(closed);
   if (params.doubleCenterGate) {
+    // 对齐离线研究口径：笔中枢或线段中枢任一层位于外侧即放行（或双中枢均无时沿用 outsideBoth）
     const passesCenter =
-      direction === 'LONG' ? dualCenter.outsideBothForLong : dualCenter.outsideBothForShort;
+      direction === 'LONG'
+        ? dualCenter.priceVsStrokeCenter === 'ABOVE' ||
+          dualCenter.priceVsSegmentCenter === 'ABOVE' ||
+          dualCenter.outsideBothForLong
+        : dualCenter.priceVsStrokeCenter === 'BELOW' ||
+          dualCenter.priceVsSegmentCenter === 'BELOW' ||
+          dualCenter.outsideBothForShort;
     if (!passesCenter) {
       return none('CENTER_GATE_BLOCKED', {
         atr14,

@@ -19,9 +19,10 @@ import { buildStrokeCenters, type StrokeCenter } from '../../../chan-market/lib/
 import type { Candle } from '../../../chan-market/lib/market-types.ts';
 import { toCandle, type Kline } from '../brokers/types.ts';
 import { causalDailyEmaDirection, wilderAtr14, type HtfDirection } from './donchian-trend.ts';
+import { computeCausalIndicators, evaluateCausalChanRegime } from './chan-regime.ts';
 
 const MIN_BARS_4H = 260;
-const CHAN_WINDOW_BARS = 320;
+const CHAN_WINDOW_BARS = 600;
 
 export interface ChanPullbackP1Params {
   zoneAboveAtr: number;
@@ -178,11 +179,10 @@ export function evaluateChanPullbackP1Signal(input: {
     };
   }
 
-  // R5 巨震保护
-  const prevBar = closed[closed.length - 2]!;
-  const tr = Math.max(latest.high - latest.low, Math.abs(latest.high - prevBar.close), Math.abs(latest.low - prevBar.close));
-  const prevAtr = atrArr[atrArr.length - 2] ?? atr14;
-  if (prevAtr > 0 && tr / prevAtr >= params.maxShockRatio) {
+  // R5 完整因果巨震保护（对齐研究 regimeV2 === 'R5_CLIMAX_SHOCK'）
+  const indicators = computeCausalIndicators(closed);
+  const latestInd = indicators[indicators.length - 1]!;
+  if (latestInd.shockRatio >= params.maxShockRatio) {
     return {
       hasSignal: false,
       symbol: input.symbol,
@@ -198,7 +198,25 @@ export function evaluateChanPullbackP1Signal(input: {
   const prefix: Candle[] = slice.map((b) => toCandle(b));
   const analysis = analyze(prefix, { penMode: 'new', skipCalibration: true, skipTradePlans: true });
   const strokeCenters = buildStrokeCenters(analysis.strokes);
-  const center = latestStrokeCenter(strokeCenters);
+  const regime = evaluateCausalChanRegime({
+    prefix,
+    analysis,
+    strokeCenters,
+    indicator: latestInd,
+    higherBias: htfDirection,
+  });
+  if (regime.regimeV2 === 'R5_CLIMAX_SHOCK') {
+    return {
+      hasSignal: false,
+      symbol: input.symbol,
+      closedBarTimeMs: input.closedBarTimeMs,
+      reason: 'SHOCK_BLOCKED',
+      htfDirection,
+      atr14,
+      barsUsed: closed.length,
+    };
+  }
+  const center = regime.latestStrokeCenter;
   if (!center) {
     return {
       hasSignal: false,
@@ -281,19 +299,20 @@ export function evaluateChanPullbackP1Position(input: {
     return { action: 'HOLD', nextStop: input.currentStop, stopChanged: false, stopDriver: null, atr14: null, detail: 'P1 ATR 无效' };
   }
   const latest = closed[closed.length - 1]!;
-  const heldBars = closed.filter((b) => b.time * 1000 >= input.entryTimeMs - 14_400_000);
+  // 严格只统计入场之后（含入场所在 4h K 线）的极值，绝不把入场前信号 K 线的高低点混入追踪止损
+  const heldBars = closed.filter((b) => b.time * 1000 >= input.entryTimeMs);
   const highestHigh = heldBars.reduce((m, b) => Math.max(m, b.high), input.entryPrice);
   const lowestLow = heldBars.reduce((m, b) => Math.min(m, b.low), input.entryPrice);
   const trail = input.direction === 'LONG' ? highestHigh - params.trailAtr * atr14 : lowestLow + params.trailAtr * atr14;
 
-  // 新笔中枢护盘
+  // 新笔中枢护盘（对齐研究 stkCenterFormedAtGlobal > entry4hIdx 与 status === 'active'）
   let centerCand: number | null = null;
   const slice = closed.length > CHAN_WINDOW_BARS ? closed.slice(-CHAN_WINDOW_BARS) : closed;
   const prefix = slice.map((b) => toCandle(b));
   const analysis = analyze(prefix, { penMode: 'new', skipCalibration: true, skipTradePlans: true });
   const center = latestStrokeCenter(buildStrokeCenters(analysis.strokes));
-  if (center) {
-    const formedBar = slice[center.endIndex];
+  if (center && center.status === 'active') {
+    const formedBar = slice[center.formedAt];
     if (formedBar && formedBar.time * 1000 > input.entryTimeMs) {
       if (input.direction === 'LONG' && latest.close > center.high) {
         const c = center.low - params.centerProtectAtr * atr14;

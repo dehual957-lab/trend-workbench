@@ -18,10 +18,11 @@ import { analyze } from '../../../chan-market/lib/chan.ts';
 import { buildStrokeCenters, type StrokeCenter } from '../../../chan-market/lib/center-layers.ts';
 import { toCandle, type Kline } from '../brokers/types.ts';
 import { causalDailyEmaDirection, wilderAtr14, type HtfDirection } from './donchian-trend.ts';
+import { computeCausalIndicators, evaluateCausalChanRegime, isCausalR5Shock } from './chan-regime.ts';
 
 const MIN_BARS_4H = 220;
 const MIN_BARS_1H = 120;
-const CHAN_WINDOW_BARS = 320;
+const CHAN_WINDOW_BARS = 600;
 
 export interface ChanMtfC4Params {
   slAtr1h: number;
@@ -115,6 +116,7 @@ export function evaluateChanMtfC4Signal(input: {
   referencePrice: number;
   takerBuyShare1h?: number | null;
   fundingBps?: number | null;
+  fundingMeanBps?: number | null;
   params?: Partial<ChanMtfC4Params>;
 }): ChanMtfC4SignalResult {
   const params: ChanMtfC4Params = { ...DEFAULT_CHAN_MTF_C4_PARAMS, ...input.params };
@@ -133,15 +135,17 @@ export function evaluateChanMtfC4Signal(input: {
     return { hasSignal: false, symbol: input.symbol, closedBarTimeMs: input.closedBarTimeMs, reason: 'MISSING_TARGET_BAR', htfDirection: 'neutral' };
   }
 
-  const atr1Arr = wilderAtr14(closed1h);
-  const atr4Arr = wilderAtr14(closed4h);
-  const atr1h = atr1Arr[atr1Arr.length - 1];
-  const atr4h = atr4Arr[atr4Arr.length - 1];
-  if (atr1h === undefined || !Number.isFinite(atr1h) || atr1h <= 0 || atr4h === undefined || !Number.isFinite(atr4h) || atr4h <= 0) {
+  const ind1hArr = computeCausalIndicators(closed1h);
+  const ind4hArr = computeCausalIndicators(closed4h);
+  const latestInd1h = ind1hArr[ind1hArr.length - 1]!;
+  const latestInd4h = ind4hArr[ind4hArr.length - 1]!;
+  const prevInd4h = ind4hArr[ind4hArr.length - 2];
+  const atr1h = latestInd1h.atr14;
+  const atr4h = latestInd4h.atr14;
+  if (atr1h === null || !Number.isFinite(atr1h) || atr1h <= 0 || atr4h === null || !Number.isFinite(atr4h) || atr4h <= 0) {
     return { hasSignal: false, symbol: input.symbol, closedBarTimeMs: input.closedBarTimeMs, reason: 'INVALID_ATR', htfDirection: 'neutral' };
   }
 
-  const latest4h = closed4h[closed4h.length - 1]!;
   const htfArr = causalDailyEmaDirection(closed4h);
   const htfDirection: HtfDirection = htfArr[htfArr.length - 1] ?? 'neutral';
   if (htfDirection === 'neutral') {
@@ -149,52 +153,86 @@ export function evaluateChanMtfC4Signal(input: {
   }
   const direction: 'LONG' | 'SHORT' = htfDirection === 'long' ? 'LONG' : 'SHORT';
 
-  // 4h 巨震门控
-  const prev4h = closed4h[closed4h.length - 2]!;
-  const tr4h = Math.max(latest4h.high - latest4h.low, Math.abs(latest4h.high - prev4h.close), Math.abs(latest4h.low - prev4h.close));
-  const prevAtr4h = atr4Arr[atr4Arr.length - 2] ?? atr4h;
-  if (prevAtr4h > 0 && tr4h / prevAtr4h >= params.maxShock4h) {
+  // 1h & 4h（当前根 + 前一根）完整因果 R5 巨震门控（对齐研究 exp-p1-exit-and-upgrade-ablation.ts:851-855）
+  if (
+    isCausalR5Shock(latestInd1h) ||
+    isCausalR5Shock(latestInd4h) ||
+    latestInd4h.shockRatio >= params.maxShock4h ||
+    isCausalR5Shock(prevInd4h)
+  ) {
     return { hasSignal: false, symbol: input.symbol, closedBarTimeMs: input.closedBarTimeMs, reason: 'NO_4H_ZONE', htfDirection };
   }
 
-  // 4h 笔中枢区判定
+  // 4h 缠论结构状态与笔中枢区判定（对齐研究 R1/R4/stkLeaveSide 完整门控）
   const slice4h = closed4h.length > CHAN_WINDOW_BARS ? closed4h.slice(-CHAN_WINDOW_BARS) : closed4h;
-  const analysis4h = analyze(slice4h.map((b) => toCandle(b)), { penMode: 'new', skipCalibration: true, skipTradePlans: true });
-  const center4h = latestStrokeCenter(buildStrokeCenters(analysis4h.strokes));
-  if (!center4h) {
+  const prefix4h = slice4h.map((b) => toCandle(b));
+  const analysis4h = analyze(prefix4h, { penMode: 'new', skipCalibration: true, skipTradePlans: true });
+  const strokeCenters4h = buildStrokeCenters(analysis4h.strokes);
+  const regime4h = evaluateCausalChanRegime({
+    prefix: prefix4h,
+    analysis: analysis4h,
+    strokeCenters: strokeCenters4h,
+    indicator: latestInd4h,
+    higherBias: htfDirection,
+  });
+  const center4h = regime4h.latestStrokeCenter;
+  if (!center4h || regime4h.regimeV2 === 'R5_CLIMAX_SHOCK') {
     return { hasSignal: false, symbol: input.symbol, closedBarTimeMs: input.closedBarTimeMs, reason: 'NO_4H_ZONE', htfDirection };
   }
+
+  const side3 = direction === 'LONG' ? 'long' : 'short';
+  const opp3 = direction === 'LONG' ? 'short' : 'long';
+  const structOk =
+    (regime4h.regimeV2 === 'R1_IMPULSE_TREND' && regime4h.outsideSide === side3) ||
+    (regime4h.regimeV2 === 'R4_STRUCTURAL_PULLBACK' && regime4h.outsideSide === side3) ||
+    (regime4h.stkLeaveSide === side3 && regime4h.outsideSide !== opp3);
+  if (!structOk) {
+    return { hasSignal: false, symbol: input.symbol, closedBarTimeMs: input.closedBarTimeMs, reason: 'NO_4H_ZONE', htfDirection };
+  }
+
   const inZone =
     direction === 'LONG'
-      ? latest1h.close >= center4h.high - 0.5 * atr4h && latest1h.close <= center4h.high + 1.2 * atr4h && latest4h.close >= center4h.high - 0.3 * atr4h
-      : latest1h.close <= center4h.low + 0.5 * atr4h && latest1h.close >= center4h.low - 1.2 * atr4h && latest4h.close <= center4h.low + 0.3 * atr4h;
+      ? latest1h.close >= center4h.high - 0.5 * atr4h && latest1h.close <= center4h.high + 1.2 * atr4h
+      : latest1h.close <= center4h.low + 0.5 * atr4h && latest1h.close >= center4h.low - 1.2 * atr4h;
   if (!inZone) {
     return { hasSignal: false, symbol: input.symbol, closedBarTimeMs: input.closedBarTimeMs, reason: 'NO_4H_ZONE', htfDirection };
   }
 
-  // 1h 反向成笔首确认（lag === 0 或 1 根内刚确认，确保实时扫线精准捕获）+ taker 流
+  // 1h 反向成笔首确认（严格 devStrokeConfirmLag === 0，且 1h 本身非 R5 衰竭巨震）+ taker 流
   const slice1h = closed1h.length > CHAN_WINDOW_BARS ? closed1h.slice(-CHAN_WINDOW_BARS) : closed1h;
-  const analysis1h = analyze(slice1h.map((b) => toCandle(b)), { penMode: 'new', skipCalibration: true, skipTradePlans: true });
+  const prefix1h = slice1h.map((b) => toCandle(b));
+  const analysis1h = analyze(prefix1h, { penMode: 'new', skipCalibration: true, skipTradePlans: true });
+  const regime1h = evaluateCausalChanRegime({
+    prefix: prefix1h,
+    analysis: analysis1h,
+    strokeCenters: buildStrokeCenters(analysis1h.strokes),
+    indicator: latestInd1h,
+    higherBias: side3,
+  });
+  if (regime1h.regimeV2 === 'R5_CLIMAX_SHOCK') {
+    return { hasSignal: false, symbol: input.symbol, closedBarTimeMs: input.closedBarTimeMs, reason: 'NO_1H_STROKE_TRIGGER', htfDirection };
+  }
   const localLast1h = slice1h.length - 1;
-  const strokes1h = analysis1h.strokes;
-  const lastStroke1h = strokes1h[strokes1h.length - 1];
+  const visible1h = analysis1h.strokes.filter((s) => s.confirmedAt <= localLast1h && s.to.index <= localLast1h);
+  const lastStroke1h = visible1h[visible1h.length - 1];
   const tbs = proxyTakerBuyShare(latest1h, input.takerBuyShare1h);
 
   const expectedOppositeStrokeDir = direction === 'LONG' ? 'down' : 'up';
   const strokeJustConfirmed =
     lastStroke1h !== undefined &&
     lastStroke1h.direction === expectedOppositeStrokeDir &&
-    localLast1h - lastStroke1h.confirmedAt <= 1;
+    localLast1h - lastStroke1h.confirmedAt === 0;
   const flowOk = direction === 'LONG' ? tbs >= params.takerBuyMin : tbs <= 1 - params.takerBuyMin;
   if (!strokeJustConfirmed || !flowOk) {
     return { hasSignal: false, symbol: input.symbol, closedBarTimeMs: input.closedBarTimeMs, reason: 'NO_1H_STROKE_TRIGGER', htfDirection };
   }
 
   const fundingBps = input.fundingBps ?? 0;
-  if (direction === 'LONG' && fundingBps >= params.maxLongFundingBps) {
+  const fundingMeanBps = input.fundingMeanBps ?? fundingBps;
+  if (direction === 'LONG' && (fundingBps >= params.maxLongFundingBps || fundingMeanBps >= params.maxLongFundingBps)) {
     return { hasSignal: false, symbol: input.symbol, closedBarTimeMs: input.closedBarTimeMs, reason: 'FUNDING_CROWDED', htfDirection };
   }
-  if (direction === 'SHORT' && fundingBps <= params.minShortFundingBps) {
+  if (direction === 'SHORT' && (fundingBps <= params.minShortFundingBps || fundingMeanBps <= params.minShortFundingBps)) {
     return { hasSignal: false, symbol: input.symbol, closedBarTimeMs: input.closedBarTimeMs, reason: 'FUNDING_CROWDED', htfDirection };
   }
 
@@ -244,7 +282,8 @@ export function evaluateChanMtfC4Position(input: {
   if (atr4h === undefined || !Number.isFinite(atr4h) || atr4h <= 0) {
     return { action: 'HOLD', nextStop: input.currentStop, stopChanged: false, stopDriver: null, atr4h: null, detail: 'C4 ATR4h 无效' };
   }
-  const held1h = closed1h.filter((b) => b.time * 1000 >= input.entryTimeMs - 3_600_000);
+  // 严格只统计入场之后的 1h K 线极值，绝不混入入场前信号 K 线
+  const held1h = closed1h.filter((b) => b.time * 1000 >= input.entryTimeMs);
   const highestHigh = held1h.reduce((m, b) => Math.max(m, b.high), input.entryPrice);
   const lowestLow = held1h.reduce((m, b) => Math.min(m, b.low), input.entryPrice);
   const cand = input.direction === 'LONG' ? highestHigh - params.trailAtr4h * atr4h : lowestLow + params.trailAtr4h * atr4h;

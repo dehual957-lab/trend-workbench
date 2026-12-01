@@ -384,7 +384,12 @@ export class Reconciler {
 
     // ① PENDING_SUBMIT：可能已经下出去了（进程被杀在「下单成功但还没落库成交」之间）
     if (intent.state === 'PENDING_SUBMIT') {
-      const order = await this.safeQuery(intent.symbol, intent.client_order_id, issues);
+      const queried = await this.safeQuery(intent.symbol, intent.client_order_id, issues);
+      if (!queried.ok) {
+        // 查单本身失败（429/超时/网络抖动）绝不等价于「交易所未收到」：严禁标 CANCELED，保持 PENDING_SUBMIT + DIRTY 等待下轮确认。
+        return;
+      }
+      const order = queried.order;
       if (!order) {
         updateIntent(this.db, intent.id, { state: 'CANCELED' }, this.clock());
         updateBrokerOrderByClientId(this.db, intent.client_order_id, { status: 'NOT_FOUND' }, this.clock());
@@ -392,8 +397,8 @@ export class Reconciler {
           kind: 'ENTRY_NOT_FOUND',
           symbol: intent.symbol,
           intentId: intent.id,
-          detail: `PENDING_SUBMIT 意图 ${intent.client_order_id} 在交易所查不到`,
-          resolution: '标记 CANCELED（交易所未收到，没有重复下单风险）',
+          detail: `PENDING_SUBMIT 意图 ${intent.client_order_id} 在交易所确认不存在`,
+          resolution: '标记 CANCELED（交易所明确未收到，没有重复下单风险）',
           blocking: false,
         });
         return;
@@ -803,7 +808,8 @@ export class Reconciler {
     // SPLIT_50_50 可能两条腿都成交：必须合并全部成交腿，不能只取第一条
     for (const row of locals) {
       if (row.role === 'ENTRY') continue;
-      const order = await this.safeQuery(intent.symbol, row.client_order_id, issues);
+      const queried = await this.safeQuery(intent.symbol, row.client_order_id, issues);
+      const order = queried.ok ? queried.order : null;
       if (!order || order.executedQty <= 0) continue;
       const reason =
         row.role === 'STOP_LOSS'
@@ -887,19 +893,24 @@ export class Reconciler {
     return fallback;
   }
 
-  private async safeQuery(symbol: string, clientOrderId: string, issues: ReconcileIssue[]): Promise<OrderSnapshot | null> {
+  private async safeQuery(
+    symbol: string,
+    clientOrderId: string,
+    issues: ReconcileIssue[],
+  ): Promise<{ ok: true; order: OrderSnapshot | null } | { ok: false }> {
     try {
-      return await this.broker.queryOrder(symbol, clientOrderId);
+      const order = await this.broker.queryOrder(symbol, clientOrderId);
+      return { ok: true, order };
     } catch (error) {
       issues.push({
         kind: 'ENTRY_PENDING',
         symbol,
         intentId: null,
         detail: `查单失败 ${clientOrderId}: ${describeError(error)}`,
-        resolution: '保持 DIRTY',
+        resolution: '保持 DIRTY，严禁据此将意图判死',
         blocking: true,
       });
-      return null;
+      return { ok: false };
     }
   }
 
@@ -940,8 +951,8 @@ export class Reconciler {
             symbol,
             intentId: null,
             detail: `撤单 -2011 后查单失败 ${clientOrderId}: ${describeError(queryError)}`,
-            resolution: '下一轮重试',
-            blocking: false,
+            resolution: '保持 DIRTY 阻断新开仓，防止孤儿挂单误平未来同币新仓',
+            blocking: true,
           });
           return false;
         }
@@ -951,8 +962,8 @@ export class Reconciler {
         symbol,
         intentId: null,
         detail: `撤单失败 ${clientOrderId}: ${message}`,
-        resolution: '下一轮重试',
-        blocking: false,
+        resolution: '保持 DIRTY 阻断新开仓，防止孤儿挂单误平未来同币新仓',
+        blocking: true,
       });
       return false;
     }

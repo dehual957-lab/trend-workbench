@@ -259,14 +259,15 @@ export function evaluateGate(input: GateInput): GateVerdict {
       ),
     );
   }
-  const drawdownLimitUsd = risk.initialEquityUsd * limits.maxTotalDrawdownPct;
+  const drawdownAnchorUsd = Math.max(risk.initialEquityUsd, risk.peakEquityUsd);
+  const drawdownLimitUsd = drawdownAnchorUsd * limits.maxTotalDrawdownPct;
   if (Number.isFinite(drawdownLimitUsd) && drawdownLimitUsd > 0 && risk.drawdownUsd >= drawdownLimitUsd) {
     codes.push('GLOBAL_DRAWDOWN_LIMIT');
     return collected(
       reject(
         'REJECTED_BY_RISK',
         'GLOBAL_DRAWDOWN_LIMIT',
-        `总回撤 ${risk.drawdownUsd.toFixed(2)} USDT ≥ 永久停机线 ${drawdownLimitUsd.toFixed(2)} USDT，须人工复核解锁`,
+        `总回撤 ${risk.drawdownUsd.toFixed(2)} USDT ≥ 永久停机线 ${drawdownLimitUsd.toFixed(2)} USDT（基准 ${drawdownAnchorUsd.toFixed(2)}），须人工复核解锁`,
       ),
     );
   }
@@ -332,9 +333,12 @@ export function evaluateGate(input: GateInput): GateVerdict {
   // ── 5. 追高偏离门 + 扣费后净 RR 门 ─────────────────────────────────
   const low = Math.min(input.planEntryLow, input.planEntryHigh);
   const high = Math.max(input.planEntryLow, input.planEntryHigh);
+  const isPointEntry = Math.abs(high - low) <= 1e-12;
+  const pointChaseDeviation = (price: number) =>
+    input.planDirection === 'LONG' ? Math.max(0, price - high) : Math.max(0, low - price);
   const deviation = hasPlannedEntry
     ? Math.max(
-        entryZoneDeviation(low, high, plannedEntry),
+        isPointEntry ? pointChaseDeviation(plannedEntry) : entryZoneDeviation(low, high, plannedEntry),
         input.planDirection === 'LONG'
           ? input.markPrice < low
             ? low - input.markPrice
@@ -343,7 +347,9 @@ export function evaluateGate(input: GateInput): GateVerdict {
             ? input.markPrice - high
             : 0,
       )
-    : entryZoneDeviation(low, high, input.markPrice);
+    : isPointEntry
+      ? pointChaseDeviation(input.markPrice)
+      : entryZoneDeviation(low, high, input.markPrice);
   const budget = entryDeviationBudget(input.atr14, input.planEntryMid, stop, limits);
   if (budget > 0 && deviation > budget) {
     return collected(
@@ -411,6 +417,8 @@ export interface DailyRiskRow {
 
 export interface RiskLedgerOptions {
   initialEquityUsd: number;
+  /** 可选：启用虚拟预算硬上限模式时（如 600U），用于防止存量历史库首日行高于预算上限导致误熔断。 */
+  equityCapUsd?: number | null;
   maxDailyLossPct: number;
   maxTotalDrawdownPct: number;
   maxConsecutiveLosses: number;
@@ -497,7 +505,35 @@ export class RiskLedger {
   }
 
   initialEquityUsd(): number {
-    return this.firstDay()?.start_equity_usd ?? this.options.initialEquityUsd;
+    const raw = this.firstDay()?.start_equity_usd ?? this.options.initialEquityUsd;
+    const cap = this.options.equityCapUsd;
+    if (cap !== null && cap !== undefined && cap > 0) {
+      return Math.min(raw, cap);
+    }
+    return raw;
+  }
+
+  /** 全历史最高权益峰值（跨 UTC 日保留，防止盈利后从高点大幅回吐而不熔断）。 */
+  globalPeakEquityUsd(): number {
+    const cap = this.options.equityCapUsd;
+    const rowsPeak = Number(
+      this.db.get<{ v: number }>('SELECT COALESCE(MAX(peak_equity_usd), 0) AS v FROM risk_daily_state')?.v ?? 0,
+    );
+    const initial = this.initialEquityUsd();
+    if (cap !== null && cap !== undefined && cap > 0) {
+      // 忽略历史上超出虚拟子账户口径的旧大钱包峰值（未 rebase 前残留行），只采纳合理子账户行
+      const rawFirst = this.firstDay()?.start_equity_usd ?? initial;
+      if (rawFirst > cap * 1.05) {
+        const subPeak = Number(
+          this.db.get<{ v: number }>(
+            'SELECT COALESCE(MAX(peak_equity_usd), 0) AS v FROM risk_daily_state WHERE start_equity_usd <= ?',
+            [cap * 1.05],
+          )?.v ?? 0,
+        );
+        return Math.max(initial, subPeak);
+      }
+    }
+    return Math.max(initial, rowsPeak);
   }
 
   /** 累计已在风控日表记账的已实现盈亏（用于预算硬上限模式下的虚拟子账户回撤核算）。 */
@@ -556,6 +592,21 @@ export class RiskLedger {
         : Number(account.totalEquityUsd) - Number(account.unrealizedPnlUsd);
     const cap = options.equityCapUsd;
     if (cap !== null && cap !== undefined && cap > 0) {
+      const rawFirst = this.firstDay()?.start_equity_usd;
+      // 存量旧库保护：若历史首日行明显低于当前预算上限（例如 200U 时代旧库切 600U 未 rebase），必须拦截以防 20% 熔断失灵
+      if (rawFirst !== undefined && rawFirst < cap * 0.85) {
+        return {
+          ok: false,
+          initialEquityUsd: rawFirst,
+          realizedPnlUsd: realized,
+          realizedFeeUsd: fee,
+          expectedUsd: cap,
+          actualUsd,
+          deviationUsd: rawFirst - cap,
+          toleranceUsd: cap * 0.15,
+          message: `存量库首日基线(${rawFirst.toFixed(2)}U)远低于当前预算上限(${cap.toFixed(2)}U)，请先执行 rebase-equity 避免 20% 回撤熔断失灵`,
+        };
+      }
       const budgetBase = Math.min(initial, cap);
       const expectedUsd = budgetBase + this.cumulativeRealizedPnlUsd();
       const toleranceUsd = Math.max(
@@ -609,19 +660,22 @@ export class RiskLedger {
   snapshot(input: LedgerSnapshotInput, nowMs = this.clock()): RiskSnapshot {
     const row = this.ensureDay(nowMs, input.equityUsd);
     const initial = this.initialEquityUsd();
+    const peakRef = Math.max(initial, this.globalPeakEquityUsd(), row.peak_equity_usd, input.equityUsd);
     const globalKilled =
       (this.db.get<{ v: number }>('SELECT COALESCE(MAX(global_killed),0) AS v FROM risk_daily_state')?.v ?? 0) === 1;
     const dayLossUsd = row.realized_pnl_usd + (Number.isFinite(input.unrealizedPnlUsd) ? input.unrealizedPnlUsd : 0);
+    const drawdownFromInitial = initial - input.equityUsd;
+    const drawdownFromPeak = peakRef - input.equityUsd;
     return {
       tradeDateUtc: row.trade_date_utc,
       initialEquityUsd: initial,
       startEquityUsd: row.start_equity_usd,
-      peakEquityUsd: row.peak_equity_usd,
+      peakEquityUsd: peakRef,
       equityUsd: input.equityUsd,
       realizedPnlUsd: row.realized_pnl_usd,
       unrealizedPnlUsd: input.unrealizedPnlUsd,
       dayLossUsd,
-      drawdownUsd: initial - input.equityUsd,
+      drawdownUsd: Math.max(drawdownFromInitial, drawdownFromPeak),
       consecutiveLosses: row.consecutive_losses,
       cooldownUntilMs: row.cooldown_until_ms,
       dailyTripped: row.daily_tripped === 1,
@@ -631,7 +685,7 @@ export class RiskLedger {
     };
   }
 
-  /** 一笔交易完全平仓后记账：当日已实现盈亏、连亏计数、冷静期、当日/全局熔断。 */
+  /** 一笔交易完全平仓后记账：当日已实现盈亏、连亏计数、冷静期、当日/全局（初始+峰值双轨）熔断。 */
   recordClosedTrade(input: ClosedTradeInput, nowMs = this.clock()): DailyRiskRow {
     const row = this.ensureDay(nowMs, input.equityUsd);
     const realized = row.realized_pnl_usd + input.pnlUsd;
@@ -643,7 +697,11 @@ export class RiskLedger {
     const dailyLimit = row.start_equity_usd * this.options.maxDailyLossPct;
     const tripped = realized <= -dailyLimit;
     const initial = this.initialEquityUsd();
-    const drawdownKill = input.equityUsd <= initial * (1 - this.options.maxTotalDrawdownPct);
+    const peakRef = Math.max(initial, this.globalPeakEquityUsd(), row.peak_equity_usd);
+    const initialDrawdownKill = input.equityUsd <= initial * (1 - this.options.maxTotalDrawdownPct);
+    const peakDrawdownKill =
+      peakRef > 0 && (peakRef - input.equityUsd) / peakRef >= this.options.maxTotalDrawdownPct;
+    const drawdownKill = initialDrawdownKill || peakDrawdownKill;
     const tripReason = drawdownKill
       ? 'MAX_TOTAL_DRAWDOWN'
       : tripped
@@ -687,6 +745,17 @@ export class RiskLedger {
 
   /** 人工复核后显式解锁（只在运维脚本里调用，AI 与守护进程都不允许）。 */
   unlock(nowMs = this.clock()): void {
+    const latest = this.db.get<{ start_equity_usd: number; realized_pnl_usd: number }>(
+      'SELECT start_equity_usd, realized_pnl_usd FROM risk_daily_state ORDER BY trade_date_utc DESC LIMIT 1',
+    );
+    if (latest) {
+      const watermark = Math.max(0, Number(latest.start_equity_usd) + Number(latest.realized_pnl_usd));
+      this.db.run(
+        'UPDATE risk_daily_state SET global_killed = 0, daily_tripped = 0, consecutive_losses = 0, cooldown_until_ms = 0, trip_reason = NULL, peak_equity_usd = MIN(peak_equity_usd, ?), updated_at_ms = ?',
+        [watermark, nowMs],
+      );
+      return;
+    }
     this.db.run(
       'UPDATE risk_daily_state SET global_killed = 0, daily_tripped = 0, consecutive_losses = 0, cooldown_until_ms = 0, trip_reason = NULL, updated_at_ms = ?',
       [nowMs],

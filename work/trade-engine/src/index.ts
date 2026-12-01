@@ -407,6 +407,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
 
   const riskLedger = new RiskLedger(db, {
     initialEquityUsd: config.live.accountEquityUsd,
+    equityCapUsd: config.live.equityCapUsd,
     maxDailyLossPct: config.live.maxDailyLossPct,
     maxTotalDrawdownPct: config.live.maxTotalDrawdownPct,
     maxConsecutiveLosses: config.live.maxConsecutiveLosses,
@@ -504,8 +505,8 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
                   : stratId === 'chan_pullback_p1_4h'
                     ? config.live.multiStrategy.p1.cooldownBars
                     : config.live.chanTrendC1.cooldownBars;
-            const nextStratBar = Math.floor(event.nowMs / stratBarMs) * stratBarMs + stratBarMs;
-            setCooldown(db, `${event.symbol}:${stratId}`, nextStratBar + stratCooldown * stratBarMs, 'STOP_LOSS', event.nowMs);
+            const currentStratBar = Math.floor(event.nowMs / stratBarMs) * stratBarMs;
+            setCooldown(db, `${event.symbol}:${stratId}`, currentStratBar + stratCooldown * stratBarMs, 'STOP_LOSS', event.nowMs);
           } else {
             setCooldown(
               db,

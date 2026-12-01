@@ -376,7 +376,7 @@ export async function scanMultiStrategyBar(
           cached4h !== undefined &&
           cached4h.bucketMs === latest4hBucketMs &&
           hasClosed4hBar(cached4h.klines, expectedClosed4hOpenMs);
-        const k1Promise = broker.getKlines(sc.symbol, '1h', 340).then((k1) => {
+        const k1Promise = broker.getKlines(sc.symbol, '1h', Math.max(600, config.live.analysisWindowBars)).then((k1) => {
           reportFirstFresh(k1);
           return k1;
         });
@@ -1140,12 +1140,23 @@ export async function scanMultiStrategyBar(
         reasoning: cand.reasoning,
       };
 
+      // 单向防追高入场区间：顺势更优回踩价（在止损安全侧）偏差恒为 0，仅拦截不利方向追高滑点
+      const stopDistAbs = Math.abs(cand.entryMid - cand.stopLoss);
+      const directionalEntryLow =
+        cand.direction === 'LONG'
+          ? Math.max(cand.stopLoss + symFilters.tickSize, cand.entryMid - 0.5 * stopDistAbs)
+          : cand.entryMid;
+      const directionalEntryHigh =
+        cand.direction === 'SHORT'
+          ? Math.min(cand.stopLoss - symFilters.tickSize, cand.entryMid + 0.5 * stopDistAbs)
+          : cand.entryMid;
+
       const verdict = evaluateGate({
         nowMs: Date.now(),
         planDirection: cand.direction,
         planEntryMid: cand.entryMid,
-        planEntryLow: cand.entryMid,
-        planEntryHigh: cand.entryMid,
+        planEntryLow: directionalEntryLow,
+        planEntryHigh: directionalEntryHigh,
         planStopLoss: cand.stopLoss,
         planTp1: cand.tp1,
         markPrice: cand.referencePrice,

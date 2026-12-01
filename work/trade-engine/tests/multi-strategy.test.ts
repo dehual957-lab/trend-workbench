@@ -59,7 +59,7 @@ function makeSyntheticKlines(count: number, startSec: number, stepSec: number, b
 }
 
 describe('multi-strategy archetype routing & plugins', () => {
-  it('validates config/ai-live-m3-multi.json strictly (16 coins, 1x isolated, 3 slots)', () => {
+  it('validates config/ai-live-m3-multi.json strictly (16 coins, 1x isolated, 3 slots, M2_TRIPLE 0.5% launch)', () => {
     const cfgPath = path.resolve(import.meta.dirname, '..', 'config', 'ai-live-m3-multi.json');
     const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
     const parsed = LiveConfigFileSchema.parse(raw);
@@ -67,15 +67,18 @@ describe('multi-strategy archetype routing & plugins', () => {
     assert.equal(parsed.leverage, 1);
     assert.equal(parsed.marginType, 'ISOLATED');
     assert.equal(parsed.equityCapUsd, 600);
+    assert.equal(parsed.riskPerTradePct, 0.005);
+    assert.equal(parsed.analysisWindowBars, 600);
+    assert.equal(parsed.counterTrendGuard, false);
     assert.equal(parsed.staleGuard.closeDelayToleranceMs, 25000);
     assert.equal(parsed.maxConcurrentPositions, 3);
+    assert.equal(parsed.multiStrategy.preset, 'M2_TRIPLE');
     assert.equal(parsed.multiStrategy.maxSameDirectionPositions, 2);
     assert.equal(parsed.symbols.length, 16);
     assert.deepEqual(parsed.multiStrategy.enabledStrategies, [
       'chan_trend_c1_4h',
       'chan_pullback_p1_4h',
       'chan_mtf_c4_1h',
-      'impulse_f1_1h',
     ]);
   });
 

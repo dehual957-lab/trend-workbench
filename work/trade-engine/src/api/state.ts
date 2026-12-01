@@ -452,13 +452,29 @@ export class LiveState {
     const cumRealized = Number(
       this.db.get<{ v: number }>('SELECT COALESCE(SUM(realized_pnl_usd),0) AS v FROM risk_daily_state')?.v ?? 0,
     );
-    const initialEquity =
+    const rawInitialEquity =
       first?.start_equity_usd ??
       (equityCapUsd !== null && equityCapUsd > 0 ? Math.min(rawEquityUsd, equityCapUsd) : rawEquityUsd);
+    const initialEquity =
+      equityCapUsd !== null && equityCapUsd > 0 ? Math.min(rawInitialEquity, equityCapUsd) : rawInitialEquity;
     const equityUsd =
       equityCapUsd !== null && equityCapUsd > 0
-        ? Math.max(0, Math.min(rawEquityUsd, Math.min(initialEquity, equityCapUsd) + cumRealized + unrealized))
+        ? Math.max(0, Math.min(rawEquityUsd, initialEquity + cumRealized + unrealized))
         : rawEquityUsd;
+    const peakRow =
+      equityCapUsd !== null && equityCapUsd > 0 && rawInitialEquity > equityCapUsd * 1.05
+        ? this.db.get<{ v: number }>(
+            'SELECT COALESCE(MAX(peak_equity_usd), 0) AS v FROM risk_daily_state WHERE start_equity_usd <= ?',
+            [equityCapUsd * 1.05],
+          )
+        : this.db.get<{ v: number }>('SELECT COALESCE(MAX(peak_equity_usd), 0) AS v FROM risk_daily_state');
+    const globalPeak = Math.max(initialEquity, Number(peakRow?.v ?? 0), equityUsd);
+    const initialDdUsd = Math.max(0, initialEquity - equityUsd);
+    const peakDdUsd = Math.max(0, globalPeak - equityUsd);
+    const initialLimitUsd = initialEquity * this.config.live.maxTotalDrawdownPct;
+    const peakLimitUsd = globalPeak * this.config.live.maxTotalDrawdownPct;
+    const usePeakTrack =
+      peakLimitUsd > 0 && peakDdUsd / peakLimitUsd >= (initialLimitUsd > 0 ? initialDdUsd / initialLimitUsd : 0);
     const startEquity = row?.start_equity_usd ?? equityUsd;
     const realized = row?.realized_pnl_usd ?? 0;
     return {
@@ -468,8 +484,8 @@ export class LiveState {
       unrealizedPnlUsd: unrealized,
       dayLossUsd: realized + unrealized,
       dailyLimitUsd: startEquity * this.config.live.maxDailyLossPct,
-      drawdownUsd: Math.max(0, initialEquity - equityUsd),
-      drawdownLimitUsd: initialEquity * this.config.live.maxTotalDrawdownPct,
+      drawdownUsd: usePeakTrack ? peakDdUsd : initialDdUsd,
+      drawdownLimitUsd: usePeakTrack ? peakLimitUsd : initialLimitUsd,
       consecutiveLosses: row?.consecutive_losses ?? 0,
       cooldownUntilMs: row?.cooldown_until_ms ?? 0,
       dailyTripped: (row?.daily_tripped ?? 0) === 1,

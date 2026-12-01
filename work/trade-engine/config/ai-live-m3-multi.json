@@ -11,7 +11,7 @@
   "marginType": "ISOLATED",
   "positionMode": "ONE_WAY",
   "maxConcurrentPositions": 3,
-  "riskPerTradePct": 0.01,
+  "riskPerTradePct": 0.005,
   "maxNotionalPct": 0.9,
   "estimatedRoundTripCostPct": 0.0016,
   "maxDailyLossPct": 0.05,
@@ -23,7 +23,7 @@
   "stopCooldownBars": 2,
   "aiTriggerMode": "trigger",
   "entryMode": "market",
-  "counterTrendGuard": true,
+  "counterTrendGuard": false,
   "entryDeviation": {
     "atrMultiplier": 0.25,
     "stopDistanceMultiplier": 0.25
@@ -51,13 +51,12 @@
     "cooldownBars": 2
   },
   "multiStrategy": {
-    "preset": "M3_QUAD",
+    "preset": "M2_TRIPLE",
     "routingMode": "ARCHETYPE_AUTO",
     "enabledStrategies": [
       "chan_trend_c1_4h",
       "chan_pullback_p1_4h",
-      "chan_mtf_c4_1h",
-      "impulse_f1_1h"
+      "chan_mtf_c4_1h"
     ],
     "maxSameDirectionPositions": 2,
     "strategyBudgets": {},
@@ -104,7 +103,7 @@
     { "symbol": "TRXUSDT", "enabled": true, "timeframe": "1h", "higherTimeframe": "4h" },
     { "symbol": "1000SHIBUSDT", "enabled": true, "timeframe": "1h", "higherTimeframe": "4h" }
   ],
-  "analysisWindowBars": 420,
+  "analysisWindowBars": 600,
   "entryDelayMs": 5000,
   "staleGuard": {
     "closeDelayToleranceMs": 25000,

@@ -64,11 +64,11 @@ export function parseSymbolFilters(info: RawSymbolInfo): ExchangeSymbolFilters {
   const byType = new Map(info.filters.map((filter) => [filter.filterType, filter]));
   const price = byType.get('PRICE_FILTER');
   const lot = byType.get('LOT_SIZE');
-  const notional = byType.get('MIN_NOTIONAL');
+  const notional = byType.get('MIN_NOTIONAL') ?? byType.get('NOTIONAL');
   const tickSize = Number(price?.tickSize ?? '0');
   const stepSize = Number(lot?.stepSize ?? '0');
   const minQty = Number(lot?.minQty ?? '0');
-  const minNotional = Number(notional?.notional ?? '0');
+  const minNotional = Number(notional?.notional ?? notional?.minNotional ?? '0');
   return {
     symbol: info.symbol,
     tickSize,
@@ -259,6 +259,8 @@ export class BinanceFuturesBroker implements BrokerAdapter {
   private isRetriableReadError(error: unknown): boolean {
     if (!(error instanceof BrokerError)) return false;
     if (error.code === -1021) return true;
+    // HTTP 429 瞬时限频可退避重试；HTTP 418 IP 封禁绝不继续轰炸
+    if (error.kind === 'RATE_LIMIT' && error.httpStatus === 429) return true;
     return error.kind === 'TIMEOUT' || error.kind === 'NETWORK' || error.kind === 'SERVER';
   }
 

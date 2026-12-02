@@ -9,6 +9,8 @@ import type { RuntimeConfig } from '../config.ts';
 import type { AccountSnapshot, OrderSnapshot, PositionSnapshot } from '../brokers/types.ts';
 import type { ReconcileReport } from '../execution/reconciler.ts';
 import * as ledger from '../db/ledger.ts';
+import type { MtmRiskStore } from '../risk/degrade-guard.ts';
+import { PoolArbitrator } from '../risk/pool-arbiter.ts';
 import {
   getLastExchangeSnapshot,
   getRuntimeStatus,
@@ -51,6 +53,8 @@ interface StateOptions {
   config: RuntimeConfig;
   logger?: (line: string) => void;
   clock?: () => number;
+  mtmStore?: MtmRiskStore;
+  rateLimitProvider?: () => { usedWeight1m: number; state: 'OK' | 'THROTTLED' | 'BANNED' };
 }
 
 const OPEN_INTENT_STATES = new Set(['PENDING_SUBMIT', 'ENTRY_FILLED', 'EXIT_PROTECTED', 'ERROR_RECONCILE']);
@@ -91,12 +95,16 @@ export class LiveState {
   private nakedSince = new Map<number, number>();
   private eventLoopTimer: ReturnType<typeof setInterval> | null = null;
   private persistTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly mtmStore?: MtmRiskStore;
+  private readonly rateLimitProvider?: () => { usedWeight1m: number; state: 'OK' | 'THROTTLED' | 'BANNED' };
 
   constructor(options: StateOptions) {
     this.db = options.db;
     this.config = options.config;
     this.log = options.logger ?? (() => {});
     this.clock = options.clock ?? (() => Date.now());
+    this.mtmStore = options.mtmStore;
+    this.rateLimitProvider = options.rateLimitProvider;
     this.startedAtMs = this.clock();
     this.phaseSinceMs = this.startedAtMs;
     this.hydrateFromDb();
@@ -343,6 +351,20 @@ export class LiveState {
     const openPositions = managedPositions.filter((item) => item.managed).length;
 
     const blocked = this.blockedByFlags();
+    const degrade = this.mtmStore?.currentDirective(nowMs) ?? null;
+    const rateLimit = this.rateLimitProvider?.() ?? null;
+    const sizingEq =
+      this.config.live.equityCapUsd !== null && this.config.live.equityCapUsd > 0
+        ? Math.min(account?.totalEquityUsd ?? this.config.live.accountEquityUsd, this.config.live.equityCapUsd)
+        : (account?.totalEquityUsd ?? this.config.live.accountEquityUsd);
+    const poolViews = this.config.live.pools?.enabled
+      ? new PoolArbitrator({
+          live: this.config.live,
+          sizingEquityUsd: Math.max(1, sizingEq),
+          openIntents: ledger.openIntents(this.db),
+        }).snapshotViews()
+      : [];
+
     const engine: EngineHealthView = {
       mode: this.config.mode,
       baseUrlHost: hostOf(this.config.binance.baseUrl),
@@ -370,6 +392,14 @@ export class LiveState {
       lastScanAt: health.last_scan_ms,
       lastReconcileAt: health.last_reconcile_ms,
       lastError: health.last_error ?? this.lastError,
+      degradeTier: degrade?.tier ?? 'GREEN',
+      mtmDdPct: degrade?.mtmDdPct ?? 0,
+      mtmPeakEquityUsd: degrade?.peakEquityUsd,
+      mtmLastEvaluatedAt: degrade?.lastEvaluatedAtMs ?? null,
+      mtmSampleStale: degrade?.sampleStale ?? false,
+      degradeReason: degrade?.reason ?? null,
+      rateLimitUsedWeight: rateLimit?.usedWeight1m ?? null,
+      rateLimitState: rateLimit?.state ?? null,
     };
 
     return {
@@ -393,8 +423,14 @@ export class LiveState {
             ...risk,
             openPositions,
             maxConcurrentPositions: this.config.live.maxConcurrentPositions,
+            degradeTier: degrade?.tier ?? 'GREEN',
+            mtmDdPct: degrade?.mtmDdPct ?? 0,
+            mtmPeakEquityUsd: degrade?.peakEquityUsd,
+            mtmSampleStale: degrade?.sampleStale ?? false,
+            degradeReason: degrade?.reason ?? null,
           }
         : null,
+      pools: poolViews,
       lastReconcile,
       recentDecisions: listDecisions(this.db, { limit: 20 }),
       recentScans: recentScanEvents(this.db, 5),
@@ -537,6 +573,9 @@ export class LiveState {
           traceId: decision?.trace_id ?? null,
           strategyId: intent?.strategy_id ?? null,
           coinArchetype: intent?.coin_archetype ?? null,
+          poolId: intent?.pool_id ?? 'LEGACY',
+          entryDegradeTier: intent?.entry_degrade_tier ?? null,
+          entryMtmDdPct: intent?.entry_mtm_dd_pct ?? null,
           maxHoldExitAtMs: intent?.max_hold_exit_at_ms ?? null,
           protection,
           qtyMismatch: protection?.qtyMismatch ?? false,

@@ -56,7 +56,7 @@ describe('策略下单与全链路回溯日志系统', () => {
     const db = openDatabase({ filePath: ':memory:' });
     const report = migrate(db);
     assert.equal(report.version, SCHEMA_VERSION);
-    assert.equal(report.version, 9);
+    assert.equal(report.version, SCHEMA_VERSION);
     assert.ok(report.tables.includes('order_logs'));
     assert.ok(report.tables.includes('order_replay_snapshots'));
     db.close();

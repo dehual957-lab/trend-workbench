@@ -11,6 +11,7 @@
  *   - PAPER 模式的 baseUrl 不得指向生产 fapi.binance.com；LIVE 模式必须指向生产域名。
  *   - MVP 杠杆固定 1×，任何其它配置一律视为配置错误。
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -135,137 +136,376 @@ export const MultiStrategyConfigSchema = z.object({
     }),
 });
 
-export const LiveConfigFileSchema = z.object({
-  configVersion: z.string().min(1),
-  mode: z.enum(['PAPER', 'LIVE']).default('PAPER'),
-  strategy: z
-    .enum(['chan_forecast', 'donchian_trend_4h', 'chan_trend_c1_4h', 'multi_strategy'])
-    .default('chan_forecast'),
-  aiPolicy: z.enum(['LEGACY', 'OFF', 'GRAY_ZONE']).default('LEGACY'),
-  /**
-   * AI_VETO：AI 拥有最终否决权（默认，安全模式）。
-   * PLAN_FIRST：工作台计划触发即按风控下单，AI 并行评估并回填记录，不阻塞、不否决。
-   */
-  decisionPolicy: z.enum(['AI_VETO', 'PLAN_FIRST']).default('AI_VETO'),
-  accountEquityUsd: z.number().positive(),
-  /** 可选：实盘交易预算硬上限（USD）。设置后算仓与风控水位按 min(交易所真实权益, equityCapUsd) 计算，其余留作现金安全垫。 */
-  equityCapUsd: z.number().positive().nullable().default(null),
-  equitySource: z.enum(['CONFIG', 'EXCHANGE']).default('CONFIG'),
-  leverage: z.number().int().positive(),
-  marginType: z.literal('ISOLATED'),
-  positionMode: z.literal('ONE_WAY'),
-  maxConcurrentPositions: z.number().int().min(1).max(3),
-  riskPerTradePct: z.number().gt(0).lt(0.5),
-  maxNotionalPct: z.number().gt(0).lte(1),
-  estimatedRoundTripCostPct: z.number().gt(0).lt(0.1),
-  maxDailyLossPct: z.number().gt(0).lt(1),
-  maxTotalDrawdownPct: z.number().gt(0).lt(1),
-  maxConsecutiveLosses: z.number().int().min(1),
-  cooldownHours: z.number().gt(0),
-  /** 冻结计划生命周期：生成 → 后续收盘确认 → 一次性消费。 */
-  planLifecycle: z.boolean().default(false),
-  planTtlBars: z.number().int().min(1).max(48).default(12),
-  stopCooldownBars: z.number().int().min(0).max(48).default(4),
-  /** 预留：当前实现仅在 gate 放行后调用 AI；'everyBar' 尚未启用。 */
-  aiTriggerMode: z.enum(['trigger', 'everyBar']).default('trigger'),
-  /** market：收盘确认后市价入场；limit：在入场区（触发价）挂限价单等待成交。 */
-  entryMode: z.enum(['market', 'limit']).default('market'),
-  /** 计划方向与 4h 高周期方向相反时直接跳过（作者原则：不要与大趋势反着干）。 */
-  counterTrendGuard: z.boolean().default(true),
-  entryDeviation: z.object({
-    atrMultiplier: z.number().gt(0),
-    stopDistanceMultiplier: z.number().gt(0),
-  }),
-  donchianTrend: DonchianTrendConfigSchema.default({
-    donchianN: 55,
-    slAtr: 2.0,
-    trailAtr: 3.0,
-    htfFilter: 'HTF_EMA',
-    cooldownBars: 2,
-    trailingStopEnabled: true,
-  }),
-  chanTrendC1: ChanTrendC1ConfigSchema.default({
-    donchianN: 45,
-    doubleCenterGate: true,
-    htfFilter: 'HTF_EMA',
-    slAtr: 2.0,
-    shortTrailAtr: 2.8,
-    centerProtectAtr: 0.5,
-    divergenceTrimEnabled: true,
-    divergenceTrimMinR: 3.0,
-    divergenceTrimFraction: 0.5,
-    postTrimTrailAtr: 1.8,
-    cooldownBars: 2,
-  }),
-  multiStrategy: MultiStrategyConfigSchema.default({
-    preset: 'M3_QUAD',
-    routingMode: 'ARCHETYPE_AUTO',
-    enabledStrategies: ['chan_trend_c1_4h', 'chan_pullback_p1_4h', 'chan_mtf_c4_1h', 'impulse_f1_1h'],
-    maxSameDirectionPositions: 2,
-    strategyBudgets: {},
-    symbolOverrides: {},
-    p1: {
-      zoneAboveAtr: 0.6,
-      zoneBelowAtr: 0.8,
-      takerBuyMin: 0.54,
-      slAtr: 1.8,
-      trailAtr: 3.0,
-      centerProtectAtr: 0.5,
-      cooldownBars: 2,
-    },
-    c4: {
-      slAtr1h: 1.8,
-      trailAtr4h: 3.0,
-      takerBuyMin: 0.54,
-      maxLongFundingBps: 3.0,
-      minShortFundingBps: -2.0,
-      cooldownBars: 3,
-    },
-    f1: {
-      bodyAtrMin: 2.2,
-      slAtr: 2.0,
-      maxHoldHours: 16,
-      cooldownBars: 2,
-    },
-  }),
-  minConfidence: z.number().min(0).max(1),
-  symbols: z.array(SymbolConfigSchema).min(1),
-  analysisWindowBars: z.number().int().min(200),
-  entryDelayMs: z.number().int().min(0),
-  staleGuard: z.object({
-    closeDelayToleranceMs: z.number().int().min(0),
-    consecutiveErrorsToHalt: z.number().int().min(1),
-    recoveryCycles: z.number().int().min(1),
-  }),
-  reconcileIntervalMs: z.number().int().min(1000),
-  protection: z.object({
-    stopLossRetries: z.number().int().min(1).max(10),
-    retryDelayMs: z.number().int().min(0),
-    workingType: z.literal('MARK_PRICE'),
-    nakedPositionMaxMs: z.number().int().min(0),
-  }),
-  ai: z.object({
-    baseUrl: z.string().min(1),
-    model: z.string().min(1),
-    temperature: z.number().min(0).max(2),
-    maxTokens: z.number().int().min(16),
-    timeoutMs: z.number().int().min(1000).max(120000),
-    promptVersion: z.string().min(1),
-    schemaVersion: z.literal('v1'),
-    maxFeatureTokens: z.number().int().min(500),
-  }),
-  counterfactual: z.object({
-    settleAfterHours: z.number().int().min(1),
-    klineInterval: z.literal('5m'),
-    roundTripCostBps: z.number().gt(0).max(200),
-    intervalMs: z.number().int().min(60000),
-  }),
-  scheduler: z.object({
-    barIntervalMs: z.number().int().positive(),
-    entryOffsetMs: z.number().int().min(0),
-    catchUpMaxBars: z.number().int().min(0),
-  }),
+export type PoolId = 'CORE16' | 'OOS_4H';
+export type PoolRoutingMode = 'ARCHETYPE_AUTO' | 'UNIFORM';
+
+export const PoolDefinitionSchema = z.object({
+  symbols: z.array(z.string().min(3).regex(/^[A-Z0-9]+USDT$/)).min(1),
+  routingMode: z.enum(['ARCHETYPE_AUTO', 'UNIFORM']).default('ARCHETYPE_AUTO'),
+  strategies: z.array(MultiStrategyIdSchema).min(1),
+  maxConcurrentPositions: z.number().int().min(1).max(6),
+  maxSlotNotionalPct: z.number().gt(0).lte(0.7).optional(),
+  maxPoolNotionalPct: z.number().gt(0).lte(1.0).optional(),
+  c4SubCapNotionalPct: z.number().gt(0).lte(0.7).optional(),
+  riskPerTradePct: z.number().gt(0).lt(0.5).optional(),
+  newEntriesEnabled: z.boolean().default(true),
+  priority: z.number().int().min(1).max(1000).default(100),
 });
+
+export type PoolDefinition = z.infer<typeof PoolDefinitionSchema>;
+
+export const PoolsConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  arbitration: z.enum(['FAIR_SHARE', 'PRIORITY']).default('FAIR_SHARE'),
+  CORE16: PoolDefinitionSchema.optional(),
+  OOS_4H: PoolDefinitionSchema.optional(),
+});
+
+export type PoolsConfig = z.infer<typeof PoolsConfigSchema>;
+
+export const DegradeGuardConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  /** 黄灯深尾触发阈值（MTM 回撤小数，默认 0.12 = 12%） */
+  yellowMtmDdPct: z.number().gt(0).lt(1).default(0.12),
+  /** 红灯防熔断阈值（MTM 回撤小数，默认 0.15 = 15%，须严格小于 maxTotalDrawdownPct） */
+  redMtmDdPct: z.number().gt(0).lt(1).default(0.15),
+  /** 黄灯连续确认小时数（防单针误触，默认 2h） */
+  yellowConfirmHours: z.number().int().min(1).max(24).default(2),
+  /** 黄灯压缩总并发槽位（保留单笔风险 0.5% 防 minNotional 逆向选择，默认 3 槽） */
+  yellowMaxSlots: z.number().int().min(1).max(6).default(3),
+  /** 黄灯压缩同向最大持仓数（默认 2） */
+  yellowMaxSameDir: z.number().int().min(1).max(3).default(2),
+  /** 黄灯单笔风险乘数（默认 1.0：采用缩槽而非砍半仓；设为 <1 时同步缩减风险） */
+  yellowRiskMultiplier: z.number().gt(0).lte(1).default(1.0),
+  /** 红灯是否禁止新开仓（默认 true，保留在途止损管理） */
+  redBlocksNewEntries: z.boolean().default(true),
+  /** 复档回滞目标（MTM 回撤收复至 <= yellow - hysteresis，默认 0.04 即 8%） */
+  recoveryHysteresisPct: z.number().gt(0).lt(0.5).default(0.04),
+  /** 复档连续稳定小时数（默认 48h，防抖动） */
+  recoveryHours: z.number().int().min(1).max(336).default(48),
+  /** MTM 采样最大容忍过期时间（默认 2h，过期则 fail-closed 禁新开仓） */
+  staleSampleMaxAgeMs: z.number().int().min(60_000).default(7_200_000),
+  /** 近 10 笔滑点超过模型倍数的运营黄灯阈值（默认 2.0×） */
+  slippageAlertMult: z.number().gt(1).max(10).default(2.0),
+  /** 3 日平均资金费率拖累运营黄灯阈值（bps/日，默认 25） */
+  dailyFundingDragBps: z.number().gt(0).max(200).default(25),
+});
+
+export type DegradeGuardConfig = z.infer<typeof DegradeGuardConfigSchema>;
+
+export const ExecutionGuardConfigSchema = z.object({
+  /** 下单前保证金安全缓冲比例（默认 0.15 = 15%） */
+  marginBufferPct: z.number().min(0).lte(0.5).default(0.15),
+  /** 2× 逐仓成交后强平距离必须 >= liquidationSafetyMultiple × 止损距离（默认 2.0×） */
+  liquidationSafetyMultiple: z.number().gte(1.5).lte(10).default(2.0),
+  /** 单轮扫描最多新开仓笔数（防 40 币同时触发串行跨越有效期，默认 2） */
+  maxNewEntriesPerScan: z.number().int().min(1).max(6).default(2),
+  /** C4 子策略名义上限（防高频 C4 饿死 4h C1/P1，缺省不限制） */
+  c4SubCapNotionalPct: z.number().gt(0).lte(0.7).optional(),
+  /** 全局每分钟 API 权重软/硬上限（防 40 币峰值触及币安 2400/min 红线） */
+  rateLimitSoftWeightPerMin: z.number().int().min(400).max(2200).default(1800),
+  rateLimitHardWeightPerMin: z.number().int().min(600).max(2300).default(2100),
+});
+
+export type ExecutionGuardConfig = z.infer<typeof ExecutionGuardConfigSchema>;
+
+export const LiveConfigFileSchema = z
+  .object({
+    configVersion: z.string().min(1),
+    mode: z.enum(['PAPER', 'LIVE']).default('PAPER'),
+    strategy: z
+      .enum(['chan_forecast', 'donchian_trend_4h', 'chan_trend_c1_4h', 'multi_strategy'])
+      .default('chan_forecast'),
+    aiPolicy: z.enum(['LEGACY', 'OFF', 'GRAY_ZONE']).default('LEGACY'),
+    /**
+     * AI_VETO：AI 拥有最终否决权（默认，安全模式）。
+     * PLAN_FIRST：工作台计划触发即按风控下单，AI 并行评估并回填记录，不阻塞、不否决。
+     */
+    decisionPolicy: z.enum(['AI_VETO', 'PLAN_FIRST']).default('AI_VETO'),
+    accountEquityUsd: z.number().positive(),
+    /** 可选：实盘交易预算硬上限（USD）。设置后算仓与风控水位按 min(交易所真实权益, equityCapUsd) 计算，其余留作现金安全垫。 */
+    equityCapUsd: z.number().positive().nullable().default(null),
+    equitySource: z.enum(['CONFIG', 'EXCHANGE']).default('CONFIG'),
+    leverage: z.union([z.literal(1), z.literal(2)]).default(1),
+    marginType: z.literal('ISOLATED'),
+    positionMode: z.literal('ONE_WAY'),
+    maxConcurrentPositions: z.number().int().min(1).max(6),
+    riskPerTradePct: z.number().gt(0).lt(0.5),
+    /** 无论 1× 或 2×（保证金缓冲），组合总名义硬顶严锁 <= 1.00（1× <= 0.90，2× <= 1.00）。 */
+    maxNotionalPct: z.number().gt(0).lte(1.0),
+    /** 可选：单槽名义上限（解耦原 30% 硬编码；缺省走旧兼容公式 min(0.45, maxNotionalPct / min(slots, 3))）。 */
+    maxSlotNotionalPct: z.number().gt(0).lte(0.7).optional(),
+    /** 可选：组合开放风险硬顶（所有持仓到止损的风险占比总和，双池建议 <= 0.025）。 */
+    maxOpenRiskPct: z.number().gt(0).lte(0.05).optional(),
+    /** 可选：单进程逻辑双池配额配置（默认关闭，向后兼容单池）。 */
+    pools: PoolsConfigSchema.optional(),
+    /** 可选：深尾保命型 MTM 降档状态机配置（默认关闭，向后兼容）。 */
+    degradeGuard: DegradeGuardConfigSchema.optional(),
+    /** 可选：2× 保证金/强平/扫描限流保护配置。 */
+    executionGuard: ExecutionGuardConfigSchema.optional(),
+    estimatedRoundTripCostPct: z.number().gt(0).lt(0.1),
+    maxDailyLossPct: z.number().gt(0).lt(1),
+    maxTotalDrawdownPct: z.number().gt(0).lt(1),
+    maxConsecutiveLosses: z.number().int().min(1),
+    cooldownHours: z.number().gt(0),
+    /** 冻结计划生命周期：生成 → 后续收盘确认 → 一次性消费。 */
+    planLifecycle: z.boolean().default(false),
+    planTtlBars: z.number().int().min(1).max(48).default(12),
+    stopCooldownBars: z.number().int().min(0).max(48).default(4),
+    /** 预留：当前实现仅在 gate 放行后调用 AI；'everyBar' 尚未启用。 */
+    aiTriggerMode: z.enum(['trigger', 'everyBar']).default('trigger'),
+    /** market：收盘确认后市价入场；limit：在入场区（触发价）挂限价单等待成交。 */
+    entryMode: z.enum(['market', 'limit']).default('market'),
+    /** 计划方向与 4h 高周期方向相反时直接跳过（作者原则：不要与大趋势反着干）。 */
+    counterTrendGuard: z.boolean().default(true),
+    entryDeviation: z.object({
+      atrMultiplier: z.number().gt(0),
+      stopDistanceMultiplier: z.number().gt(0),
+    }),
+    donchianTrend: DonchianTrendConfigSchema.default({
+      donchianN: 55,
+      slAtr: 2.0,
+      trailAtr: 3.0,
+      htfFilter: 'HTF_EMA',
+      cooldownBars: 2,
+      trailingStopEnabled: true,
+    }),
+    chanTrendC1: ChanTrendC1ConfigSchema.default({
+      donchianN: 45,
+      doubleCenterGate: true,
+      htfFilter: 'HTF_EMA',
+      slAtr: 2.0,
+      shortTrailAtr: 2.8,
+      centerProtectAtr: 0.5,
+      divergenceTrimEnabled: true,
+      divergenceTrimMinR: 3.0,
+      divergenceTrimFraction: 0.5,
+      postTrimTrailAtr: 1.8,
+      cooldownBars: 2,
+    }),
+    multiStrategy: MultiStrategyConfigSchema.default({
+      preset: 'M3_QUAD',
+      routingMode: 'ARCHETYPE_AUTO',
+      enabledStrategies: ['chan_trend_c1_4h', 'chan_pullback_p1_4h', 'chan_mtf_c4_1h', 'impulse_f1_1h'],
+      maxSameDirectionPositions: 2,
+      strategyBudgets: {},
+      symbolOverrides: {},
+      p1: {
+        zoneAboveAtr: 0.6,
+        zoneBelowAtr: 0.8,
+        takerBuyMin: 0.54,
+        slAtr: 1.8,
+        trailAtr: 3.0,
+        centerProtectAtr: 0.5,
+        cooldownBars: 2,
+      },
+      c4: {
+        slAtr1h: 1.8,
+        trailAtr4h: 3.0,
+        takerBuyMin: 0.54,
+        maxLongFundingBps: 3.0,
+        minShortFundingBps: -2.0,
+        cooldownBars: 3,
+      },
+      f1: {
+        bodyAtrMin: 2.2,
+        slAtr: 2.0,
+        maxHoldHours: 16,
+        cooldownBars: 2,
+      },
+    }),
+    minConfidence: z.number().min(0).max(1),
+    symbols: z.array(SymbolConfigSchema).min(1),
+    analysisWindowBars: z.number().int().min(200),
+    entryDelayMs: z.number().int().min(0),
+    staleGuard: z.object({
+      closeDelayToleranceMs: z.number().int().min(0),
+      consecutiveErrorsToHalt: z.number().int().min(1),
+      recoveryCycles: z.number().int().min(1),
+    }),
+    reconcileIntervalMs: z.number().int().min(1000),
+    protection: z.object({
+      stopLossRetries: z.number().int().min(1).max(10),
+      retryDelayMs: z.number().int().min(0),
+      workingType: z.literal('MARK_PRICE'),
+      nakedPositionMaxMs: z.number().int().min(0),
+    }),
+    ai: z.object({
+      baseUrl: z.string().min(1),
+      model: z.string().min(1),
+      temperature: z.number().min(0).max(2),
+      maxTokens: z.number().int().min(16),
+      timeoutMs: z.number().int().min(1000).max(120000),
+      promptVersion: z.string().min(1),
+      schemaVersion: z.literal('v1'),
+      maxFeatureTokens: z.number().int().min(500),
+    }),
+    counterfactual: z.object({
+      settleAfterHours: z.number().int().min(1),
+      klineInterval: z.literal('5m'),
+      roundTripCostBps: z.number().gt(0).max(200),
+      intervalMs: z.number().int().min(60000),
+    }),
+    scheduler: z.object({
+      barIntervalMs: z.number().int().positive(),
+      entryOffsetMs: z.number().int().min(0),
+      catchUpMaxBars: z.number().int().min(0),
+    }),
+  })
+  .superRefine((cfg, ctx) => {
+    // 1. 1× 逐仓总名义 <= 0.90；2× 逐仓（纯保证金缓冲）总名义硬锁 <= 1.00
+    const maxAllowedNotional = cfg.leverage === 1 ? 0.9 : 1.0;
+    if (cfg.maxNotionalPct > maxAllowedNotional + 1e-9) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['maxNotionalPct'],
+        message: `${cfg.leverage}× 逐仓下 maxNotionalPct 不得超过 ${maxAllowedNotional}（当前 ${cfg.maxNotionalPct}）`,
+      });
+    }
+
+    // 2. 单槽名义上限不得大于组合总名义
+    if (cfg.maxSlotNotionalPct !== undefined && cfg.maxSlotNotionalPct > cfg.maxNotionalPct + 1e-9) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['maxSlotNotionalPct'],
+        message: `maxSlotNotionalPct (${cfg.maxSlotNotionalPct}) 不得大于 maxNotionalPct (${cfg.maxNotionalPct})`,
+      });
+    }
+
+    // 3. 深尾降档门禁层级校验：0 < yellow < red < maxTotalDrawdownPct
+    if (cfg.degradeGuard?.enabled) {
+      const dg = cfg.degradeGuard;
+      if (!(dg.yellowMtmDdPct < dg.redMtmDdPct && dg.redMtmDdPct < cfg.maxTotalDrawdownPct)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['degradeGuard'],
+          message: `degradeGuard 须满足 yellow (${dg.yellowMtmDdPct}) < red (${dg.redMtmDdPct}) < maxTotalDrawdownPct (${cfg.maxTotalDrawdownPct})`,
+        });
+      }
+      if (dg.recoveryHysteresisPct >= dg.yellowMtmDdPct) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['degradeGuard', 'recoveryHysteresisPct'],
+          message: `recoveryHysteresisPct (${dg.recoveryHysteresisPct}) 必须小于 yellowMtmDdPct (${dg.yellowMtmDdPct})`,
+        });
+      }
+    }
+
+    // 4. 逻辑双池严格校验
+    if (cfg.pools?.enabled) {
+      const core = cfg.pools.CORE16;
+      const oos = cfg.pools.OOS_4H;
+      if (!core || !oos) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['pools'],
+          message: 'pools.enabled=true 时必须同时配置 CORE16 与 OOS_4H',
+        });
+        return;
+      }
+
+      const topSymbols = new Set(cfg.symbols.map((s) => s.symbol));
+      const coreSet = new Set(core.symbols);
+      for (const sym of core.symbols) {
+        if (!topSymbols.has(sym)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['pools', 'CORE16', 'symbols'],
+            message: `CORE16 币种 ${sym} 未出现在顶层 symbols 中`,
+          });
+        }
+      }
+      for (const sym of oos.symbols) {
+        if (!topSymbols.has(sym)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['pools', 'OOS_4H', 'symbols'],
+            message: `OOS_4H 币种 ${sym} 未出现在顶层 symbols 中`,
+          });
+        }
+        if (coreSet.has(sym)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['pools', 'OOS_4H', 'symbols'],
+            message: `CORE16 与 OOS_4H 币种必须严格互斥，重复币种: ${sym}`,
+          });
+        }
+      }
+
+      if (core.maxConcurrentPositions + oos.maxConcurrentPositions > cfg.maxConcurrentPositions) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['pools'],
+          message: `双池槽位之和 (${core.maxConcurrentPositions + oos.maxConcurrentPositions}) 不得超过全局 maxConcurrentPositions (${cfg.maxConcurrentPositions})`,
+        });
+      }
+
+      // 策略隔离校验：CORE16 禁止过拟合 F1；OOS_4H 仅允许纯 4h C1+P1 且强制 UNIFORM
+      if (core.strategies.includes('impulse_f1_1h')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['pools', 'CORE16', 'strategies'],
+          message: 'CORE16 禁止启用已下线的 impulse_f1_1h',
+        });
+      }
+      for (const s of oos.strategies) {
+        if (s !== 'chan_trend_c1_4h' && s !== 'chan_pullback_p1_4h') {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['pools', 'OOS_4H', 'strategies'],
+            message: `OOS_4H 仅允许纯 4h 策略 (chan_trend_c1_4h / chan_pullback_p1_4h)，禁止 ${s}`,
+          });
+        }
+      }
+      if (oos.routingMode !== 'UNIFORM') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['pools', 'OOS_4H', 'routingMode'],
+          message: 'OOS_4H 必须使用 UNIFORM 路由（避免旧 ARCHETYPE_AUTO 静默禁用 C 类 P1）',
+        });
+      }
+
+      // 池级名义校验
+      const corePoolNotional = core.maxPoolNotionalPct ?? cfg.maxNotionalPct;
+      const oosPoolNotional = oos.maxPoolNotionalPct ?? cfg.maxNotionalPct;
+      if (core.maxPoolNotionalPct !== undefined && oos.maxPoolNotionalPct !== undefined) {
+        if (corePoolNotional + oosPoolNotional > cfg.maxNotionalPct + 1e-9) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['pools'],
+            message: `双池名义配额之和 (${(corePoolNotional + oosPoolNotional).toFixed(2)}) 不得超过全局 maxNotionalPct (${cfg.maxNotionalPct})`,
+          });
+        }
+      }
+      for (const [poolName, pool] of [
+        ['CORE16', core],
+        ['OOS_4H', oos],
+      ] as const) {
+        if (pool.maxSlotNotionalPct !== undefined && pool.maxSlotNotionalPct > cfg.maxNotionalPct + 1e-9) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['pools', poolName, 'maxSlotNotionalPct'],
+            message: `${poolName}.maxSlotNotionalPct 不得大于全局 maxNotionalPct`,
+          });
+        }
+      }
+
+      // 组合开放风险硬顶校验（防 1.0% × 6 槽 越界击穿 20% 硬熔断）
+      if (cfg.maxOpenRiskPct !== undefined) {
+        const coreRisk = core.riskPerTradePct ?? cfg.riskPerTradePct;
+        const oosRisk = oos.riskPerTradePct ?? cfg.riskPerTradePct;
+        const theoreticalMaxOpenRisk =
+          core.maxConcurrentPositions * coreRisk + oos.maxConcurrentPositions * oosRisk;
+        if (theoreticalMaxOpenRisk > cfg.maxOpenRiskPct + 1e-6) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['maxOpenRiskPct'],
+            message: `双池满槽理论开放风险 (${(theoreticalMaxOpenRisk * 100).toFixed(2)}%) 超过硬顶 maxOpenRiskPct (${(cfg.maxOpenRiskPct * 100).toFixed(2)}%)，请降低单笔风险或减少槽位`,
+          });
+        }
+      }
+    }
+  });
 
 export type LiveConfigFile = z.infer<typeof LiveConfigFileSchema>;
 export type SymbolConfig = z.infer<typeof SymbolConfigSchema>;
@@ -442,14 +682,21 @@ export function loadConfig(options: LoadConfigOptions = {}): RuntimeConfig {
   const configPath = path.resolve(
     options.configPath ?? env.TRADE_ENGINE_CONFIG ?? path.join(engineRoot, 'config', 'ai-live.json'),
   );
-  const parsed = LiveConfigFileSchema.safeParse(parseJsonFile(configPath));
+  const rawJson = parseJsonFile(configPath);
+  if (rawJson && typeof rawJson === 'object' && 'leverage' in rawJson) {
+    const rawLev = (rawJson as Record<string, unknown>).leverage;
+    if (typeof rawLev === 'number' && rawLev !== 1 && rawLev !== 2) {
+      throw new ConfigError('LEVERAGE_NOT_ONE', `逐仓杠杆硬锁仅允许 1× 或 2×（保证金缓冲），配置为 ${rawLev}×`);
+    }
+  }
+  const parsed = LiveConfigFileSchema.safeParse(rawJson);
   if (!parsed.success) {
     throw new ConfigError('INVALID_CONFIG_SHAPE', formatIssues(parsed.error), parsed.error.issues);
   }
   const live = parsed.data;
 
-  if (live.leverage !== 1) {
-    throw new ConfigError('LEVERAGE_NOT_ONE', `MVP 杠杆固定 1×（逐仓），配置为 ${live.leverage}×`);
+  if (live.leverage !== 1 && live.leverage !== 2) {
+    throw new ConfigError('LEVERAGE_NOT_ONE', `逐仓杠杆硬锁仅允许 1× 或 2×（保证金缓冲），配置为 ${live.leverage}×`);
   }
 
   const mode: EngineMode = env.TRADE_ENGINE_MODE ?? live.mode;
@@ -562,5 +809,37 @@ export function assertAiCredentials(config: RuntimeConfig): void {
 
 export function enabledSymbols(live: LiveConfigFile): SymbolConfig[] {
   return live.symbols.filter((item) => item.enabled);
+}
+
+/**
+ * 解析单槽名义上限：优先取池级覆盖，其次取全局 maxSlotNotionalPct，
+ * 缺省回退至旧公式 min(0.45, maxNotionalPct / min(maxConcurrentPositions, 3))，确保现网配置 100% 等价兼容。
+ */
+export function resolveMaxSlotNotionalPct(live: LiveConfigFile, pool?: PoolDefinition | null): number {
+  const explicit = pool?.maxSlotNotionalPct ?? live.maxSlotNotionalPct;
+  if (explicit !== undefined) return explicit;
+  const legacySlots = Math.max(1, Math.min(live.maxConcurrentPositions, 3));
+  return Math.min(0.45, live.maxNotionalPct / legacySlots);
+}
+
+/** 根据配置解析某币种当前所属逻辑池（未启用双池或未命中时返回 null）。 */
+export function resolvePoolIdForSymbol(live: LiveConfigFile, symbol: string): PoolId | null {
+  if (!live.pools?.enabled) return null;
+  if (live.pools.CORE16?.symbols.includes(symbol)) return 'CORE16';
+  if (live.pools.OOS_4H?.symbols.includes(symbol)) return 'OOS_4H';
+  return null;
+}
+
+/** 计算风控/降档相关配置指纹（用于重启后检测阈值变更，避免静默重置降档状态）。 */
+export function computeDegradeConfigHash(live: LiveConfigFile): string {
+  const payload = {
+    leverage: live.leverage,
+    maxNotionalPct: live.maxNotionalPct,
+    maxConcurrentPositions: live.maxConcurrentPositions,
+    maxTotalDrawdownPct: live.maxTotalDrawdownPct,
+    degradeGuard: live.degradeGuard ?? null,
+    poolsEnabled: Boolean(live.pools?.enabled),
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 16);
 }
 

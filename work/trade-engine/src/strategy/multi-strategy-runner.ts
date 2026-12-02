@@ -9,7 +9,13 @@
  *   4. 所有持仓动态管理（F1 16h 强平、C4 4h 追踪、C1 半通道/3R减半/中枢护盘、P1 中枢护盘/追踪）
  *      均在开新仓前优先执行，且每笔决策与意图均持久化 strategy_id 与 coin_archetype。
  */
-import type { RuntimeConfig, SymbolConfig } from '../config.ts';
+import {
+  computeDegradeConfigHash,
+  resolveMaxSlotNotionalPct,
+  resolvePoolIdForSymbol,
+  type RuntimeConfig,
+  type SymbolConfig,
+} from '../config.ts';
 import type { Db } from '../db/client.ts';
 import * as ledger from '../db/ledger.ts';
 import { insertEngineEvent, traceIdFor, upsertDecisionAudit } from '../db/audit.ts';
@@ -22,6 +28,8 @@ import type { BrokerAdapter, ExchangeSymbolFilters, Kline } from '../brokers/typ
 import type { ExecutionEngine, ExecutionTpMode } from '../execution/engine.ts';
 import { applyProtectiveStopUpdate } from '../execution/trailing-stop.ts';
 import { evaluateGate, gateLimitsFrom, type RiskLedger } from '../risk/guard.ts';
+import { PoolArbitrator, resolvePoolDefinition, type ActivePoolId } from '../risk/pool-arbiter.ts';
+import type { MtmRiskStore } from '../risk/degrade-guard.ts';
 import { sizePosition } from '../risk/position-sizer.ts';
 import { isCoolingDown } from '../scanner/plan-store.ts';
 import type { StaleGuard } from '../scanner/stale-guard.ts';
@@ -130,6 +138,8 @@ export interface MultiStrategyRunnerDeps {
   log: (line: string) => void;
   alert: (level: 'INFO' | 'WARN' | 'CRITICAL', title: string, detail: string) => Promise<void>;
   archetypeRegistry: Map<string, LiveSymbolStrategyState>;
+  /** 可选：深尾 MTM 降档状态机（向后兼容，缺省时按 GREEN 直通） */
+  mtmStore?: MtmRiskStore;
 }
 
 export function getEffectiveMultiStrategyConfig(
@@ -180,6 +190,9 @@ function latestClosedBarMs(klines: readonly Kline[]): number | null {
 
 interface CandidateEntry {
   symbol: string;
+  poolId: ActivePoolId;
+  poolPriority: number;
+  poolRiskPerTradePct: number;
   strategyId: MultiStrategyId;
   timeframe: '1h' | '4h';
   closedBarTimeMs: number;
@@ -340,7 +353,7 @@ export async function scanMultiStrategyBar(
   deps: MultiStrategyRunnerDeps,
   barOpenMs: number,
 ): Promise<MultiStrategyScanOutcome[]> {
-  const { config, db, broker, engine, guard, riskLedger, state, filters, symbols, log, alert, archetypeRegistry } = deps;
+  const { config, db, broker, engine, guard, riskLedger, state, filters, symbols, log, alert, archetypeRegistry, mtmStore } = deps;
   const scanStartedAtMs = Date.now();
   const barCloseMs = barOpenMs + MS_1H;
   const is4hClose = barCloseMs % MS_4H === 0;
@@ -756,11 +769,20 @@ export async function scanMultiStrategyBar(
     );
   }
 
-  // ---------- Phase 2: 评估所有空仓币种的分型路由策略并汇总候选信号 ----------
+  // ---------- Phase 2: 评估所有空仓币种的分型/逻辑池路由策略并汇总候选信号 ----------
   const openSymbolsAfterManage = new Set(ledger.openIntents(db).map((i) => i.symbol));
   const candidates: CandidateEntry[] = [];
   const targetSec1h = Math.floor(barOpenMs / 1000);
   const premiumBySymbol = new Map<string, Awaited<ReturnType<BrokerAdapter['getPremiumIndex']>> | null>();
+  // 币种 >= 11 时批量拉取全市场 premiumIndex（10 权重替代 40×1 权重，且避免 Phase 2 逐币串行等待）
+  if (symbols.length >= 11 && broker.getAllPremiumIndices) {
+    try {
+      const batch = await broker.getAllPremiumIndices();
+      for (const [k, v] of batch) premiumBySymbol.set(k, v);
+    } catch (error) {
+      log(`[multi] 批量拉取 premiumIndex 失败，回退逐币按需拉取: ${(error as Error).message}`);
+    }
+  }
   const getLivePremium = async (sym: string) => {
     if (premiumBySymbol.has(sym)) return premiumBySymbol.get(sym) ?? null;
     const prem = await broker.getPremiumIndex(sym).catch(() => null);
@@ -791,19 +813,33 @@ export async function scanMultiStrategyBar(
       continue;
     }
 
-    // 刷新该币种分型与推荐状态
+    // 刷新该币种分型与推荐状态（若启用逻辑双池，OOS_4H 强制走 UNIFORM 绕过旧 ARCHETYPE_AUTO 的 C 类 P1 禁令）
     const metrics = classifyCoinArchetypeFrom4h(sym, data.klines4h, btc4h);
     const arch = metrics.archetype;
     const lbl = archetypeLabels(arch);
     const symOverride = eff.symbolOverrides[sym];
-    const assignments = resolveStrategiesForSymbol({
-      symbol: sym,
-      archetype: arch,
-      enabledStrategies: eff.enabledStrategies,
-      routingMode: eff.routingMode,
-      symbolOverride: symOverride,
-      customBudgets: msCfg.strategyBudgets,
-    });
+    const resolvedPoolId: ActivePoolId = config.live.pools?.enabled
+      ? (resolvePoolIdForSymbol(config.live, sym) ?? 'LEGACY')
+      : 'LEGACY';
+    const poolDef = resolvePoolDefinition(config.live, resolvedPoolId);
+    const poolPriority = poolDef?.priority ?? 100;
+    const poolRiskPerTradePct = poolDef?.riskPerTradePct ?? config.live.riskPerTradePct;
+
+    const assignments =
+      poolDef && poolDef.routingMode === 'UNIFORM'
+        ? poolDef.strategies.map((sid) => ({
+            strategyId: sid,
+            riskWeight: msCfg.strategyBudgets[sid]?.riskWeight ?? STRATEGY_CATALOG[sid].defaultRiskWeight,
+            priority: msCfg.strategyBudgets[sid]?.priority ?? STRATEGY_CATALOG[sid].defaultPriority,
+          })).sort((a, b) => b.priority - a.priority)
+        : resolveStrategiesForSymbol({
+            symbol: sym,
+            archetype: arch,
+            enabledStrategies: poolDef ? poolDef.strategies : eff.enabledStrategies,
+            routingMode: eff.routingMode,
+            symbolOverride: symOverride,
+            customBudgets: msCfg.strategyBudgets,
+          });
     archetypeRegistry.set(sym, {
       symbol: sym,
       enabled: sc.enabled && symOverride?.enabled !== false,
@@ -909,6 +945,9 @@ export async function scanMultiStrategyBar(
           const dailyEma = causalDailyEmaSnapshot(data.klines4h, bar4hOpenMs);
           matchedForSymbol = {
             symbol: sym,
+            poolId: resolvedPoolId,
+            poolPriority,
+            poolRiskPerTradePct,
             strategyId: sid,
             timeframe: '4h',
             closedBarTimeMs: bar4hOpenMs,
@@ -960,6 +999,9 @@ export async function scanMultiStrategyBar(
           const dailyEma = causalDailyEmaSnapshot(data.klines4h, bar4hOpenMs);
           matchedForSymbol = {
             symbol: sym,
+            poolId: resolvedPoolId,
+            poolPriority,
+            poolRiskPerTradePct,
             strategyId: sid,
             timeframe: '4h',
             closedBarTimeMs: bar4hOpenMs,
@@ -1031,6 +1073,9 @@ export async function scanMultiStrategyBar(
           const dailyEma = causalDailyEmaSnapshot(data.klines4h, barCloseMs - MS_4H);
           matchedForSymbol = {
             symbol: sym,
+            poolId: resolvedPoolId,
+            poolPriority,
+            poolRiskPerTradePct,
             strategyId: sid,
             timeframe: '1h',
             closedBarTimeMs: barOpenMs,
@@ -1084,6 +1129,9 @@ export async function scanMultiStrategyBar(
           strategyAudits.push({ strategyId: sid, code, status: 'SIGNAL', detail: res.direction });
           matchedForSymbol = {
             symbol: sym,
+            poolId: resolvedPoolId,
+            poolPriority,
+            poolRiskPerTradePct,
             strategyId: sid,
             timeframe: '1h',
             closedBarTimeMs: barOpenMs,
@@ -1143,8 +1191,8 @@ export async function scanMultiStrategyBar(
     }
   }
 
-  // ---------- Phase 3: 全局优先级排序 + 并发槽/同向/总敞口硬风控执行 ----------
-  candidates.sort((a, b) => b.priority - a.priority || a.symbol.localeCompare(b.symbol));
+  // ---------- Phase 3: 池优先级/策略优先级确定性排序 + 双池配额/开放风险/MTM 降档仲裁执行 ----------
+  candidates.sort((a, b) => b.poolPriority - a.poolPriority || b.priority - a.priority || a.symbol.localeCompare(b.symbol));
   const roundCandidatesBrief: StrategyCompetitionCandidate[] = candidates.map((c, idx) => ({
     symbol: c.symbol,
     strategyId: c.strategyId,
@@ -1158,29 +1206,144 @@ export async function scanMultiStrategyBar(
   const scanTraceId = `scan:${barCloseMs}`;
 
   if (candidates.length > 0) {
-    const account = await broker.getAccount();
-    const rawEquityUsd =
+    let account = await broker.getAccount();
+    let rawEquityUsd =
       config.live.equitySource === 'EXCHANGE' && account.totalEquityUsd > 0
         ? account.totalEquityUsd
         : config.live.accountEquityUsd;
-    const effectiveEquityUsd = riskLedger.effectiveEquityUsd(
+    let effectiveEquityUsd = riskLedger.effectiveEquityUsd(
       rawEquityUsd,
       account.unrealizedPnlUsd,
       config.live.equityCapUsd,
     );
-    const sizingEquityUsd =
+    let sizingEquityUsd =
       config.live.equityCapUsd !== null && config.live.equityCapUsd > 0
         ? Math.min(effectiveEquityUsd, config.live.equityCapUsd)
         : effectiveEquityUsd;
     const health = ledger.getHealth(db);
 
-    let phase3Mutated = false;
+    // 刷新并持久化逐小时 MTM 回撤与深尾降档状态机
+    const degradeConfigHash = computeDegradeConfigHash(config.live);
+    let degradeDirective = mtmStore?.currentDirective(Date.now()) ?? null;
+    if (mtmStore) {
+      const mtmEval = mtmStore.evaluateAndPersist({
+        nowMs: Date.now(),
+        walletBalanceUsd: account.walletBalanceUsd,
+        totalEquityUsd: rawEquityUsd,
+        unrealizedPnlUsd: account.unrealizedPnlUsd,
+        equityCapUsd: config.live.equityCapUsd,
+        configHash: degradeConfigHash,
+      });
+      degradeDirective = mtmEval.directive;
+      if (mtmEval.tierChanged) {
+        insertEngineEvent(db, {
+          atMs: Date.now(),
+          traceId: scanTraceId,
+          kind: 'RISK_TIER_CHANGED',
+          detail: {
+            from: mtmEval.previousTier,
+            to: degradeDirective.tier,
+            mtmDdPct: Number(degradeDirective.mtmDdPct.toFixed(4)),
+            reason: degradeDirective.reason,
+          },
+        });
+        log(`[degrade] 状态切换 ${mtmEval.previousTier} -> ${degradeDirective.tier} (${degradeDirective.reason ?? 'ok'})`);
+      }
+    }
 
-    for (const cand of candidates) {
+    const effectiveMaxSlots =
+      degradeDirective?.maxSlotsOverride !== null && degradeDirective?.maxSlotsOverride !== undefined
+        ? Math.min(config.live.maxConcurrentPositions, degradeDirective.maxSlotsOverride)
+        : config.live.maxConcurrentPositions;
+    const effectiveMaxSameDir =
+      degradeDirective?.maxSameDirOverride !== null && degradeDirective?.maxSameDirOverride !== undefined
+        ? Math.min(msCfg.maxSameDirectionPositions, degradeDirective.maxSameDirOverride)
+        : msCfg.maxSameDirectionPositions;
+    const degradeRiskMult = degradeDirective ? degradeDirective.riskMultiplier : 1.0;
+
+    // 候选 >= 3 时批量拉取全市场 bookTicker（5 权重替代 N×2）
+    const bookBySymbol = new Map<string, Awaited<ReturnType<BrokerAdapter['getBookTicker']>> | null>();
+    if (candidates.length >= 3 && broker.getAllBookTickers) {
+      try {
+        const batchBooks = await broker.getAllBookTickers();
+        for (const [k, v] of batchBooks) bookBySymbol.set(k, v);
+      } catch {
+        /* 失败回退按需单币拉取 */
+      }
+    }
+
+    const arbiter = new PoolArbitrator({
+      live: config.live,
+      sizingEquityUsd,
+      openIntents: ledger.openIntents(db),
+      limitsOverride: {
+        globalMaxSlots: effectiveMaxSlots,
+        globalMaxSameDir: effectiveMaxSameDir,
+      },
+    });
+
+    const execGuard = config.live.executionGuard;
+    const marginBufferPct = execGuard?.marginBufferPct ?? 0.15;
+    const maxNewEntriesPerScan = execGuard?.maxNewEntriesPerScan ?? 6;
+    const liqSafetyMult = execGuard?.liquidationSafetyMultiple ?? 2.0;
+    // 逐候选扫描耗时截止时间：以本轮扫描启动时刻为基准，防止 40 币慢扫描跨越信号有效期（同时不误杀历史时间戳单测）
+    const scanBudgetMs = Math.max(5_000, config.live.staleGuard.closeDelayToleranceMs);
+    const scanDeadlineMs = scanStartedAtMs + scanBudgetMs;
+    const enforceWallDeadline = config.live.staleGuard.closeDelayToleranceMs > 0;
+
+    let phase3Mutated = false;
+    let newEntriesThisScan = 0;
+    let marginExhaustedInScan = false;
+
+    for (let candIdx = 0; candIdx < candidates.length; candIdx += 1) {
+      const cand = candidates[candIdx]!;
       const sym = cand.symbol;
       const symFilters = filters.get(sym);
       const symData = dataBySymbol.get(sym);
       const signalReadyAtMs = Date.now();
+
+      if (marginExhaustedInScan) {
+        results.set(sym, {
+          symbol: sym,
+          outcome: 'GATE_REJECTED',
+          decisionId: null,
+          gateStatus: 'REJECTED_BY_RISK',
+          detail: 'INSUFFICIENT_MARGIN_BUFFER: 本轮已触发保证金不足(-2019)，中止剩余候选',
+          archetype: cand.archetype,
+          archetypeLabelZh: cand.archetypeLabelZh,
+          strategies: cand.strategyAudits,
+        });
+        continue;
+      }
+
+      if (newEntriesThisScan >= maxNewEntriesPerScan) {
+        results.set(sym, {
+          symbol: sym,
+          outcome: 'GATE_REJECTED',
+          decisionId: null,
+          gateStatus: 'REJECTED_BY_RISK',
+          detail: `MAX_NEW_ENTRIES_PER_SCAN: 单轮已达新开仓上限 (${newEntriesThisScan}/${maxNewEntriesPerScan})`,
+          archetype: cand.archetype,
+          archetypeLabelZh: cand.archetypeLabelZh,
+          strategies: cand.strategyAudits,
+        });
+        continue;
+      }
+
+      if (enforceWallDeadline && Date.now() > scanDeadlineMs) {
+        results.set(sym, {
+          symbol: sym,
+          outcome: 'SKIPPED_STALE',
+          decisionId: null,
+          gateStatus: null,
+          detail: `SKIPPED_STALE_SIGNAL: 扫描超过有效期截止时间 (${Date.now() - barCloseMs}ms > ${config.live.staleGuard.closeDelayToleranceMs}ms)`,
+          archetype: cand.archetype,
+          archetypeLabelZh: cand.archetypeLabelZh,
+          strategies: cand.strategyAudits,
+        });
+        continue;
+      }
+
       if (!symFilters) {
         results.set(sym, {
           symbol: sym,
@@ -1198,7 +1361,9 @@ export async function scanMultiStrategyBar(
       // 实时标记价 fail-closed（同时可选拉取盘口 bid/ask 用于微结构日志）：拉取失败绝不退化为陈旧收盘价，防止追高门失效
       const [livePremium, liveBook] = await Promise.all([
         getLivePremium(sym),
-        broker.getBookTicker(sym).catch(() => null),
+        bookBySymbol.has(sym)
+          ? Promise.resolve(bookBySymbol.get(sym) ?? null)
+          : broker.getBookTicker(sym).catch(() => null),
       ]);
       if (!livePremium || !(livePremium.markPrice > 0)) {
         log(`[multi] ${sym} 无法获取实时标记价(premiumIndex)，fail-closed 跳过开仓`);
@@ -1223,16 +1388,29 @@ export async function scanMultiStrategyBar(
 
       const liveOpen = ledger.openIntents(db);
       const openSameDir = liveOpen.filter((i) => (i.side === 'BUY' ? 'LONG' : 'SHORT') === cand.direction).length;
-      const usedNotional = liveOpen.reduce((sum, i) => sum + i.planned_qty * (i.avg_entry_price ?? i.planned_entry), 0);
+      const usedNotional = liveOpen.reduce((sum, i) => sum + ledger.intentNotionalUsd(i), 0);
       const remainingNotionalPct = Math.max(
         0,
         config.live.maxNotionalPct - (sizingEquityUsd > 0 ? usedNotional / sizingEquityUsd : 1),
       );
-      const slotDivisor = Math.max(1, Math.min(config.live.maxConcurrentPositions, 3));
-      const perSlotMaxNotionalPct = Math.min(
+
+      const otherPoolHasSameDirCandidate = candidates
+        .slice(candIdx + 1)
+        .some((other) => other.poolId !== cand.poolId && other.direction === cand.direction);
+      const plannedRiskPct = cand.poolRiskPerTradePct * cand.riskWeight * degradeRiskMult;
+      const arb = arbiter.evaluate({
+        symbol: sym,
+        poolId: cand.poolId,
+        strategyId: cand.strategyId,
+        direction: cand.direction,
+        plannedRiskPct,
+        otherPoolHasSameDirCandidate,
+      });
+      const fallbackSlotCap = Math.min(
         remainingNotionalPct,
-        Math.min(0.45, config.live.maxNotionalPct / slotDivisor),
+        resolveMaxSlotNotionalPct(config.live, resolvePoolDefinition(config.live, cand.poolId)),
       );
+      const perSlotMaxNotionalPct = arb.allowed ? arb.effectiveSlotCapPct : fallbackSlotCap;
 
       const risk = riskLedger.snapshot(
         { equityUsd: effectiveEquityUsd, unrealizedPnlUsd: account.unrealizedPnlUsd, openPositions: liveOpen.length },
@@ -1258,6 +1436,10 @@ export async function scanMultiStrategyBar(
           ? Math.min(cand.stopLoss - symFilters.tickSize, cand.entryMid + 0.5 * stopDistAbs)
           : cand.entryMid;
 
+      const effectiveLimits = {
+        ...gateLimitsFrom(config.live),
+        maxConcurrentPositions: effectiveMaxSlots,
+      };
       const verdict = evaluateGate({
         nowMs: Date.now(),
         planDirection: cand.direction,
@@ -1276,11 +1458,11 @@ export async function scanMultiStrategyBar(
         manualPause: Number(health.manual_pause) === 1,
         health: { feedStatus: health.feedStatus, reconcileStatus: health.reconcileStatus },
         risk,
-        limits: gateLimitsFrom(config.live),
+        limits: effectiveLimits,
         size: (stopPrice) =>
           sizePosition({
             equityUsd: sizingEquityUsd,
-            riskPerTradePct: config.live.riskPerTradePct * cand.riskWeight,
+            riskPerTradePct: plannedRiskPct,
             maxNotionalPct: perSlotMaxNotionalPct,
             roundTripCostPct: config.live.estimatedRoundTripCostPct,
             sizeMultiplier: 1,
@@ -1290,28 +1472,79 @@ export async function scanMultiStrategyBar(
           }),
       });
 
-      // 额外同向并发硬约束（例如 3 槽上限内同向最多 2 槽，防单边暴跌团灭）
+      // 叠加三道执行层新门禁：深尾 MTM 红灯/采样过期 → 逻辑双池仲裁/开放风险/公平同向 → 保证金缓冲预检
       let finalStatus = verdict.status;
       let rejectReason = verdict.reason ? `${verdict.reason}: ${verdict.detail}` : null;
       const gateChecks = [...(verdict.checks ?? [])];
-      if (finalStatus === 'EXECUTED' && openSameDir >= msCfg.maxSameDirectionPositions) {
+
+      if (finalStatus === 'EXECUTED' && degradeDirective?.blocksNewEntries) {
         finalStatus = 'REJECTED_BY_RISK';
-        rejectReason = `SAME_DIRECTION_CAP: 当前同向(${cand.direction})已有 ${openSameDir}/${msCfg.maxSameDirectionPositions} 仓`;
+        const code = degradeDirective.sampleStale ? 'MTM_SAMPLE_STALE' : 'DEGRADE_RED_BLOCKED';
+        rejectReason = `${code}: ${degradeDirective.reason ?? 'MTM 红灯禁止新开仓'}`;
+        gateChecks.push({
+          gate: code,
+          passed: false,
+          actual: degradeDirective.mtmDdPct,
+          limit: config.live.degradeGuard?.redMtmDdPct ?? 0.15,
+        });
+      }
+
+      if (finalStatus === 'EXECUTED' && !arb.allowed) {
+        finalStatus = 'REJECTED_BY_RISK';
+        const code = arb.reasonCode ?? 'POOL_SLOT_FULL';
+        rejectReason = `${code}: ${arb.detail}`;
+        gateChecks.push({
+          gate: code,
+          passed: false,
+          actual: arb.poolSlotsUsedBefore,
+          limit: arb.poolSlotLimit,
+          note: arb.detail,
+        });
+      } else {
+        gateChecks.push({
+          gate: 'POOL_ARBITRATION',
+          passed: arb.allowed,
+          actual: `${cand.poolId}(${arb.poolSlotsUsedBefore}/${arb.poolSlotLimit})`,
+          limit: `openRisk=${(arb.projectedOpenRiskPct * 100).toFixed(2)}%`,
+        });
+      }
+
+      if (finalStatus === 'EXECUTED' && openSameDir >= effectiveMaxSameDir) {
+        finalStatus = 'REJECTED_BY_RISK';
+        rejectReason = `SAME_DIRECTION_CAP: 当前同向(${cand.direction})已有 ${openSameDir}/${effectiveMaxSameDir} 仓`;
         gateChecks.push({
           gate: 'SAME_DIRECTION_CAP',
           passed: false,
           actual: openSameDir,
-          limit: msCfg.maxSameDirectionPositions,
+          limit: effectiveMaxSameDir,
         });
       } else {
         gateChecks.push({
           gate: 'SAME_DIRECTION_CAP',
           passed: true,
           actual: openSameDir,
-          limit: msCfg.maxSameDirectionPositions,
+          limit: effectiveMaxSameDir,
         });
       }
+
+      // 下单前保证金缓冲预检（防 -2019）
+      if (finalStatus === 'EXECUTED' && verdict.sizing?.ok && account.availableUsd > 0) {
+        const requiredMargin = (verdict.sizing.notionalUsd / config.live.leverage) * (1 + marginBufferPct);
+        if (requiredMargin > account.availableUsd) {
+          finalStatus = 'REJECTED_BY_RISK';
+          rejectReason = `INSUFFICIENT_MARGIN_BUFFER: 需保证金 $${requiredMargin.toFixed(2)} > 可用 $${account.availableUsd.toFixed(2)}`;
+          gateChecks.push({
+            gate: 'INSUFFICIENT_MARGIN_BUFFER',
+            passed: false,
+            actual: Number(requiredMargin.toFixed(2)),
+            limit: Number(account.availableUsd.toFixed(2)),
+          });
+        }
+      }
       const gateDoneAtMs = Date.now();
+
+      const currentTier = degradeDirective?.tier ?? 'GREEN';
+      const currentMtmDd = degradeDirective?.mtmDdPct ?? 0;
 
       const tpMode: ExecutionTpMode = 'TRAILING_ONLY';
       const inserted = ledger.insertDecision(db, {
@@ -1340,6 +1573,9 @@ export async function scanMultiStrategyBar(
         rejectReason,
         strategyId: cand.strategyId,
         coinArchetype: cand.archetype,
+        poolId: cand.poolId,
+        degradeTier: currentTier,
+        mtmDdPct: currentMtmDd,
         createdAtMs: gateDoneAtMs,
       });
 
@@ -1545,6 +1781,9 @@ export async function scanMultiStrategyBar(
           strategyId: cand.strategyId,
           strategyCode: STRATEGY_CATALOG[cand.strategyId].code,
           coinArchetype: cand.archetype,
+          poolId: cand.poolId,
+          degradeTier: currentTier,
+          mtmDdPct: currentMtmDd,
           direction: cand.direction,
           stage: initialStage,
           finalGateStatus: finalStatus,
@@ -1612,6 +1851,15 @@ export async function scanMultiStrategyBar(
 
       const orderSubmitAtMs = Date.now();
       const submitAtMs = orderSubmitAtMs;
+      // 原子占位 + 提交执行
+      arbiter.claim({
+        symbol: sym,
+        poolId: cand.poolId,
+        direction: cand.direction,
+        strategyId: cand.strategyId,
+        notionalUsd: verdict.sizing.notionalUsd,
+        openRiskUsd: verdict.sizing.riskUsd,
+      });
       const execOutcome = await engine.execute({
         decisionId: inserted.id,
         symbol: sym,
@@ -1628,7 +1876,50 @@ export async function scanMultiStrategyBar(
         strategyId: cand.strategyId,
         coinArchetype: cand.archetype,
         maxHoldExitAtMs: cand.maxHoldExitAtMs,
+        poolId: cand.poolId,
+        entryDegradeTier: currentTier,
+        entryMtmDdPct: currentMtmDd,
+        leverage: config.live.leverage,
+        maxSlotNotionalPct: perSlotMaxNotionalPct,
+        liquidationSafetyMultiple: liqSafetyMult,
       });
+      if (execOutcome.status === 'PROTECTED') {
+        newEntriesThisScan += 1;
+        // 若本轮还有后续候选，仅刷新 account（5 权重）更新 availableUsd，避免用过期余额连下多单
+        if (candIdx + 1 < candidates.length && newEntriesThisScan < maxNewEntriesPerScan) {
+          try {
+            account = await broker.getAccount();
+            rawEquityUsd =
+              config.live.equitySource === 'EXCHANGE' && account.totalEquityUsd > 0
+                ? account.totalEquityUsd
+                : config.live.accountEquityUsd;
+            effectiveEquityUsd = riskLedger.effectiveEquityUsd(
+              rawEquityUsd,
+              account.unrealizedPnlUsd,
+              config.live.equityCapUsd,
+            );
+            sizingEquityUsd =
+              config.live.equityCapUsd !== null && config.live.equityCapUsd > 0
+                ? Math.min(effectiveEquityUsd, config.live.equityCapUsd)
+                : effectiveEquityUsd;
+          } catch {
+            /* 刷新失败不阻断已保护仓位 */
+          }
+        }
+      } else {
+        arbiter.release(sym);
+        if (execOutcome.errors.some((e) => e.includes('-2019') || e.toLowerCase().includes('margin is insufficient'))) {
+          marginExhaustedInScan = true;
+          insertEngineEvent(db, {
+            atMs: Date.now(),
+            traceId,
+            kind: 'MARGIN_INSUFFICIENT',
+            symbol: sym,
+            decisionId: inserted.id,
+            detail: { errors: execOutcome.errors },
+          });
+        }
+      }
       const filledAtMs = Date.now();
       const protectedAtMs = filledAtMs;
       phase3Mutated = true;

@@ -12,13 +12,14 @@
  */
 import type { Db } from './client.ts';
 
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 export const CORE_TABLES = [
   'ai_decisions',
   'trade_intents',
   'broker_orders',
   'risk_daily_state',
+  'risk_runtime_state',
   'engine_health',
   'pending_plans',
   'runtime_strategy_overrides',
@@ -35,6 +36,7 @@ export const AUDIT_TABLES = [
   'preflight_reports',
   'order_logs',
   'order_replay_snapshots',
+  'risk_mtm_hourly',
 ] as const;
 
 export type CoreTable = (typeof CORE_TABLES)[number];
@@ -408,6 +410,46 @@ CREATE INDEX IF NOT EXISTS idx_engine_events_intent ON engine_events (intent_id,
 CREATE INDEX IF NOT EXISTS idx_engine_events_decision ON engine_events (decision_id, id ASC);
 `;
 
+/**
+ * v10: 逻辑双池归属（pool_id）、深尾 MTM 降档持久化（risk_runtime_state / risk_mtm_hourly）与 2× 审计列。
+ * 全部为纯增量建表与带默认值的列追加，不改变 assertBaseline() 计算口径。
+ */
+export const SCHEMA_V10_SQL = `
+CREATE TABLE IF NOT EXISTS risk_mtm_hourly (
+  bucket_hour_ms INTEGER PRIMARY KEY,
+  evaluated_at_ms INTEGER NOT NULL,
+  wallet_balance_usd REAL NOT NULL,
+  total_equity_usd REAL NOT NULL,
+  unrealized_pnl_usd REAL NOT NULL,
+  effective_equity_usd REAL NOT NULL,
+  peak_equity_usd REAL NOT NULL,
+  mtm_dd_pct REAL NOT NULL,
+  tier TEXT NOT NULL CHECK (tier IN ('GREEN','YELLOW','RED')),
+  tier_reason TEXT,
+  recovery_streak_hours INTEGER NOT NULL DEFAULT 0,
+  yellow_confirm_hours INTEGER NOT NULL DEFAULT 0,
+  config_hash TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS risk_runtime_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  tier TEXT NOT NULL CHECK (tier IN ('GREEN','YELLOW','RED')),
+  peak_equity_usd REAL NOT NULL,
+  peak_at_ms INTEGER NOT NULL,
+  last_evaluated_at_ms INTEGER NOT NULL,
+  last_bucket_hour_ms INTEGER,
+  last_mtm_dd_pct REAL NOT NULL DEFAULT 0,
+  yellow_confirm_hours INTEGER NOT NULL DEFAULT 0,
+  recovery_streak_hours INTEGER NOT NULL DEFAULT 0,
+  tier_since_ms INTEGER NOT NULL,
+  tier_reason TEXT,
+  config_hash TEXT NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+`;
+
 function hasColumn(db: Db, table: string, column: string): boolean {
   return db.all<{ name: string }>(`PRAGMA table_info(${table})`).some((row) => row.name === column);
 }
@@ -428,46 +470,69 @@ export interface MigrationReport {
 export function migrate(db: Db, options: { nowMs?: number } = {}): MigrationReport {
   const nowMs = options.nowMs ?? Date.now();
   const before = currentVersion(db);
-  if (before < 1) {
-    db.exec(SCHEMA_SQL);
-    db.exec('PRAGMA user_version = 1;');
-  }
-  // v2 全部对象都是 IF NOT EXISTS / 列检查，重复执行安全；这样也能修复半截迁移。
-  db.exec(SCHEMA_V2_SQL);
-  db.exec(SCHEMA_V3_SQL);
-  db.exec(SCHEMA_V9_SQL);
-  addColumnIfMissing(db, 'ai_decisions', 'trace_id', 'trace_id TEXT');
-  addColumnIfMissing(db, 'ai_decisions', 'plan_id', 'plan_id INTEGER');
-  addColumnIfMissing(db, 'ai_decisions', 'plan_anchor_key', 'plan_anchor_key TEXT');
-  addColumnIfMissing(db, 'ai_decisions', 'strategy_id', 'strategy_id TEXT');
-  addColumnIfMissing(db, 'ai_decisions', 'coin_archetype', 'coin_archetype TEXT');
-  addColumnIfMissing(db, 'trade_intents', 'plan_id', 'plan_id INTEGER');
-  addColumnIfMissing(db, 'trade_intents', 'exit_reason', 'exit_reason TEXT');
-  addColumnIfMissing(db, 'trade_intents', 'initial_stop', 'initial_stop REAL');
-  addColumnIfMissing(db, 'trade_intents', 'divergence_trim_done', 'divergence_trim_done INTEGER NOT NULL DEFAULT 0');
-  addColumnIfMissing(db, 'trade_intents', 'stop_driver', 'stop_driver TEXT');
-  addColumnIfMissing(db, 'trade_intents', 'strategy_id', 'strategy_id TEXT');
-  addColumnIfMissing(db, 'trade_intents', 'coin_archetype', 'coin_archetype TEXT');
-  addColumnIfMissing(db, 'trade_intents', 'max_hold_exit_at_ms', 'max_hold_exit_at_ms INTEGER');
-  db.exec('CREATE INDEX IF NOT EXISTS idx_ai_decisions_plan ON ai_decisions (plan_id);');
-  db.exec('CREATE INDEX IF NOT EXISTS idx_trade_intents_plan ON trade_intents (plan_id);');
-  db.exec('CREATE INDEX IF NOT EXISTS idx_trade_intents_strategy ON trade_intents (strategy_id, state);');
-  addColumnIfMissing(db, 'engine_health', 'manual_pause', 'manual_pause INTEGER NOT NULL DEFAULT 0');
-  addColumnIfMissing(db, 'engine_health', 'pause_reason', 'pause_reason TEXT');
-  addColumnIfMissing(db, 'engine_health', 'paused_at_ms', 'paused_at_ms INTEGER');
-  addColumnIfMissing(db, 'pending_plans', 'entry_client_order_id', 'entry_client_order_id TEXT');
-  addColumnIfMissing(db, 'pending_plans', 'entry_intent_id', 'entry_intent_id INTEGER');
-  if (before < SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+  db.transaction(() => {
+    if (before < 1) {
+      db.exec(SCHEMA_SQL);
+      db.exec('PRAGMA user_version = 1;');
+    }
+    // v2~v10 全部对象均为 IF NOT EXISTS / 列检查，放进同一事务保证原子与幂等，可修复半截迁移。
+    db.exec(SCHEMA_V2_SQL);
+    db.exec(SCHEMA_V3_SQL);
+    db.exec(SCHEMA_V9_SQL);
+    db.exec(SCHEMA_V10_SQL);
+    addColumnIfMissing(db, 'ai_decisions', 'trace_id', 'trace_id TEXT');
+    addColumnIfMissing(db, 'ai_decisions', 'plan_id', 'plan_id INTEGER');
+    addColumnIfMissing(db, 'ai_decisions', 'plan_anchor_key', 'plan_anchor_key TEXT');
+    addColumnIfMissing(db, 'ai_decisions', 'strategy_id', 'strategy_id TEXT');
+    addColumnIfMissing(db, 'ai_decisions', 'coin_archetype', 'coin_archetype TEXT');
+    addColumnIfMissing(db, 'ai_decisions', 'pool_id', 'pool_id TEXT');
+    addColumnIfMissing(db, 'ai_decisions', 'degrade_tier', 'degrade_tier TEXT');
+    addColumnIfMissing(db, 'ai_decisions', 'mtm_dd_pct', 'mtm_dd_pct REAL');
 
-  // 心跳单行必须存在，否则任何地方读 engine_health 都要处理 undefined。
-  const seeded = db.get<{ id: number }>('SELECT id FROM engine_health WHERE id = 1');
-  if (!seeded) {
-    db.run(
-      `INSERT INTO engine_health (id, feed_status, reconcile_status, last_scan_ms, last_reconcile_ms, last_error, updated_at_ms)
-       VALUES (1, 'HEALTHY', 'DIRTY', NULL, NULL, NULL, ?)`,
-      [nowMs],
-    );
-  }
+    addColumnIfMissing(db, 'trade_intents', 'plan_id', 'plan_id INTEGER');
+    addColumnIfMissing(db, 'trade_intents', 'exit_reason', 'exit_reason TEXT');
+    addColumnIfMissing(db, 'trade_intents', 'initial_stop', 'initial_stop REAL');
+    addColumnIfMissing(db, 'trade_intents', 'divergence_trim_done', 'divergence_trim_done INTEGER NOT NULL DEFAULT 0');
+    addColumnIfMissing(db, 'trade_intents', 'stop_driver', 'stop_driver TEXT');
+    addColumnIfMissing(db, 'trade_intents', 'strategy_id', 'strategy_id TEXT');
+    addColumnIfMissing(db, 'trade_intents', 'coin_archetype', 'coin_archetype TEXT');
+    addColumnIfMissing(db, 'trade_intents', 'max_hold_exit_at_ms', 'max_hold_exit_at_ms INTEGER');
+    addColumnIfMissing(db, 'trade_intents', 'pool_id', "pool_id TEXT NOT NULL DEFAULT 'LEGACY'");
+    addColumnIfMissing(db, 'trade_intents', 'entry_degrade_tier', 'entry_degrade_tier TEXT');
+    addColumnIfMissing(db, 'trade_intents', 'entry_mtm_dd_pct', 'entry_mtm_dd_pct REAL');
+    addColumnIfMissing(db, 'trade_intents', 'leverage', 'leverage INTEGER NOT NULL DEFAULT 1');
+    addColumnIfMissing(db, 'trade_intents', 'max_slot_notional_pct', 'max_slot_notional_pct REAL');
+
+    addColumnIfMissing(db, 'order_logs', 'pool_id', "pool_id TEXT NOT NULL DEFAULT 'LEGACY'");
+    addColumnIfMissing(db, 'order_logs', 'degrade_tier', 'degrade_tier TEXT');
+    addColumnIfMissing(db, 'order_logs', 'mtm_dd_pct', 'mtm_dd_pct REAL');
+    addColumnIfMissing(db, 'order_logs', 'exit_degrade_tier', 'exit_degrade_tier TEXT');
+    addColumnIfMissing(db, 'order_logs', 'exit_mtm_dd_pct', 'exit_mtm_dd_pct REAL');
+
+    db.exec('CREATE INDEX IF NOT EXISTS idx_ai_decisions_plan ON ai_decisions (plan_id);');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_trade_intents_plan ON trade_intents (plan_id);');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_trade_intents_strategy ON trade_intents (strategy_id, state);');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_trade_intents_pool_state ON trade_intents (pool_id, state);');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_order_logs_pool_created ON order_logs (pool_id, created_at_ms DESC);');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_order_logs_tier_created ON order_logs (degrade_tier, created_at_ms DESC);');
+
+    addColumnIfMissing(db, 'engine_health', 'manual_pause', 'manual_pause INTEGER NOT NULL DEFAULT 0');
+    addColumnIfMissing(db, 'engine_health', 'pause_reason', 'pause_reason TEXT');
+    addColumnIfMissing(db, 'engine_health', 'paused_at_ms', 'paused_at_ms INTEGER');
+    addColumnIfMissing(db, 'pending_plans', 'entry_client_order_id', 'entry_client_order_id TEXT');
+    addColumnIfMissing(db, 'pending_plans', 'entry_intent_id', 'entry_intent_id INTEGER');
+    if (before < SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+
+    // 心跳单行必须存在，否则任何地方读 engine_health 都要处理 undefined。
+    const seeded = db.get<{ id: number }>('SELECT id FROM engine_health WHERE id = 1');
+    if (!seeded) {
+      db.run(
+        `INSERT INTO engine_health (id, feed_status, reconcile_status, last_scan_ms, last_reconcile_ms, last_error, updated_at_ms)
+         VALUES (1, 'HEALTHY', 'DIRTY', NULL, NULL, NULL, ?)`,
+        [nowMs],
+      );
+    }
+  });
 
   const tables = db
     .all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")

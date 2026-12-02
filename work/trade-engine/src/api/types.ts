@@ -3,6 +3,9 @@
  * 原始账户对象、请求头与密钥永远不进入这里。
  */
 
+import type { PoolRuntimeView } from '../risk/pool-arbiter.ts';
+import type { DegradeTier } from '../risk/degrade-guard.ts';
+
 export type EngineMode = 'PAPER' | 'LIVE';
 export type FeedStatus = 'HEALTHY' | 'HALT_NEW_ENTRIES';
 export type ReconcileStatus = 'CLEAN' | 'DIRTY';
@@ -52,6 +55,9 @@ export interface PositionView {
   traceId: string | null;
   strategyId?: string | null;
   coinArchetype?: string | null;
+  poolId?: string | null;
+  entryDegradeTier?: string | null;
+  entryMtmDdPct?: number | null;
   maxHoldExitAtMs?: number | null;
   protection: ProtectionView | null;
   qtyMismatch: boolean;
@@ -74,6 +80,11 @@ export interface RiskView {
   maxConcurrentPositions: number;
   riskPerTradePct: number;
   maxNotionalPct: number;
+  degradeTier?: DegradeTier;
+  mtmDdPct?: number;
+  mtmPeakEquityUsd?: number;
+  mtmSampleStale?: boolean;
+  degradeReason?: string | null;
 }
 
 export interface EngineHealthView {
@@ -102,6 +113,14 @@ export interface EngineHealthView {
   lastScanAt: number | null;
   lastReconcileAt: number | null;
   lastError: string | null;
+  degradeTier?: DegradeTier;
+  mtmDdPct?: number;
+  mtmPeakEquityUsd?: number;
+  mtmLastEvaluatedAt?: number | null;
+  mtmSampleStale?: boolean;
+  degradeReason?: string | null;
+  rateLimitUsedWeight?: number | null;
+  rateLimitState?: 'OK' | 'THROTTLED' | 'BANNED' | null;
 }
 
 export interface DecisionSummary {
@@ -278,6 +297,7 @@ export interface EngineSnapshot {
   positions: PositionView[];
   orphanCount: number;
   risk: RiskView | null;
+  pools?: PoolRuntimeView[];
   lastReconcile: ReconcileReportView | null;
   recentDecisions: DecisionSummary[];
   /** 最近的真实扫描审计（SCAN_COMPLETED），无成交时也能看到每个币种为什么没开仓。 */

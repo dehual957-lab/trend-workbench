@@ -186,6 +186,16 @@ async function main(): Promise<void> {
         leverageOk && isolated ? 'PASS' : liveMode ? 'FAIL' : 'WARN',
         `leverage=${position.leverage}× marginType=${position.marginType}（期望 ${config.live.leverage}× ISOLATED${liveMode ? '' : '；守护进程启动时会强制纠正'}）`,
       );
+      if (config.live.leverage === 2 && Math.abs(position.positionAmt) > 0 && position.entryPrice > 0) {
+        const liq = position.liquidationPrice ?? null;
+        const liqDistPct = liq && liq > 0 ? Math.abs(liq - position.entryPrice) / position.entryPrice : 0;
+        const safe = liq !== null && liqDistPct >= 0.30;
+        add(
+          `2× 强平安全距离 ${item.symbol}`,
+          safe ? 'PASS' : liveMode ? 'FAIL' : 'WARN',
+          `entry=${position.entryPrice} liq=${String(liq)} 强平距离=${(liqDistPct * 100).toFixed(1)}%（2× 下需 ≥30%）`,
+        );
+      }
     }
   } catch (error) {
     add('杠杆/保证金', 'FAIL', (error as Error).message);

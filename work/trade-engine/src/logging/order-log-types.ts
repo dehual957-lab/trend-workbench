@@ -32,6 +32,10 @@ export const ANOMALY_FLAG_CODES = [
   'EMERGENCY_CLOSED',
   'RECONCILE_ADOPTED',
   'QUICK_STOP_OUT',
+  'MARGIN_INSUFFICIENT',
+  'LIQUIDATION_TOO_CLOSE',
+  'LEVERAGE_MISMATCH',
+  'RATE_LIMITED',
 ] as const;
 export type AnomalyFlagCode = (typeof ANOMALY_FLAG_CODES)[number];
 
@@ -321,6 +325,11 @@ export interface OrderLogSummaryView {
   strategyId: string;
   strategyCode: string;
   coinArchetype: string | null;
+  poolId?: string | null;
+  degradeTier?: string | null;
+  mtmDdPct?: number | null;
+  exitDegradeTier?: string | null;
+  exitMtmDdPct?: number | null;
   direction: 'LONG' | 'SHORT';
   stage: OrderLogStage;
   finalGateStatus: string;

@@ -203,6 +203,12 @@ export interface BrokerAdapter {
   getKlines(symbol: string, interval: '1h' | '4h' | '5m', limit: number, endTimeMs?: number): Promise<Kline[]>;
   getBookTicker(symbol: string): Promise<BookTicker>;
   getPremiumIndex(symbol: string): Promise<PremiumIndex>;
+  /** 批量拉取全市场最优挂单（5 权重替代 40×2=80 权重，可选） */
+  getAllBookTickers?(): Promise<Map<string, BookTicker>>;
+  /** 批量拉取全市场标记价与资金费率（10 权重替代 40×1=40 权重，可选） */
+  getAllPremiumIndices?(): Promise<Map<string, PremiumIndex>>;
+  /** 当前限频权重状态快照（用于健康视图与限流告警，可选） */
+  getRateLimitState?(): { usedWeight1m: number; state: 'OK' | 'THROTTLED' | 'BANNED' };
 
   /** 只读查询当前持仓模式；读取失败时抛出。preflight 用（不改交易所设置）。 */
   getPositionMode?(): Promise<PositionSideMode>;

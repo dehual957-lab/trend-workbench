@@ -1,0 +1,170 @@
+                                                                  Lookahead Analysis                                                                  
+┌─────────────────────────────┬──────────────────────────┬──────────┬───────────────┬──────────────────────┬─────────────────────┬───────────────────┐
+│                    filename │                 strategy │ has_bias │ total_signals │ biased_entry_signals │ biased_exit_signals │ biased_indicators │
+├─────────────────────────────┼──────────────────────────┼──────────┼───────────────┼──────────────────────┼─────────────────────┼───────────────────┤
+│ Adaptive3DRouterStrategy.py │ Adaptive3DRouterStrategy │       No │            10 │                    0 │                   0 │                   │
+└─────────────────────────────┴──────────────────────────┴──────────┴───────────────┴──────────────────────┴─────────────────────┴───────────────────┘
+
+2026-12-02 13:39:12,750 - freqtrade - INFO - freqtrade 2026.3
+2026-12-02 13:39:12,906 - numexpr.utils - INFO - NumExpr defaulting to 16 threads.
+2026-12-02 13:39:13,928 - freqtrade.configuration.load_config - INFO - Using config: C:\Users\Administrator\.t3\userdata\antigravity-tmp\7425528a959d\run-sRarNE\ft_la_oos_3bdx8ed4\config.json ...
+2026-12-02 13:39:13,930 - freqtrade.loggers - INFO - Enabling colorized output.
+2026-12-02 13:39:13,930 - freqtrade.loggers - INFO - Logfile configured
+2026-12-02 13:39:13,930 - freqtrade.loggers - INFO - Verbosity set to 0
+2026-12-02 13:39:13,930 - freqtrade.configuration.configuration - INFO - Using additional Strategy lookup path: 
+C:\Users\Administrator\.t3\worktrees\trend-workbench\t3-43c18c71-bd559efd3a20caab\work\freqtrade-lab\user_data\strategies
+2026-12-02 13:39:13,931 - freqtrade.configuration.configuration - INFO - Parameter -i/--timeframe detected ... Using timeframe: 1h ...
+2026-12-02 13:39:13,931 - freqtrade.configuration.configuration - INFO - Parameter --timerange detected: 20250901-20260301 ...
+2026-12-02 13:39:13,931 - freqtrade.configuration.configuration - INFO - Using user-data directory: 
+C:\Users\Administrator\.t3\worktrees\trend-workbench\t3-43c18c71-bd559efd3a20caab\work\freqtrade-lab\user_data ...
+2026-12-02 13:39:13,931 - freqtrade.configuration.configuration - INFO - Using data directory: 
+C:\Users\Administrator\.t3\worktrees\trend-workbench\t3-43c18c71-bd559efd3a20caab\work\freqtrade-lab\user_data\data\binance ...
+2026-12-02 13:39:13,931 - freqtrade.configuration.configuration - INFO - Filter trades by timerange: 20250901-20260301
+2026-12-02 13:39:13,931 - freqtrade.configuration.configuration - INFO - Targeted Trade amount: 10
+2026-12-02 13:39:13,932 - freqtrade.configuration.configuration - INFO - Minimum Trade amount: 5
+2026-12-02 13:39:13,932 - freqtrade.exchange.check_exchange - INFO - Checking exchange...
+2026-12-02 13:39:13,936 - freqtrade.exchange.check_exchange - INFO - Exchange "binance" is officially supported by the Freqtrade development team.
+2026-12-02 13:39:13,936 - freqtrade.configuration.configuration - INFO - Using pairlist from configuration.
+2026-12-02 13:39:13,936 - freqtrade.configuration.config_validation - INFO - Validating configuration ...
+2026-12-02 13:39:13,938 - freqtrade.optimize.analysis.lookahead_helpers - INFO - Forced order_types to market orders.
+2026-12-02 13:39:13,938 - freqtrade.optimize.analysis.lookahead_helpers - INFO - Forced max_open_trades to -1 (same amount as there are pairs)
+2026-12-02 13:39:13,938 - freqtrade.optimize.analysis.lookahead_helpers - INFO - Dry run wallet was not set to 1 billion, pushing it up there just to avoid false positives
+2026-12-02 13:39:13,938 - freqtrade.optimize.analysis.lookahead_helpers - INFO - fixing stake_amount to 10k
+2026-12-02 13:39:13,949 - freqtrade.optimize.analysis.lookahead_helpers - INFO - Bias test of Adaptive3DRouterStrategy.py started.
+2026-12-02 13:39:13,950 - freqtrade.exchange.exchange - INFO - Instance is running with dry_run enabled
+2026-12-02 13:39:13,950 - freqtrade.exchange.exchange - INFO - Using CCXT 4.5.44
+2026-12-02 13:39:13,950 - freqtrade.exchange.exchange - INFO - Applying additional ccxt config: {'options': {'defaultType': 'swap'}, 'enableRateLimit': True, 'proxies': {'http': 
+'http://127.0.0.1:7890', 'https': 'http://127.0.0.1:7890'}}
+2026-12-02 13:39:13,954 - freqtrade.exchange.exchange - INFO - Applying additional ccxt config: {'options': {'defaultType': 'swap'}, 'enableRateLimit': True, 'proxies': {'http': 
+'http://127.0.0.1:7890', 'https': 'http://127.0.0.1:7890'}, 'aiohttp_proxy': 'http://127.0.0.1:7890'}
+2026-12-02 13:39:13,958 - freqtrade.exchange.exchange - INFO - Using Exchange "Binance"
+2026-12-02 13:39:15,632 - freqtrade.resolvers.exchange_resolver - INFO - Using resolved exchange 'Binance'...
+2026-12-02 13:39:15,634 - freqtrade.resolvers.iresolver - INFO - Using resolved strategy Adaptive3DRouterStrategy from 
+'C:\Users\Administrator\.t3\worktrees\trend-workbench\t3-43c18c71-bd559efd3a20caab\work\freqtrade-lab\user_data\strategies\Adaptive3DRouterStrategy.py'...
+2026-12-02 13:39:15,634 - freqtrade.strategy.hyper - INFO - Found no parameter file.
+2026-12-02 13:39:15,634 - freqtrade.resolvers.strategy_resolver - INFO - Override strategy 'timeframe' with value from the configuration: 1h.
+2026-12-02 13:39:15,634 - freqtrade.resolvers.strategy_resolver - INFO - Override strategy 'order_types' with value from the configuration: {'entry': 'market', 'exit': 'market', 'stoploss': 'market', 
+'stoploss_on_exchange': False}.
+2026-12-02 13:39:15,635 - freqtrade.resolvers.strategy_resolver - INFO - Override strategy 'stake_currency' with value from the configuration: USDT.
+2026-12-02 13:39:15,635 - freqtrade.resolvers.strategy_resolver - INFO - Override strategy 'stake_amount' with value from the configuration: 10000.
+2026-12-02 13:39:15,635 - freqtrade.resolvers.strategy_resolver - INFO - Override strategy 'unfilledtimeout' with value from the configuration: {'entry': 10, 'exit': 10, 'exit_timeout_count': 0, 
+'unit': 'minutes'}.
+2026-12-02 13:39:15,635 - freqtrade.resolvers.strategy_resolver - INFO - Override strategy 'max_open_trades' with value from the configuration: -1.
+2026-12-02 13:39:15,635 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using minimal_roi: {'0': 100.0}
+2026-12-02 13:39:15,635 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using timeframe: 1h
+2026-12-02 13:39:15,636 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using stoploss: -0.25
+2026-12-02 13:39:15,636 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using trailing_stop: False
+2026-12-02 13:39:15,636 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using trailing_stop_positive_offset: 0.0
+2026-12-02 13:39:15,636 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using trailing_only_offset_is_reached: False
+2026-12-02 13:39:15,636 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using use_custom_stoploss: True
+2026-12-02 13:39:15,636 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using process_only_new_candles: True
+2026-12-02 13:39:15,636 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using order_types: {'entry': 'market', 'exit': 'market', 'stoploss': 'market', 'stoploss_on_exchange': False}
+2026-12-02 13:39:15,636 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using order_time_in_force: {'entry': 'GTC', 'exit': 'GTC'}
+2026-12-02 13:39:15,637 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using stake_currency: USDT
+2026-12-02 13:39:15,637 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using stake_amount: 10000
+2026-12-02 13:39:15,637 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using startup_candle_count: 650
+2026-12-02 13:39:15,637 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using unfilledtimeout: {'entry': 10, 'exit': 10, 'exit_timeout_count': 0, 'unit': 'minutes'}
+2026-12-02 13:39:15,637 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using use_exit_signal: True
+2026-12-02 13:39:15,637 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using exit_profit_only: False
+2026-12-02 13:39:15,637 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using ignore_roi_if_entry_signal: False
+2026-12-02 13:39:15,637 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using exit_profit_offset: 0.0
+2026-12-02 13:39:15,638 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using disable_dataframe_checks: False
+2026-12-02 13:39:15,638 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using ignore_buying_expired_candle_after: 0
+2026-12-02 13:39:15,638 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using position_adjustment_enable: True
+2026-12-02 13:39:15,638 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using max_entry_position_adjustment: 0
+2026-12-02 13:39:15,638 - freqtrade.resolvers.strategy_resolver - INFO - Strategy using max_open_trades: -1
+2026-12-02 13:39:15,638 - freqtrade.configuration.config_validation - INFO - Validating configuration ...
+2026-12-02 13:39:15,642 - freqtrade.resolvers.iresolver - INFO - Using resolved pairlist StaticPairList from 'F:\codex_project\Freqtrade\freqtrade\freqtrade\plugins\pairlist\StaticPairList.py'...
+2026-12-02 13:39:15,646 - freqtrade.optimize.backtesting - INFO - Using fee 0.1200% from config.
+2026-12-02 13:39:15,647 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:15,690 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2026-03-01 00:00:00 (208 days).
+2026-12-02 13:39:15,781 - freqtrade.data.dataprovider - INFO - Loading data for FIL/USDT:USDT 4h from 2025-05-15 16:00:00 to 2026-03-01 00:00:00
+2026-12-02 13:39:17,671 - freqtrade.data.dataprovider - INFO - Loading data for INJ/USDT:USDT 4h from 2025-05-15 16:00:00 to 2026-03-01 00:00:00
+2026-12-02 13:39:19,651 - freqtrade.data.dataprovider - INFO - Loading data for WLD/USDT:USDT 4h from 2025-05-15 16:00:00 to 2026-03-01 00:00:00
+2026-12-02 13:39:30,256 - freqtrade.loggers.set_log_levels - INFO - Reducing verbosity for bias tester.
+2026-12-02 13:39:30,256 - freqtrade.optimize.analysis.lookahead - INFO - Found 32 trades, calculating 10 trades.
+2026-12-02 13:39:30,265 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:30,275 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-09-01 05:00:00 (27 days).
+2026-12-02 13:39:30,291 - freqtrade.data.dataprovider - INFO - Loading data for FIL/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-09-01 05:00:00
+2026-12-02 13:39:30,614 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:30,623 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-09-01 08:00:00 (27 days).
+2026-12-02 13:39:30,641 - freqtrade.data.dataprovider - INFO - Loading data for FIL/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-09-01 08:00:00
+2026-12-02 13:39:30,973 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:30,983 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-09-01 05:00:00 (27 days).
+2026-12-02 13:39:30,999 - freqtrade.data.dataprovider - INFO - Loading data for WLD/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-09-01 05:00:00
+2026-12-02 13:39:31,323 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:31,333 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-09-01 09:00:00 (27 days).
+2026-12-02 13:39:31,349 - freqtrade.data.dataprovider - INFO - Loading data for WLD/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-09-01 09:00:00
+2026-12-02 13:39:31,691 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:31,700 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-09-01 13:00:00 (27 days).
+2026-12-02 13:39:31,716 - freqtrade.data.dataprovider - INFO - Loading data for WLD/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-09-01 13:00:00
+2026-12-02 13:39:32,059 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:32,068 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-09-03 03:00:00 (29 days).
+2026-12-02 13:39:32,087 - freqtrade.data.dataprovider - INFO - Loading data for WLD/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-09-03 03:00:00
+2026-12-02 13:39:32,548 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:32,558 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-09-13 05:00:00 (39 days).
+2026-12-02 13:39:32,575 - freqtrade.data.dataprovider - INFO - Loading data for INJ/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-09-13 05:00:00
+2026-12-02 13:39:32,924 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:32,934 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-09-14 13:00:00 (40 days).
+2026-12-02 13:39:32,952 - freqtrade.data.dataprovider - INFO - Loading data for INJ/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-09-14 13:00:00
+2026-12-02 13:39:33,372 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:33,380 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-09-25 13:00:00 (51 days).
+2026-12-02 13:39:33,398 - freqtrade.data.dataprovider - INFO - Loading data for INJ/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-09-25 13:00:00
+2026-12-02 13:39:33,880 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:33,889 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-09-27 22:00:00 (54 days).
+2026-12-02 13:39:33,907 - freqtrade.data.dataprovider - INFO - Loading data for INJ/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-09-27 22:00:00
+2026-12-02 13:39:34,528 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:34,538 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-09-25 21:00:00 (51 days).
+2026-12-02 13:39:34,557 - freqtrade.data.dataprovider - INFO - Loading data for FIL/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-09-25 21:00:00
+2026-12-02 13:39:35,112 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:35,122 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-09-27 23:00:00 (54 days).
+2026-12-02 13:39:35,140 - freqtrade.data.dataprovider - INFO - Loading data for FIL/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-09-27 23:00:00
+2026-12-02 13:39:35,808 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:35,818 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-09-28 09:00:00 (54 days).
+2026-12-02 13:39:35,836 - freqtrade.data.dataprovider - INFO - Loading data for FIL/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-09-28 09:00:00
+2026-12-02 13:39:36,507 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:36,518 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-09-29 21:00:00 (55 days).
+2026-12-02 13:39:36,536 - freqtrade.data.dataprovider - INFO - Loading data for FIL/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-09-29 21:00:00
+2026-12-02 13:39:37,293 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:37,303 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-09-30 09:00:00 (56 days).
+2026-12-02 13:39:37,322 - freqtrade.data.dataprovider - INFO - Loading data for INJ/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-09-30 09:00:00
+2026-12-02 13:39:37,985 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:37,995 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-10-01 09:00:00 (57 days).
+2026-12-02 13:39:38,013 - freqtrade.data.dataprovider - INFO - Loading data for INJ/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-10-01 09:00:00
+2026-12-02 13:39:38,744 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:38,754 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-10-10 21:00:00 (66 days).
+2026-12-02 13:39:38,774 - freqtrade.data.dataprovider - INFO - Loading data for FIL/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-10-10 21:00:00
+2026-12-02 13:39:39,638 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:39,648 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-10-11 03:00:00 (67 days).
+2026-12-02 13:39:39,667 - freqtrade.data.dataprovider - INFO - Loading data for FIL/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-10-11 03:00:00
+2026-12-02 13:39:40,551 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:40,561 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-10-18 17:00:00 (74 days).
+2026-12-02 13:39:40,579 - freqtrade.data.dataprovider - INFO - Loading data for WLD/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-10-18 17:00:00
+2026-12-02 13:39:41,396 - freqtrade.exchange.exchange - WARNING - Using 2 calls to get OHLCV. This can result in slower operations for the bot. Please check if you really need 650 candles for your 
+strategy.
+2026-12-02 13:39:41,405 - freqtrade.optimize.backtesting - INFO - Loading data from 2025-08-04 22:00:00 up to 2025-10-21 15:00:00 (77 days).
+2026-12-02 13:39:41,425 - freqtrade.data.dataprovider - INFO - Loading data for WLD/USDT:USDT 4h from 2025-05-15 16:00:00 to 2025-10-21 15:00:00
+2026-12-02 13:39:42,399 - freqtrade.optimize.analysis.lookahead - INFO - Found targeted trade amount = 10 signals.
+2026-12-02 13:39:42,399 - freqtrade.loggers.set_log_levels - INFO - Restoring log verbosity.
+2026-12-02 13:39:42,400 - freqtrade.optimize.analysis.lookahead - INFO - Adaptive3DRouterStrategy: no bias detected
+2026-12-02 13:39:42,400 - freqtrade.optimize.analysis.lookahead_helpers - INFO - Checking look ahead bias via backtests of Adaptive3DRouterStrategy.py took 28 seconds.

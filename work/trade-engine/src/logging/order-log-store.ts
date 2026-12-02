@@ -67,6 +67,9 @@ export interface OrderLogInsertInput {
   strategyId: string;
   strategyCode?: string;
   coinArchetype?: string | null;
+  poolId?: string | null;
+  degradeTier?: string | null;
+  mtmDdPct?: number | null;
   direction: 'LONG' | 'SHORT';
   stage: OrderLogStage;
   finalGateStatus: string;
@@ -117,6 +120,8 @@ export interface OrderLogClosePatch {
   feeSource: string;
   fundingSource: string;
   closedAtMs: number;
+  exitDegradeTier?: string | null;
+  exitMtmDdPct?: number | null;
 }
 
 interface SlimOrderLogRow {
@@ -134,6 +139,11 @@ interface SlimOrderLogRow {
   strategy_id: string;
   strategy_code: string;
   coin_archetype: string | null;
+  pool_id?: string | null;
+  degrade_tier?: string | null;
+  mtm_dd_pct?: number | null;
+  exit_degrade_tier?: string | null;
+  exit_mtm_dd_pct?: number | null;
   direction: 'LONG' | 'SHORT';
   stage: OrderLogStage;
   final_gate_status: string;
@@ -171,7 +181,8 @@ interface FullOrderLogRow extends SlimOrderLogRow {
 }
 
 const SLIM_ORDER_LOG_COLUMNS = `id, schema_version, trace_id, scan_trace_id, decision_id, intent_id, client_order_id,
-  symbol, timeframe, closed_bar_time_ms, bar_close_time_ms, strategy_id, strategy_code, coin_archetype, direction,
+  symbol, timeframe, closed_bar_time_ms, bar_close_time_ms, strategy_id, strategy_code, coin_archetype,
+  pool_id, degrade_tier, mtm_dd_pct, exit_degrade_tier, exit_mtm_dd_pct, direction,
   stage, final_gate_status, reject_reason, exec_status, exit_reason, planned_entry, mark_price, avg_entry_price,
   planned_stop, planned_qty, filled_qty, risk_usd, slippage_vs_signal_bps, slippage_vs_mark_bps,
   bar_close_to_submit_ms, naked_ms, realized_pnl_usd, net_pnl_bps, git_commit, config_version, config_hash,
@@ -193,6 +204,11 @@ function toOrderLogSummary(row: SlimOrderLogRow): OrderLogSummaryView {
     strategyId: row.strategy_id,
     strategyCode: row.strategy_code,
     coinArchetype: row.coin_archetype,
+    poolId: row.pool_id ?? 'LEGACY',
+    degradeTier: row.degrade_tier ?? null,
+    mtmDdPct: row.mtm_dd_pct ?? null,
+    exitDegradeTier: row.exit_degrade_tier ?? null,
+    exitMtmDdPct: row.exit_mtm_dd_pct ?? null,
     direction: row.direction,
     stage: row.stage,
     finalGateStatus: row.final_gate_status,
@@ -239,12 +255,12 @@ export function insertOrderLog(db: Db, input: OrderLogInsertInput): number {
     `INSERT INTO order_logs (
       schema_version, trace_id, scan_trace_id, decision_id, intent_id, client_order_id,
       symbol, timeframe, closed_bar_time_ms, bar_close_time_ms, strategy_id, strategy_code,
-      coin_archetype, direction, stage, final_gate_status, reject_reason, exec_status,
+      coin_archetype, pool_id, degrade_tier, mtm_dd_pct, direction, stage, final_gate_status, reject_reason, exec_status,
       planned_entry, mark_price, planned_stop, planned_qty, risk_usd,
       git_commit, config_version, config_hash, anomaly_count, anomaly_flags_json,
       strategy_context_json, market_env_json, params_snapshot_json, runtime_env_json,
       execution_summary_json, created_at_ms, updated_at_ms
-    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [
       ORDER_LOG_SCHEMA_VERSION,
       input.traceId,
@@ -259,6 +275,9 @@ export function insertOrderLog(db: Db, input: OrderLogInsertInput): number {
       input.strategyId,
       input.strategyCode ?? strategyCodeOf(input.strategyId),
       nz(input.coinArchetype),
+      input.poolId ?? 'LEGACY',
+      nz(input.degradeTier),
+      nz(input.mtmDdPct),
       input.direction,
       input.stage,
       input.finalGateStatus,
@@ -417,6 +436,8 @@ export function updateOrderLogClosedByIntent(db: Db, intentId: number, patch: Or
             exit_reason = ?,
             realized_pnl_usd = ?,
             net_pnl_bps = ?,
+            exit_degrade_tier = ?,
+            exit_mtm_dd_pct = ?,
             anomaly_count = ?,
             anomaly_flags_json = ?,
             execution_summary_json = ?,
@@ -426,6 +447,8 @@ export function updateOrderLogClosedByIntent(db: Db, intentId: number, patch: Or
       patch.exitReason,
       patch.realizedPnlUsd,
       patch.netPnlBps,
+      nz(patch.exitDegradeTier),
+      nz(patch.exitMtmDdPct),
       mergedFlags.length,
       JSON.stringify(mergedFlags),
       JSON.stringify(sanitizeForLog(nextSummary)),

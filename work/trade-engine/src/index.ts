@@ -15,9 +15,11 @@ import {
   enabledSymbols,
   assertAiCredentials,
   assertBinanceCredentials,
+  computeDegradeConfigHash,
   type RuntimeConfig,
   type SymbolConfig,
 } from './config.ts';
+import { MtmRiskStore } from './risk/degrade-guard.ts';
 import { openDatabase, type Db } from './db/client.ts';
 import { migrate } from './db/migrations.ts';
 import * as ledger from './db/ledger.ts';
@@ -400,6 +402,8 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     baseUrl: config.binance.baseUrl,
     mode: config.mode,
     timeoutMs: config.binance.timeoutMs,
+    rateLimitSoftWeightPerMin: config.live.executionGuard?.rateLimitSoftWeightPerMin,
+    rateLimitHardWeightPerMin: config.live.executionGuard?.rateLimitHardWeightPerMin,
     logger: log,
   });
 
@@ -429,7 +433,15 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   // 平仓结算拿不到交易所权益时的兜底；绝不再回落到静态 accountEquityUsd。
   let lastKnownEquityUsd = config.live.accountEquityUsd;
 
-  const state = new LiveState({ db, config, logger: log });
+  const mtmStore = new MtmRiskStore(db, config.live.degradeGuard, config.live.accountEquityUsd);
+  mtmStore.hydrate(Date.now(), computeDegradeConfigHash(config.live));
+  const state = new LiveState({
+    db,
+    config,
+    logger: log,
+    mtmStore,
+    rateLimitProvider: () => broker.getRateLimitState?.() ?? { usedWeight1m: 0, state: 'OK' },
+  });
   const operationLock = new AsyncMutex();
 
   const alert = async (level: 'INFO' | 'WARN' | 'CRITICAL', title: string, detail: string) => {
@@ -672,6 +684,9 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   for (const item of symbols) {
     const margin = await broker.ensureIsolated(item.symbol);
     const leverage = await broker.ensureLeverage(item.symbol, config.live.leverage);
+    if (leverage.leverage !== config.live.leverage) {
+      throw new Error(`[boot] LEVERAGE_MISMATCH: ${item.symbol} 期望 ${config.live.leverage}×，实际 ${leverage.leverage}×`);
+    }
     log(`[boot] ${item.symbol} 逐仓(changed=${margin.changed}) 杠杆=${leverage.leverage}×`);
   }
 
@@ -1103,6 +1118,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
           log,
           alert,
           archetypeRegistry,
+          mtmStore,
         },
         barOpenMs,
       );

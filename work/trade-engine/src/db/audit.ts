@@ -46,6 +46,11 @@ export type EngineEventKind =
   | 'RESUMED'
   | 'KILLED'
   | 'UNLOCKED'
+  | 'RISK_TIER_CHANGED'
+  | 'MTM_SAMPLE_RECORDED'
+  | 'POOL_ARBITRATION'
+  | 'LEVERAGE_VERIFIED'
+  | 'MARGIN_INSUFFICIENT'
   | 'ERROR';
 
 export const ENGINE_EVENT_KINDS: readonly EngineEventKind[] = [
@@ -78,6 +83,11 @@ export const ENGINE_EVENT_KINDS: readonly EngineEventKind[] = [
   'RESUMED',
   'KILLED',
   'UNLOCKED',
+  'RISK_TIER_CHANGED',
+  'MTM_SAMPLE_RECORDED',
+  'POOL_ARBITRATION',
+  'LEVERAGE_VERIFIED',
+  'MARGIN_INSUFFICIENT',
   'ERROR',
 ];
 

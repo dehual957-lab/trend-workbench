@@ -133,6 +133,15 @@ export interface ExecuteRequest {
   strategyId?: string | null;
   coinArchetype?: string | null;
   maxHoldExitAtMs?: number | null;
+  /** 逻辑双池与深尾 MTM 降档留痕元数据（可选，向后兼容） */
+  poolId?: string;
+  entryDegradeTier?: string | null;
+  entryMtmDdPct?: number | null;
+  /** 本单期望逐仓杠杆（1 或 2）；为 2 时下单前强制 ensureLeverage 且成交后校验强平安全距离 */
+  leverage?: 1 | 2;
+  maxSlotNotionalPct?: number | null;
+  /** 2× 逐仓强平距离安全倍数（默认 2.0：|liq - entry| >= 2 * |stop - entry|） */
+  liquidationSafetyMultiple?: number;
 }
 
 export type ExecuteStatus =
@@ -268,6 +277,44 @@ export class ExecutionEngine {
       };
     }
 
+    // 2× 逐仓安全硬约束：落库前同步校验交易所杠杆，不等或不成功则绝不落 intent、绝不下单
+    if (request.leverage !== undefined && request.leverage > 1) {
+      try {
+        const levCheck = await this.broker.ensureLeverage(request.symbol, request.leverage);
+        if (levCheck.leverage !== request.leverage) {
+          const msg = `LEVERAGE_MISMATCH: ${request.symbol} 期望 ${request.leverage}×，实际 ${levCheck.leverage}×`;
+          errors.push(msg);
+          return {
+            status: 'FAILED',
+            intentId: null,
+            clientOrderId: cid,
+            filledQty: 0,
+            avgEntryPrice: null,
+            stopLossOrderId: null,
+            tpOrders: [],
+            nakedMs: 0,
+            errors,
+            detail: msg,
+          };
+        }
+      } catch (error) {
+        const msg = `LEVERAGE_MISMATCH: ${(error as Error).message}`;
+        errors.push(msg);
+        return {
+          status: 'FAILED',
+          intentId: null,
+          clientOrderId: cid,
+          filledQty: 0,
+          avgEntryPrice: null,
+          stopLossOrderId: null,
+          tpOrders: [],
+          nakedMs: 0,
+          errors,
+          detail: msg,
+        };
+      }
+    }
+
     const intentId = this.writeAheadIntent(request, cid);
     if (intentId === null) {
       return {
@@ -353,6 +400,56 @@ export class ExecutionEngine {
         errors,
         detail: closed ? '止损挂不上，已市价 reduceOnly 紧急平仓' : '止损挂不上且紧急平仓也失败（需人工介入）',
       };
+    }
+
+    // 2× 逐仓成交后强平距离安全核验（fail-closed：若强平价缺失/方向错/距离不足 2×止损距离，立即撤保护并紧急平仓）
+    if (request.leverage !== undefined && request.leverage > 1) {
+      const safetyMult = request.liquidationSafetyMultiple ?? 2.0;
+      const stopDist = Math.abs(avgPrice - request.stopPrice);
+      let liqOk = false;
+      let liqDetail = '';
+      try {
+        const positions = await this.broker.getPositions(request.symbol);
+        const pos = positions.find((p) => p.symbol === request.symbol && Math.abs(p.positionAmt) > 0);
+        const liqPx = pos?.liquidationPrice ?? null;
+        if (liqPx === null || !Number.isFinite(liqPx) || liqPx <= 0) {
+          liqDetail = `LIQUIDATION_TOO_CLOSE: ${request.symbol} 2× 持仓未返回有效 liquidationPrice`;
+        } else {
+          const validSide = request.direction === 'LONG' ? liqPx < avgPrice : liqPx > avgPrice;
+          const liqDist = Math.abs(liqPx - avgPrice);
+          if (!validSide || liqDist < safetyMult * stopDist) {
+            liqDetail = `LIQUIDATION_TOO_CLOSE: ${request.symbol} liq=${liqPx} entry=${avgPrice} liqDist=${liqDist.toFixed(4)} < ${safetyMult}×stopDist(${stopDist.toFixed(4)})`;
+          } else {
+            liqOk = true;
+          }
+        }
+      } catch (error) {
+        liqDetail = `LIQUIDATION_TOO_CLOSE: 查询强平价失败 ${(error as Error).message}`;
+      }
+
+      if (!liqOk) {
+        errors.push(liqDetail);
+        await this.alert('CRITICAL', `2× 强平安全距离不足，已触发紧急平仓 ${request.symbol}`, liqDetail);
+        try {
+          await this.broker.cancelAllOpenOrders(request.symbol);
+        } catch {
+          /* 撤单失败不阻塞紧急平仓 */
+        }
+        const closed = await this.emergencyClose(intentId, request, cid, filledQty, avgPrice, errors);
+        return {
+          status: closed ? 'EMERGENCY_CLOSED' : 'FAILED',
+          intentId,
+          clientOrderId: cid,
+          filledQty,
+          avgEntryPrice: avgPrice,
+          stopLossOrderId: null,
+          stopLossAttempts: protection.stopLossAttempts,
+          tpOrders: protection.tpOrders,
+          nakedMs,
+          errors,
+          detail: liqDetail,
+        };
+      }
     }
 
     updateIntent(this.db, intentId, { state: 'EXIT_PROTECTED' }, this.clock());
@@ -554,6 +651,11 @@ export class ExecutionEngine {
         strategyId: request.strategyId ?? null,
         coinArchetype: request.coinArchetype ?? null,
         maxHoldExitAtMs: request.maxHoldExitAtMs ?? null,
+        poolId: request.poolId ?? 'LEGACY',
+        entryDegradeTier: request.entryDegradeTier ?? null,
+        entryMtmDdPct: request.entryMtmDdPct ?? null,
+        leverage: request.leverage ?? 1,
+        maxSlotNotionalPct: request.maxSlotNotionalPct ?? null,
         state: 'PENDING_SUBMIT',
         nowMs,
       });

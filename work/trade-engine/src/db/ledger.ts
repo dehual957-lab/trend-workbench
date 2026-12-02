@@ -61,6 +61,9 @@ export interface DecisionInsert {
   rejectReason?: string | null;
   strategyId?: string | null;
   coinArchetype?: string | null;
+  poolId?: string | null;
+  degradeTier?: string | null;
+  mtmDdPct?: number | null;
   createdAtMs: number;
 }
 
@@ -93,6 +96,9 @@ export interface DecisionRow {
   reject_reason: string | null;
   strategy_id?: string | null;
   coin_archetype?: string | null;
+  pool_id?: string | null;
+  degrade_tier?: string | null;
+  mtm_dd_pct?: number | null;
   label_source: string | null;
   net_pnl_bps: number | null;
   max_favorable_excursion_bps: number | null;
@@ -116,8 +122,9 @@ export function insertDecision(db: Db, input: DecisionInsert): { id: number; dup
       (decision_hash, trace_id, symbol, timeframe, closed_bar_time_ms, model_id, prompt_version, latency_ms,
        prompt_tokens, completion_tokens, plan_direction, plan_entry_mid, plan_stop_loss, plan_tp1, plan_tp2,
        input_snapshot_json, raw_response_text, ai_action, ai_confidence, ai_size_multiplier, ai_tp_mode,
-       ai_risk_flags_json, ai_reasoning, final_gate_status, reject_reason, strategy_id, coin_archetype, created_at_ms)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       ai_risk_flags_json, ai_reasoning, final_gate_status, reject_reason, strategy_id, coin_archetype,
+       pool_id, degrade_tier, mtm_dd_pct, created_at_ms)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [
       hash,
       nz(input.traceId),
@@ -146,6 +153,9 @@ export function insertDecision(db: Db, input: DecisionInsert): { id: number; dup
       nz(input.rejectReason),
       nz(input.strategyId),
       nz(input.coinArchetype),
+      nz(input.poolId),
+      nz(input.degradeTier),
+      nz(input.mtmDdPct),
       input.createdAtMs,
     ],
   );
@@ -208,6 +218,11 @@ export interface IntentInsert {
   strategyId?: string | null;
   coinArchetype?: string | null;
   maxHoldExitAtMs?: number | null;
+  poolId?: string;
+  entryDegradeTier?: string | null;
+  entryMtmDdPct?: number | null;
+  leverage?: number;
+  maxSlotNotionalPct?: number | null;
   state: IntentState;
   nowMs: number;
 }
@@ -230,6 +245,11 @@ export interface IntentRow {
   strategy_id?: string | null;
   coin_archetype?: string | null;
   max_hold_exit_at_ms?: number | null;
+  pool_id?: string;
+  entry_degrade_tier?: string | null;
+  entry_mtm_dd_pct?: number | null;
+  leverage?: number;
+  max_slot_notional_pct?: number | null;
   planned_tp1: number;
   planned_tp2: number | null;
   risk_usd: number;
@@ -248,8 +268,10 @@ export function insertIntent(db: Db, input: IntentInsert): number | null {
   const result = db.run(
     `INSERT INTO trade_intents
       (decision_id, mode, client_order_id, symbol, side, planned_entry, planned_qty, net_filled_qty,
-       avg_entry_price, planned_stop, initial_stop, divergence_trim_done, stop_driver, strategy_id, coin_archetype, max_hold_exit_at_ms, planned_tp1, planned_tp2, risk_usd, state, created_at_ms, updated_at_ms)
-     VALUES (?,?,?,?,?,?,?,0,NULL,?,?,0,?,?,?,?,?,?,?,?,?,?)`,
+       avg_entry_price, planned_stop, initial_stop, divergence_trim_done, stop_driver, strategy_id, coin_archetype,
+       max_hold_exit_at_ms, pool_id, entry_degrade_tier, entry_mtm_dd_pct, leverage, max_slot_notional_pct,
+       planned_tp1, planned_tp2, risk_usd, state, created_at_ms, updated_at_ms)
+     VALUES (?,?,?,?,?,?,?,0,NULL,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [
       input.decisionId,
       input.mode,
@@ -264,6 +286,11 @@ export function insertIntent(db: Db, input: IntentInsert): number | null {
       nz(input.strategyId),
       nz(input.coinArchetype),
       nz(input.maxHoldExitAtMs),
+      input.poolId ?? 'LEGACY',
+      nz(input.entryDegradeTier),
+      nz(input.entryMtmDdPct),
+      input.leverage ?? 1,
+      nz(input.maxSlotNotionalPct),
       input.plannedTp1,
       nz(input.plannedTp2),
       input.riskUsd,
@@ -324,6 +351,36 @@ export function openIntents(db: Db): IntentRow[] {
   return db.all<IntentRow>(
     `SELECT * FROM trade_intents WHERE state IN ('PENDING_SUBMIT','ENTRY_FILLED','EXIT_PROTECTED','ERROR_RECONCILE') ORDER BY id ASC`,
   );
+}
+
+/** 按逻辑池聚合当前活跃意图（含 PENDING_SUBMIT，防止并发重复占槽）。 */
+export function openIntentsByPool(db: Db): Map<string, IntentRow[]> {
+  const map = new Map<string, IntentRow[]>();
+  for (const row of openIntents(db)) {
+    const pid = row.pool_id ?? 'LEGACY';
+    const list = map.get(pid);
+    if (list) list.push(row);
+    else map.set(pid, [row]);
+  }
+  return map;
+}
+
+/** 保守计算单条意图占用的名义价值（取计划名义与已成交名义的较大值，PENDING_SUBMIT 亦计入）。 */
+export function intentNotionalUsd(row: IntentRow): number {
+  const planned = Math.abs(row.planned_qty) * Math.max(0, row.planned_entry);
+  const filledPx = row.avg_entry_price ?? row.planned_entry;
+  const filled = Math.abs(row.net_filled_qty) * Math.max(0, filledPx);
+  return Math.max(planned, filled);
+}
+
+/** 计算单条活跃意图当前暴露到止损的开放风险（USD）。 */
+export function intentOpenRiskUsd(row: IntentRow): number {
+  const qty = Math.max(Math.abs(row.net_filled_qty), Math.abs(row.planned_qty));
+  const entry = row.avg_entry_price ?? row.planned_entry;
+  const stopDist = Math.abs(entry - row.planned_stop);
+  const derived = qty * stopDist;
+  if (Number.isFinite(derived) && derived > 0) return derived;
+  return Math.max(0, row.risk_usd);
 }
 
 export function allIntents(db: Db): IntentRow[] {

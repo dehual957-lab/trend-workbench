@@ -49,6 +49,129 @@ export interface BinanceFuturesOptions {
   readRetryBaseDelayMs?: number;
   /** 测试用：可注入的 sleep，默认 setTimeout。 */
   sleepImpl?: (ms: number) => Promise<void>;
+  /** 全局每分钟权重软/硬上限（默认 1800 / 2100，预留 300 给订单写） */
+  rateLimitSoftWeightPerMin?: number;
+  rateLimitHardWeightPerMin?: number;
+}
+
+/**
+ * Binance Futures 全局请求权重滑动窗口调度器：
+ *   - 软上限（默认 1800/min）：平滑退避让出权重；
+ *   - 硬上限（默认 2100/min）：仅放行订单写操作（POST/DELETE），拦截非关键市场只读，保护 2400/min 红线；
+ *   - HTTP 418：立即切换 BANNED 状态，禁止后续非紧急读请求继续轰炸。
+ */
+export class BinanceRequestScheduler {
+  private readonly entries: Array<{ atMs: number; weight: number }> = [];
+  private readonly softCap: number;
+  private readonly hardCap: number;
+  private serverReportedWeight = 0;
+  private serverReportedAtMs = 0;
+  private bannedUntilMs = 0;
+
+  constructor(options: { softCap?: number; hardCap?: number } = {}) {
+    this.softCap = options.softCap ?? 1800;
+    this.hardCap = options.hardCap ?? 2100;
+  }
+
+  private prune(nowMs: number): void {
+    const cutoff = nowMs - 60_000;
+    while (this.entries.length > 0 && this.entries[0]!.atMs < cutoff) {
+      this.entries.shift();
+    }
+  }
+
+  currentUsedWeight(nowMs: number): number {
+    this.prune(nowMs);
+    let localSum = 0;
+    for (const item of this.entries) localSum += item.weight;
+    const serverValid = nowMs - this.serverReportedAtMs <= 60_000 ? this.serverReportedWeight : 0;
+    return Math.max(localSum, serverValid);
+  }
+
+  state(nowMs: number): { usedWeight1m: number; state: 'OK' | 'THROTTLED' | 'BANNED' } {
+    const used = this.currentUsedWeight(nowMs);
+    if (nowMs < this.bannedUntilMs) return { usedWeight1m: used, state: 'BANNED' };
+    if (used >= this.softCap) return { usedWeight1m: used, state: 'THROTTLED' };
+    return { usedWeight1m: used, state: 'OK' };
+  }
+
+  checkBeforeSend(
+    nowMs: number,
+    weight: number,
+    isWrite: boolean,
+    isSafetyRead = false,
+  ): { ok: boolean; delayMs: number; reason?: string } {
+    if (nowMs < this.bannedUntilMs && !isWrite) {
+      return { ok: false, delayMs: 0, reason: 'HTTP_418_BANNED' };
+    }
+    const used = this.currentUsedWeight(nowMs);
+    if (!isWrite && !isSafetyRead && used + weight > this.hardCap) {
+      return { ok: false, delayMs: 0, reason: `WEIGHT_HARD_CAP(${used}+${weight}>${this.hardCap})` };
+    }
+    if (!isWrite && !isSafetyRead && used + weight > this.softCap) {
+      return { ok: true, delayMs: 250 };
+    }
+    return { ok: true, delayMs: 0 };
+  }
+
+  recordRequest(nowMs: number, weight: number): void {
+    this.prune(nowMs);
+    this.entries.push({ atMs: nowMs, weight });
+  }
+
+  recordServerWeight(nowMs: number, usedWeight1m: number): void {
+    if (Number.isFinite(usedWeight1m) && usedWeight1m >= 0) {
+      this.serverReportedWeight = usedWeight1m;
+      this.serverReportedAtMs = nowMs;
+    }
+  }
+
+  markBanned(nowMs: number, durationMs = 120_000): void {
+    this.bannedUntilMs = Math.max(this.bannedUntilMs, nowMs + durationMs);
+  }
+}
+
+export function isSafetyReadEndpoint(
+  method: 'GET' | 'POST' | 'DELETE',
+  path: string,
+  params: Record<string, ParamValue> = {},
+): boolean {
+  if (method !== 'GET') return false;
+  if (path.endsWith('/klines')) {
+    const limit = Number(params.limit ?? 500);
+    return Number.isFinite(limit) && limit > 0 && limit <= 5;
+  }
+  return (
+    path.endsWith('/account') ||
+    path.endsWith('/positionRisk') ||
+    path.endsWith('/openOrders') ||
+    path.endsWith('/openAlgoOrders') ||
+    path.endsWith('/order') ||
+    path.endsWith('/algoOrder') ||
+    path.endsWith('/time') ||
+    path.endsWith('/ping')
+  );
+}
+
+export function estimateEndpointWeight(
+  method: 'GET' | 'POST' | 'DELETE',
+  path: string,
+  params: Record<string, ParamValue>,
+): number {
+  if (method !== 'GET') return 1;
+  if (path.endsWith('/klines')) {
+    const limit = Number(params.limit ?? 500);
+    if (limit >= 1000) return 10;
+    if (limit >= 500) return 5;
+    if (limit >= 100) return 2;
+    return 1;
+  }
+  if (path.endsWith('/premiumIndex')) return params.symbol ? 1 : 10;
+  if (path.endsWith('/ticker/bookTicker')) return params.symbol ? 2 : 5;
+  if (path.endsWith('/openOrders') || path.endsWith('/openAlgoOrders')) return params.symbol ? 1 : 40;
+  if (path.endsWith('/positionRisk') || path.endsWith('/account')) return 5;
+  if (path.endsWith('/exchangeInfo')) return 1;
+  return 1;
 }
 
 export interface RawSymbolInfo {
@@ -153,6 +276,7 @@ export class BinanceFuturesBroker implements BrokerAdapter {
   private readonly readRetryAttempts: number;
   private readonly readRetryBaseDelayMs: number;
   private readonly sleepImpl: (ms: number) => Promise<void>;
+  private readonly scheduler: BinanceRequestScheduler;
   private timeOffsetMs = 0;
 
   constructor(options: BinanceFuturesOptions) {
@@ -172,6 +296,14 @@ export class BinanceFuturesBroker implements BrokerAdapter {
     this.readRetryAttempts = Math.max(1, Math.trunc(options.readRetryAttempts ?? 3));
     this.readRetryBaseDelayMs = Math.max(0, options.readRetryBaseDelayMs ?? 200);
     this.sleepImpl = options.sleepImpl ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.scheduler = new BinanceRequestScheduler({
+      softCap: options.rateLimitSoftWeightPerMin ?? 1800,
+      hardCap: options.rateLimitHardWeightPerMin ?? 2100,
+    });
+  }
+
+  getRateLimitState(): { usedWeight1m: number; state: 'OK' | 'THROTTLED' | 'BANNED' } {
+    return this.scheduler.state(this.now());
   }
 
   get baseHost(): string {
@@ -283,6 +415,23 @@ export class BinanceFuturesBroker implements BrokerAdapter {
     const url = `${base}${path}${query ? `?${query}` : ''}`;
     const headers: Record<string, string> = { 'X-MBX-APIKEY': this.apiKey };
 
+    const weight = estimateEndpointWeight(method, path, params);
+    const isWrite = method !== 'GET';
+    const isSafetyRead = isSafetyReadEndpoint(method, path, params);
+    const budget = this.scheduler.checkBeforeSend(this.now(), weight, isWrite, isSafetyRead);
+    if (!budget.ok) {
+      throw new BrokerError({
+        kind: 'RATE_LIMIT',
+        httpStatus: 429,
+        message: `本地权重限流拦截 ${method} ${path}: ${budget.reason ?? 'THROTTLED'}`,
+        isUnknownOutcome: false,
+      });
+    }
+    if (budget.delayMs > 0) {
+      await this.sleepImpl(budget.delayMs);
+    }
+    this.scheduler.recordRequest(this.now(), weight);
+
     let response: Response;
     try {
       response = await this.fetchImpl(url, {
@@ -295,12 +444,25 @@ export class BinanceFuturesBroker implements BrokerAdapter {
     }
 
     const usedWeight = response.headers.get('x-mbx-used-weight-1m');
-    if (usedWeight && Number(usedWeight) >= 900) {
-      this.logger(`[binance] 权重告警 X-MBX-USED-WEIGHT-1M=${usedWeight}`);
+    if (usedWeight) {
+      const parsedWeight = Number(usedWeight);
+      // bookTicker 的官方 weight header 已知可能失真，仅在非 bookTicker 端点采信服务端上报值
+      if (!path.endsWith('/ticker/bookTicker') && Number.isFinite(parsedWeight)) {
+        this.scheduler.recordServerWeight(this.now(), parsedWeight);
+      }
+      if (parsedWeight >= 900) {
+        this.logger(`[binance] 权重告警 X-MBX-USED-WEIGHT-1M=${usedWeight}`);
+      }
     }
 
     const text = await response.text().catch(() => '');
-    if (!response.ok) throw this.mapHttpError(response.status, text);
+    if (!response.ok) {
+      if (response.status === 418) {
+        const retryAfterSec = Number(response.headers.get('retry-after') ?? '120');
+        this.scheduler.markBanned(this.now(), Math.max(60_000, (Number.isFinite(retryAfterSec) ? retryAfterSec : 120) * 1000));
+      }
+      throw this.mapHttpError(response.status, text);
+    }
     if (!text) return undefined as T;
     try {
       return JSON.parse(text) as T;
@@ -484,6 +646,23 @@ export class BinanceFuturesBroker implements BrokerAdapter {
     };
   }
 
+  /** 批量拉取全市场最优挂单（5 权重替代 40×2=80 权重）。 */
+  async getAllBookTickers(): Promise<Map<string, BookTicker>> {
+    const rows = await this.request<Array<Record<string, unknown>>>('GET', '/fapi/v1/ticker/bookTicker', {});
+    const map = new Map<string, BookTicker>();
+    for (const raw of Array.isArray(rows) ? rows : []) {
+      const symbol = String(raw.symbol ?? '');
+      if (!symbol) continue;
+      map.set(symbol, {
+        symbol,
+        bidPrice: num(raw.bidPrice),
+        askPrice: num(raw.askPrice),
+        timeMs: num(raw.time, this.now()),
+      });
+    }
+    return map;
+  }
+
   async getPremiumIndex(symbol: string): Promise<PremiumIndex> {
     const raw = await this.request<Record<string, unknown>>('GET', '/fapi/v1/premiumIndex', { symbol });
     const next = raw.nextFundingTime === undefined ? null : num(raw.nextFundingTime);
@@ -493,6 +672,24 @@ export class BinanceFuturesBroker implements BrokerAdapter {
       fundingRate8h: num(raw.lastFundingRate),
       nextFundingTimeMs: next && next > 0 ? next : null,
     };
+  }
+
+  /** 批量拉取全市场标记价与资金费率（10 权重替代 40×1=40 权重）。 */
+  async getAllPremiumIndices(): Promise<Map<string, PremiumIndex>> {
+    const rows = await this.request<Array<Record<string, unknown>>>('GET', '/fapi/v1/premiumIndex', {});
+    const map = new Map<string, PremiumIndex>();
+    for (const raw of Array.isArray(rows) ? rows : []) {
+      const symbol = String(raw.symbol ?? '');
+      if (!symbol) continue;
+      const next = raw.nextFundingTime === undefined ? null : num(raw.nextFundingTime);
+      map.set(symbol, {
+        symbol,
+        markPrice: num(raw.markPrice),
+        fundingRate8h: num(raw.lastFundingRate),
+        nextFundingTimeMs: next && next > 0 ? next : null,
+      });
+    }
+    return map;
   }
 
   // ── 成交与资金流水（结算回填）─────────────────────────────────────────
@@ -576,9 +773,24 @@ export class BinanceFuturesBroker implements BrokerAdapter {
   }
 
   async ensureLeverage(symbol: string, leverage: number): Promise<{ changed: boolean; leverage: number }> {
+    if (leverage !== 1 && leverage !== 2) {
+      throw new BrokerError({
+        kind: 'EXCHANGE',
+        message: `LEVERAGE_MISMATCH: ${symbol} 仅允许 1× 或 2× 逐仓，拒绝设置 ${leverage}×`,
+        isUnknownOutcome: false,
+      });
+    }
     try {
       const raw = await this.request<{ leverage: number }>('POST', '/fapi/v1/leverage', { symbol, leverage }, { signed: true });
-      return { changed: num(raw?.leverage, leverage) !== leverage, leverage: num(raw?.leverage, leverage) };
+      const actual = num(raw?.leverage, NaN);
+      if (!Number.isFinite(actual) || actual !== leverage) {
+        throw new BrokerError({
+          kind: 'EXCHANGE',
+          message: `LEVERAGE_MISMATCH: ${symbol} 请求设置 ${leverage}×，交易所实际返回 ${String(raw?.leverage)}`,
+          isUnknownOutcome: false,
+        });
+      }
+      return { changed: false, leverage: actual };
     } catch (error) {
       if (error instanceof BrokerError && error.code === -4028) {
         throw new BrokerError({

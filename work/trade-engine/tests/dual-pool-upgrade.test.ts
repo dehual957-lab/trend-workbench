@@ -24,7 +24,7 @@ import {
 import { RiskLedger } from '../src/risk/guard.ts';
 import { MtmRiskStore } from '../src/risk/degrade-guard.ts';
 import { PoolArbitrator } from '../src/risk/pool-arbiter.ts';
-import { BinanceRequestScheduler, estimateEndpointWeight } from '../src/brokers/binance-futures.ts';
+import { BinanceFuturesBroker, BinanceRequestScheduler, estimateEndpointWeight } from '../src/brokers/binance-futures.ts';
 import { ExecutionEngine } from '../src/execution/engine.ts';
 import type { BrokerAdapter, ExchangeSymbolFilters, OrderSnapshot, PositionSnapshot } from '../src/brokers/types.ts';
 
@@ -486,6 +486,38 @@ test('BinanceRequestScheduler：权重估算精确、硬顶拦读保写、418 �
   assert.equal(sched.checkBeforeSend(now + 3000, 1, false, false).ok, false);
   assert.equal(sched.checkBeforeSend(now + 3000, 1, false, true).ok, false);
   assert.equal(sched.checkBeforeSend(now + 3000, 1, true, false).ok, true);
+});
+
+test('ensureIsolated：有在途挂单触发 -4067 时实查逐仓状态（ISOLATED 放行 / CROSS 拒绝）', async () => {
+  function makeBroker(marginType: 'isolated' | 'cross'): BinanceFuturesBroker {
+    return new BinanceFuturesBroker({
+      apiKey: 'k',
+      apiSecret: 's',
+      baseUrl: 'http://127.0.0.1:1',
+      mode: 'PAPER',
+      fetchImpl: (async (input: string | URL) => {
+        const url = String(input);
+        if (url.includes('/fapi/v1/marginType')) {
+          return new Response(
+            JSON.stringify({ code: -4067, msg: 'Position side cannot be changed if there exists open orders.' }),
+            { status: 400 },
+          );
+        }
+        if (url.includes('/fapi/v2/positionRisk')) {
+          return new Response(
+            JSON.stringify([{ symbol: '1000SHIBUSDT', positionAmt: '-22277', marginType, leverage: '1' }]),
+            { status: 200 },
+          );
+        }
+        return new Response('{}', { status: 200 });
+      }) as typeof fetch,
+    });
+  }
+
+  const ok = await makeBroker('isolated').ensureIsolated('1000SHIBUSDT');
+  assert.equal(ok.changed, false);
+
+  await assert.rejects(() => makeBroker('cross').ensureIsolated('1000SHIBUSDT'), /Position side cannot be changed/);
 });
 
 test('ExecutionEngine 2× 安全防线：杠杆不匹配不落 intent；强平距离 < 2× 止损立即紧急平仓；达标则落 pool_id & leverage', async () => {

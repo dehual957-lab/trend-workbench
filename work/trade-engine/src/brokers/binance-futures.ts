@@ -768,6 +768,15 @@ export class BinanceFuturesBroker implements BrokerAdapter {
     } catch (error) {
       // -4046: No need to change margin type（已经是逐仓）
       if (error instanceof BrokerError && error.code === -4046) return { changed: false };
+      // -4067 / -4048: 标的存在在途挂单或持仓时，Binance 会在判定 -4046 前先拒绝 marginType 变更请求；
+      // 必须实查 /fapi/v2/positionRisk 确认当前确为 ISOLATED 才幂等放行，若是 CROSS 仍 fail-closed 抛出原异常。
+      if (error instanceof BrokerError && (error.code === -4067 || error.code === -4048)) {
+        const rows = await this.getPositions(symbol);
+        const target = rows.find((row) => row.symbol === symbol);
+        if (target && String(target.marginType ?? '').toUpperCase() === 'ISOLATED') {
+          return { changed: false };
+        }
+      }
       throw error;
     }
   }

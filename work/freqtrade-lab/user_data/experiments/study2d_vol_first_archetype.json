@@ -1,0 +1,1294 @@
+{
+  "dist_old": {
+    "C_HIGHVOL_BETA": 12,
+    "A_MAJOR_TREND": 8,
+    "B_TREND_ALT": 8,
+    "D_MEAN_REVERT": 20
+  },
+  "dist_new": {
+    "C_HIGHVOL_BETA": 22,
+    "A_MAJOR_TREND": 8,
+    "B_TREND_ALT": 11,
+    "D_MEAN_REVERT": 7
+  },
+  "results": {
+    "V2_LIVE16_VOLFIRST_3S": {
+      "strategy": "Adaptive3DRouterStrategy",
+      "timerange": "20231204-20261130",
+      "initial_wallet": 600.0,
+      "final_balance": 1067.94,
+      "total_profit_usd": 467.94,
+      "total_profit_pct": 77.99,
+      "cagr_pct": 21.27,
+      "max_dd_pct": 13.27,
+      "sharpe_ann": 1.077,
+      "sortino_ann": 2.586,
+      "calmar": 1.603,
+      "trades": 512,
+      "win_rate_pct": 30.27,
+      "profit_factor": 1.316,
+      "long_trades": 227,
+      "short_trades": 285,
+      "long_profit_usd": 133.1,
+      "short_profit_usd": 334.84,
+      "liquidations": 0,
+      "ex_top5_usd": 177.34,
+      "ex_top10_usd": -58.03,
+      "top10_share_pct": 112.4,
+      "dsr_n10": 0.6299,
+      "dsr_n50": 0.3178,
+      "skew": 4.802,
+      "kurt": 37.541,
+      "kelly_full_pct": 5.96,
+      "kelly_quarter_pct": 1.49,
+      "yearly_return_pct": {
+        "2023": 5.55,
+        "2024": 18.27,
+        "2025": 11.97,
+        "2026": 42.2
+      },
+      "tag_stats": {
+        "C4_BULL_L": {
+          "trades": 28,
+          "wins": 6,
+          "pnl": -30.17,
+          "win_rate_pct": 21.4
+        },
+        "C1_BULL_L": {
+          "trades": 63,
+          "wins": 11,
+          "pnl": -64.39,
+          "win_rate_pct": 17.5
+        },
+        "P1_BULL_L": {
+          "trades": 22,
+          "wins": 10,
+          "pnl": 6.73,
+          "win_rate_pct": 45.5
+        },
+        "P1_SIDEWAYS_S": {
+          "trades": 51,
+          "wins": 13,
+          "pnl": 4.85,
+          "win_rate_pct": 25.5
+        },
+        "C4_SIDEWAYS_S": {
+          "trades": 74,
+          "wins": 23,
+          "pnl": 176.59,
+          "win_rate_pct": 31.1
+        },
+        "C1_SIDEWAYS_L": {
+          "trades": 44,
+          "wins": 16,
+          "pnl": 103.63,
+          "win_rate_pct": 36.4
+        },
+        "C1_SIDEWAYS_S": {
+          "trades": 39,
+          "wins": 16,
+          "pnl": 6.13,
+          "win_rate_pct": 41.0
+        },
+        "C4_SIDEWAYS_L": {
+          "trades": 25,
+          "wins": 10,
+          "pnl": 171.4,
+          "win_rate_pct": 40.0
+        },
+        "P1_BULL_S": {
+          "trades": 18,
+          "wins": 4,
+          "pnl": -31.28,
+          "win_rate_pct": 22.2
+        },
+        "C1_BULL_S": {
+          "trades": 27,
+          "wins": 11,
+          "pnl": 82.89,
+          "win_rate_pct": 40.7
+        },
+        "C4_BULL_S": {
+          "trades": 25,
+          "wins": 9,
+          "pnl": 121.25,
+          "win_rate_pct": 36.0
+        },
+        "P1_BEAR_S": {
+          "trades": 20,
+          "wins": 5,
+          "pnl": -17.02,
+          "win_rate_pct": 25.0
+        },
+        "C4_BEAR_S": {
+          "trades": 21,
+          "wins": 7,
+          "pnl": 3.99,
+          "win_rate_pct": 33.3
+        },
+        "C1_BEAR_L": {
+          "trades": 6,
+          "wins": 2,
+          "pnl": 11.54,
+          "win_rate_pct": 33.3
+        },
+        "P1_SIDEWAYS_L": {
+          "trades": 27,
+          "wins": 5,
+          "pnl": -67.55,
+          "win_rate_pct": 18.5
+        },
+        "P1_BEAR_L": {
+          "trades": 8,
+          "wins": 3,
+          "pnl": 18.21,
+          "win_rate_pct": 37.5
+        },
+        "C1_BEAR_S": {
+          "trades": 10,
+          "wins": 4,
+          "pnl": -12.56,
+          "win_rate_pct": 40.0
+        },
+        "C4_BEAR_L": {
+          "trades": 4,
+          "wins": 0,
+          "pnl": -16.32,
+          "win_rate_pct": 0.0
+        }
+      },
+      "name": "V2_LIVE16_VOLFIRST_3S",
+      "pairs_count": 16,
+      "fee_bps": 12.0,
+      "max_open_trades": 3,
+      "env_overrides": {
+        "FT_USE_FEATURE_CACHE": "1",
+        "FT_ROUTER_MODE": "ARCH_M2_CAUSAL",
+        "FT_SUB_STRATS": "C1,P1,C4",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600",
+        "FT_LEVERAGE": "1.0",
+        "FT_MAX_SAME_DIR": "2",
+        "FT_MAX_SLOT_NOTIONAL_PCT": "0.3"
+      },
+      "elapsed_s": 93.98
+    },
+    "V2_OOS24_VOLFIRST_3S": {
+      "strategy": "Adaptive3DRouterStrategy",
+      "timerange": "20231204-20261130",
+      "initial_wallet": 600.0,
+      "final_balance": 698.25,
+      "total_profit_usd": 98.25,
+      "total_profit_pct": 16.37,
+      "cagr_pct": 5.2,
+      "max_dd_pct": 41.31,
+      "sharpe_ann": 0.305,
+      "sortino_ann": 0.972,
+      "calmar": 0.126,
+      "trades": 584,
+      "win_rate_pct": 25.34,
+      "profit_factor": 1.053,
+      "long_trades": 262,
+      "short_trades": 322,
+      "long_profit_usd": -122.58,
+      "short_profit_usd": 220.82,
+      "liquidations": 0,
+      "ex_top5_usd": -334.4,
+      "ex_top10_usd": -582.28,
+      "top10_share_pct": 692.7,
+      "dsr_n10": 0.1314,
+      "dsr_n50": 0.0307,
+      "skew": 8.376,
+      "kurt": 101.828,
+      "kelly_full_pct": 0.75,
+      "kelly_quarter_pct": 0.19,
+      "yearly_return_pct": {
+        "2023": 2.44,
+        "2024": -8.77,
+        "2025": 12.44,
+        "2026": 10.27
+      },
+      "tag_stats": {
+        "C1_BULL_L": {
+          "trades": 72,
+          "wins": 11,
+          "pnl": -109.98,
+          "win_rate_pct": 15.3
+        },
+        "P1_BULL_S": {
+          "trades": 12,
+          "wins": 5,
+          "pnl": 12.99,
+          "win_rate_pct": 41.7
+        },
+        "C4_BULL_L": {
+          "trades": 47,
+          "wins": 8,
+          "pnl": -79.43,
+          "win_rate_pct": 17.0
+        },
+        "C4_BULL_S": {
+          "trades": 65,
+          "wins": 18,
+          "pnl": 186.92,
+          "win_rate_pct": 27.7
+        },
+        "C1_BULL_S": {
+          "trades": 30,
+          "wins": 13,
+          "pnl": 103.27,
+          "win_rate_pct": 43.3
+        },
+        "C4_SIDEWAYS_S": {
+          "trades": 140,
+          "wins": 29,
+          "pnl": -20.56,
+          "win_rate_pct": 20.7
+        },
+        "P1_SIDEWAYS_S": {
+          "trades": 28,
+          "wins": 7,
+          "pnl": -46.7,
+          "win_rate_pct": 25.0
+        },
+        "C4_SIDEWAYS_L": {
+          "trades": 55,
+          "wins": 11,
+          "pnl": -108.64,
+          "win_rate_pct": 20.0
+        },
+        "C1_SIDEWAYS_L": {
+          "trades": 56,
+          "wins": 18,
+          "pnl": 208.62,
+          "win_rate_pct": 32.1
+        },
+        "C1_SIDEWAYS_S": {
+          "trades": 25,
+          "wins": 17,
+          "pnl": 61.2,
+          "win_rate_pct": 68.0
+        },
+        "P1_BULL_L": {
+          "trades": 6,
+          "wins": 1,
+          "pnl": -8.54,
+          "win_rate_pct": 16.7
+        },
+        "C4_BEAR_S": {
+          "trades": 17,
+          "wins": 2,
+          "pnl": -62.81,
+          "win_rate_pct": 11.8
+        },
+        "P1_BEAR_S": {
+          "trades": 4,
+          "wins": 1,
+          "pnl": -9.31,
+          "win_rate_pct": 25.0
+        },
+        "C1_BEAR_L": {
+          "trades": 6,
+          "wins": 0,
+          "pnl": -29.7,
+          "win_rate_pct": 0.0
+        },
+        "P1_SIDEWAYS_L": {
+          "trades": 5,
+          "wins": 3,
+          "pnl": -4.46,
+          "win_rate_pct": 60.0
+        },
+        "C4_BEAR_L": {
+          "trades": 13,
+          "wins": 4,
+          "pnl": 18.32,
+          "win_rate_pct": 30.8
+        },
+        "P1_BEAR_L": {
+          "trades": 2,
+          "wins": 0,
+          "pnl": -8.77,
+          "win_rate_pct": 0.0
+        },
+        "C1_BEAR_S": {
+          "trades": 1,
+          "wins": 0,
+          "pnl": -4.17,
+          "win_rate_pct": 0.0
+        }
+      },
+      "name": "V2_OOS24_VOLFIRST_3S",
+      "pairs_count": 24,
+      "fee_bps": 12.0,
+      "max_open_trades": 3,
+      "env_overrides": {
+        "FT_USE_FEATURE_CACHE": "1",
+        "FT_ROUTER_MODE": "ARCH_M2_CAUSAL",
+        "FT_SUB_STRATS": "C1,P1,C4",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600",
+        "FT_LEVERAGE": "1.0",
+        "FT_MAX_SAME_DIR": "2",
+        "FT_MAX_SLOT_NOTIONAL_PCT": "0.3"
+      },
+      "elapsed_s": 110.23
+    },
+    "V2_OOS24_VOLFIRST_5S": {
+      "strategy": "Adaptive3DRouterStrategy",
+      "timerange": "20231204-20261130",
+      "initial_wallet": 600.0,
+      "final_balance": 918.25,
+      "total_profit_usd": 318.25,
+      "total_profit_pct": 53.04,
+      "cagr_pct": 15.3,
+      "max_dd_pct": 28.12,
+      "sharpe_ann": 0.611,
+      "sortino_ann": 1.937,
+      "calmar": 0.544,
+      "trades": 937,
+      "win_rate_pct": 27.43,
+      "profit_factor": 1.129,
+      "long_trades": 414,
+      "short_trades": 523,
+      "long_profit_usd": -144.1,
+      "short_profit_usd": 462.35,
+      "liquidations": 0,
+      "ex_top5_usd": -144.87,
+      "ex_top10_usd": -373.05,
+      "top10_share_pct": 217.2,
+      "dsr_n10": 0.2786,
+      "dsr_n50": 0.0835,
+      "skew": 7.728,
+      "kurt": 98.606,
+      "kelly_full_pct": 2.19,
+      "kelly_quarter_pct": 0.55,
+      "yearly_return_pct": {
+        "2023": -1.5,
+        "2024": 11.86,
+        "2025": 27.28,
+        "2026": 15.4
+      },
+      "tag_stats": {
+        "C1_BULL_L": {
+          "trades": 115,
+          "wins": 16,
+          "pnl": -181.97,
+          "win_rate_pct": 13.9
+        },
+        "C4_BULL_L": {
+          "trades": 76,
+          "wins": 11,
+          "pnl": -87.17,
+          "win_rate_pct": 14.5
+        },
+        "P1_BULL_L": {
+          "trades": 17,
+          "wins": 6,
+          "pnl": -6.59,
+          "win_rate_pct": 35.3
+        },
+        "P1_BULL_S": {
+          "trades": 17,
+          "wins": 8,
+          "pnl": 20.6,
+          "win_rate_pct": 47.1
+        },
+        "C4_BULL_S": {
+          "trades": 81,
+          "wins": 25,
+          "pnl": 167.63,
+          "win_rate_pct": 30.9
+        },
+        "C1_BULL_S": {
+          "trades": 45,
+          "wins": 23,
+          "pnl": 123.01,
+          "win_rate_pct": 51.1
+        },
+        "C4_SIDEWAYS_S": {
+          "trades": 217,
+          "wins": 50,
+          "pnl": 126.16,
+          "win_rate_pct": 23.0
+        },
+        "P1_SIDEWAYS_S": {
+          "trades": 45,
+          "wins": 16,
+          "pnl": -22.17,
+          "win_rate_pct": 35.6
+        },
+        "C1_SIDEWAYS_S": {
+          "trades": 45,
+          "wins": 23,
+          "pnl": 49.47,
+          "win_rate_pct": 51.1
+        },
+        "C4_SIDEWAYS_L": {
+          "trades": 82,
+          "wins": 16,
+          "pnl": -131.2,
+          "win_rate_pct": 19.5
+        },
+        "C1_SIDEWAYS_L": {
+          "trades": 87,
+          "wins": 27,
+          "pnl": 315.6,
+          "win_rate_pct": 31.0
+        },
+        "P1_BEAR_S": {
+          "trades": 13,
+          "wins": 7,
+          "pnl": 8.56,
+          "win_rate_pct": 53.8
+        },
+        "C4_BEAR_S": {
+          "trades": 52,
+          "wins": 15,
+          "pnl": -14.28,
+          "win_rate_pct": 28.8
+        },
+        "C1_BEAR_L": {
+          "trades": 10,
+          "wins": 0,
+          "pnl": -50.02,
+          "win_rate_pct": 0.0
+        },
+        "P1_SIDEWAYS_L": {
+          "trades": 8,
+          "wins": 4,
+          "pnl": -0.96,
+          "win_rate_pct": 50.0
+        },
+        "C1_BEAR_S": {
+          "trades": 8,
+          "wins": 5,
+          "pnl": 3.37,
+          "win_rate_pct": 62.5
+        },
+        "C4_BEAR_L": {
+          "trades": 18,
+          "wins": 5,
+          "pnl": 3.25,
+          "win_rate_pct": 27.8
+        },
+        "P1_BEAR_L": {
+          "trades": 1,
+          "wins": 0,
+          "pnl": -5.03,
+          "win_rate_pct": 0.0
+        }
+      },
+      "name": "V2_OOS24_VOLFIRST_5S",
+      "pairs_count": 24,
+      "fee_bps": 12.0,
+      "max_open_trades": 5,
+      "env_overrides": {
+        "FT_USE_FEATURE_CACHE": "1",
+        "FT_ROUTER_MODE": "ARCH_M2_CAUSAL",
+        "FT_SUB_STRATS": "C1,P1,C4",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600",
+        "FT_LEVERAGE": "1.0",
+        "FT_MAX_SAME_DIR": "3",
+        "FT_MAX_SLOT_NOTIONAL_PCT": "0.18"
+      },
+      "elapsed_s": 151.08
+    },
+    "V2_ALL48_VOLFIRST_3S": {
+      "strategy": "Adaptive3DRouterStrategy",
+      "timerange": "20231204-20261130",
+      "initial_wallet": 600.0,
+      "final_balance": 864.24,
+      "total_profit_usd": 264.24,
+      "total_profit_pct": 44.04,
+      "cagr_pct": 12.98,
+      "max_dd_pct": 40.46,
+      "sharpe_ann": 0.533,
+      "sortino_ann": 1.763,
+      "calmar": 0.321,
+      "trades": 669,
+      "win_rate_pct": 24.66,
+      "profit_factor": 1.12,
+      "long_trades": 308,
+      "short_trades": 361,
+      "long_profit_usd": 52.11,
+      "short_profit_usd": 212.14,
+      "liquidations": 0,
+      "ex_top5_usd": -279.55,
+      "ex_top10_usd": -543.38,
+      "top10_share_pct": 305.6,
+      "dsr_n10": 0.2312,
+      "dsr_n50": 0.0635,
+      "skew": 8.402,
+      "kurt": 107.385,
+      "kelly_full_pct": 1.49,
+      "kelly_quarter_pct": 0.37,
+      "yearly_return_pct": {
+        "2023": 3.42,
+        "2024": 24.22,
+        "2025": -0.45,
+        "2026": 16.85
+      },
+      "tag_stats": {
+        "C1_BULL_L": {
+          "trades": 88,
+          "wins": 17,
+          "pnl": -9.13,
+          "win_rate_pct": 19.3
+        },
+        "P1_BULL_L": {
+          "trades": 17,
+          "wins": 7,
+          "pnl": -14.04,
+          "win_rate_pct": 41.2
+        },
+        "P1_BULL_S": {
+          "trades": 19,
+          "wins": 6,
+          "pnl": 23.09,
+          "win_rate_pct": 31.6
+        },
+        "C4_BULL_L": {
+          "trades": 57,
+          "wins": 7,
+          "pnl": -96.14,
+          "win_rate_pct": 12.3
+        },
+        "C4_BULL_S": {
+          "trades": 74,
+          "wins": 22,
+          "pnl": 148.78,
+          "win_rate_pct": 29.7
+        },
+        "C1_BULL_S": {
+          "trades": 24,
+          "wins": 11,
+          "pnl": 109.64,
+          "win_rate_pct": 45.8
+        },
+        "C4_SIDEWAYS_S": {
+          "trades": 155,
+          "wins": 32,
+          "pnl": 78.67,
+          "win_rate_pct": 20.6
+        },
+        "P1_SIDEWAYS_S": {
+          "trades": 41,
+          "wins": 13,
+          "pnl": -60.42,
+          "win_rate_pct": 31.7
+        },
+        "C4_SIDEWAYS_L": {
+          "trades": 46,
+          "wins": 11,
+          "pnl": -36.63,
+          "win_rate_pct": 23.9
+        },
+        "C1_SIDEWAYS_L": {
+          "trades": 58,
+          "wins": 15,
+          "pnl": 196.16,
+          "win_rate_pct": 25.9
+        },
+        "C1_SIDEWAYS_S": {
+          "trades": 32,
+          "wins": 10,
+          "pnl": -45.63,
+          "win_rate_pct": 31.2
+        },
+        "C4_BEAR_S": {
+          "trades": 13,
+          "wins": 1,
+          "pnl": -39.58,
+          "win_rate_pct": 7.7
+        },
+        "C1_BEAR_L": {
+          "trades": 8,
+          "wins": 1,
+          "pnl": -9.91,
+          "win_rate_pct": 12.5
+        },
+        "P1_BEAR_S": {
+          "trades": 3,
+          "wins": 1,
+          "pnl": -2.41,
+          "win_rate_pct": 33.3
+        },
+        "P1_SIDEWAYS_L": {
+          "trades": 16,
+          "wins": 6,
+          "pnl": -5.53,
+          "win_rate_pct": 37.5
+        },
+        "P1_BEAR_L": {
+          "trades": 8,
+          "wins": 2,
+          "pnl": -4.2,
+          "win_rate_pct": 25.0
+        },
+        "C4_BEAR_L": {
+          "trades": 10,
+          "wins": 3,
+          "pnl": 31.53,
+          "win_rate_pct": 30.0
+        }
+      },
+      "name": "V2_ALL48_VOLFIRST_3S",
+      "pairs_count": 48,
+      "fee_bps": 12.0,
+      "max_open_trades": 3,
+      "env_overrides": {
+        "FT_USE_FEATURE_CACHE": "1",
+        "FT_ROUTER_MODE": "ARCH_M2_CAUSAL",
+        "FT_SUB_STRATS": "C1,P1,C4",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600",
+        "FT_LEVERAGE": "1.0",
+        "FT_MAX_SAME_DIR": "2",
+        "FT_MAX_SLOT_NOTIONAL_PCT": "0.3"
+      },
+      "elapsed_s": 125.49
+    },
+    "V2_ALL48_VOLFIRST_5S": {
+      "strategy": "Adaptive3DRouterStrategy",
+      "timerange": "20231204-20261130",
+      "initial_wallet": 600.0,
+      "final_balance": 1047.43,
+      "total_profit_usd": 447.43,
+      "total_profit_pct": 74.57,
+      "cagr_pct": 20.49,
+      "max_dd_pct": 26.45,
+      "sharpe_ann": 0.762,
+      "sortino_ann": 2.608,
+      "calmar": 0.774,
+      "trades": 1107,
+      "win_rate_pct": 27.19,
+      "profit_factor": 1.165,
+      "long_trades": 511,
+      "short_trades": 596,
+      "long_profit_usd": 44.66,
+      "short_profit_usd": 402.76,
+      "liquidations": 0,
+      "ex_top5_usd": -66.96,
+      "ex_top10_usd": -290.83,
+      "top10_share_pct": 165.0,
+      "dsr_n10": 0.3804,
+      "dsr_n50": 0.1272,
+      "skew": 8.499,
+      "kurt": 111.442,
+      "kelly_full_pct": 2.83,
+      "kelly_quarter_pct": 0.71,
+      "yearly_return_pct": {
+        "2023": 1.44,
+        "2024": 22.98,
+        "2025": 34.49,
+        "2026": 15.66
+      },
+      "tag_stats": {
+        "C1_BULL_L": {
+          "trades": 126,
+          "wins": 26,
+          "pnl": -11.7,
+          "win_rate_pct": 20.6
+        },
+        "C4_BULL_L": {
+          "trades": 90,
+          "wins": 14,
+          "pnl": -103.73,
+          "win_rate_pct": 15.6
+        },
+        "P1_BULL_L": {
+          "trades": 36,
+          "wins": 15,
+          "pnl": -18.89,
+          "win_rate_pct": 41.7
+        },
+        "P1_BULL_S": {
+          "trades": 33,
+          "wins": 12,
+          "pnl": 39.02,
+          "win_rate_pct": 36.4
+        },
+        "C4_BULL_S": {
+          "trades": 101,
+          "wins": 26,
+          "pnl": 97.94,
+          "win_rate_pct": 25.7
+        },
+        "C1_BULL_S": {
+          "trades": 37,
+          "wins": 17,
+          "pnl": 82.74,
+          "win_rate_pct": 45.9
+        },
+        "C4_SIDEWAYS_S": {
+          "trades": 226,
+          "wins": 55,
+          "pnl": 162.19,
+          "win_rate_pct": 24.3
+        },
+        "P1_SIDEWAYS_S": {
+          "trades": 79,
+          "wins": 26,
+          "pnl": -45.26,
+          "win_rate_pct": 32.9
+        },
+        "C4_SIDEWAYS_L": {
+          "trades": 81,
+          "wins": 21,
+          "pnl": -5.73,
+          "win_rate_pct": 25.9
+        },
+        "C1_SIDEWAYS_L": {
+          "trades": 105,
+          "wins": 25,
+          "pnl": 246.43,
+          "win_rate_pct": 23.8
+        },
+        "C1_SIDEWAYS_S": {
+          "trades": 45,
+          "wins": 20,
+          "pnl": -8.35,
+          "win_rate_pct": 44.4
+        },
+        "C4_BEAR_S": {
+          "trades": 56,
+          "wins": 15,
+          "pnl": 33.4,
+          "win_rate_pct": 26.8
+        },
+        "P1_BEAR_S": {
+          "trades": 11,
+          "wins": 5,
+          "pnl": 9.73,
+          "win_rate_pct": 45.5
+        },
+        "C1_BEAR_L": {
+          "trades": 15,
+          "wins": 2,
+          "pnl": -30.54,
+          "win_rate_pct": 13.3
+        },
+        "P1_SIDEWAYS_L": {
+          "trades": 30,
+          "wins": 8,
+          "pnl": -41.45,
+          "win_rate_pct": 26.7
+        },
+        "P1_BEAR_L": {
+          "trades": 11,
+          "wins": 5,
+          "pnl": 8.46,
+          "win_rate_pct": 45.5
+        },
+        "C4_BEAR_L": {
+          "trades": 17,
+          "wins": 4,
+          "pnl": 1.81,
+          "win_rate_pct": 23.5
+        },
+        "C1_BEAR_S": {
+          "trades": 8,
+          "wins": 5,
+          "pnl": 31.37,
+          "win_rate_pct": 62.5
+        }
+      },
+      "name": "V2_ALL48_VOLFIRST_5S",
+      "pairs_count": 48,
+      "fee_bps": 12.0,
+      "max_open_trades": 5,
+      "env_overrides": {
+        "FT_USE_FEATURE_CACHE": "1",
+        "FT_ROUTER_MODE": "ARCH_M2_CAUSAL",
+        "FT_SUB_STRATS": "C1,P1,C4",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600",
+        "FT_LEVERAGE": "1.0",
+        "FT_MAX_SAME_DIR": "3",
+        "FT_MAX_SLOT_NOTIONAL_PCT": "0.18"
+      },
+      "elapsed_s": 180.52
+    },
+    "V2_ALL48_VOLFIRST_6S_2X": {
+      "strategy": "Adaptive3DRouterStrategy",
+      "timerange": "20231204-20261130",
+      "initial_wallet": 600.0,
+      "final_balance": 1290.36,
+      "total_profit_usd": 690.36,
+      "total_profit_pct": 115.06,
+      "cagr_pct": 29.19,
+      "max_dd_pct": 37.64,
+      "sharpe_ann": 0.842,
+      "sortino_ann": 2.604,
+      "calmar": 0.776,
+      "trades": 1334,
+      "win_rate_pct": 27.96,
+      "profit_factor": 1.163,
+      "long_trades": 590,
+      "short_trades": 744,
+      "long_profit_usd": 90.63,
+      "short_profit_usd": 599.73,
+      "liquidations": 0,
+      "ex_top5_usd": 98.03,
+      "ex_top10_usd": -197.18,
+      "top10_share_pct": 128.6,
+      "dsr_n10": 0.4458,
+      "dsr_n50": 0.1701,
+      "skew": 6.773,
+      "kurt": 72.328,
+      "kelly_full_pct": 2.44,
+      "kelly_quarter_pct": 0.61,
+      "yearly_return_pct": {
+        "2023": -1.77,
+        "2024": 42.51,
+        "2025": 34.09,
+        "2026": 40.23
+      },
+      "tag_stats": {
+        "C1_BULL_L": {
+          "trades": 159,
+          "wins": 33,
+          "pnl": -33.59,
+          "win_rate_pct": 20.8
+        },
+        "P1_BULL_L": {
+          "trades": 40,
+          "wins": 15,
+          "pnl": -32.14,
+          "win_rate_pct": 37.5
+        },
+        "C4_BULL_L": {
+          "trades": 101,
+          "wins": 17,
+          "pnl": -142.18,
+          "win_rate_pct": 16.8
+        },
+        "P1_BULL_S": {
+          "trades": 43,
+          "wins": 17,
+          "pnl": 89.15,
+          "win_rate_pct": 39.5
+        },
+        "C4_BULL_S": {
+          "trades": 112,
+          "wins": 30,
+          "pnl": 199.6,
+          "win_rate_pct": 26.8
+        },
+        "C1_BULL_S": {
+          "trades": 56,
+          "wins": 26,
+          "pnl": 138.18,
+          "win_rate_pct": 46.4
+        },
+        "C4_SIDEWAYS_S": {
+          "trades": 271,
+          "wins": 64,
+          "pnl": 211.38,
+          "win_rate_pct": 23.6
+        },
+        "P1_SIDEWAYS_S": {
+          "trades": 93,
+          "wins": 30,
+          "pnl": -70.36,
+          "win_rate_pct": 32.3
+        },
+        "C4_SIDEWAYS_L": {
+          "trades": 89,
+          "wins": 23,
+          "pnl": -36.74,
+          "win_rate_pct": 25.8
+        },
+        "C1_SIDEWAYS_L": {
+          "trades": 121,
+          "wins": 37,
+          "pnl": 420.01,
+          "win_rate_pct": 30.6
+        },
+        "C1_SIDEWAYS_S": {
+          "trades": 64,
+          "wins": 31,
+          "pnl": 20.07,
+          "win_rate_pct": 48.4
+        },
+        "C4_BEAR_S": {
+          "trades": 68,
+          "wins": 17,
+          "pnl": 4.94,
+          "win_rate_pct": 25.0
+        },
+        "P1_BEAR_S": {
+          "trades": 25,
+          "wins": 6,
+          "pnl": -19.13,
+          "win_rate_pct": 24.0
+        },
+        "C1_BEAR_L": {
+          "trades": 17,
+          "wins": 2,
+          "pnl": -47.43,
+          "win_rate_pct": 11.8
+        },
+        "P1_SIDEWAYS_L": {
+          "trades": 35,
+          "wins": 9,
+          "pnl": -56.03,
+          "win_rate_pct": 25.7
+        },
+        "P1_BEAR_L": {
+          "trades": 11,
+          "wins": 5,
+          "pnl": 16.43,
+          "win_rate_pct": 45.5
+        },
+        "C4_BEAR_L": {
+          "trades": 17,
+          "wins": 4,
+          "pnl": 2.31,
+          "win_rate_pct": 23.5
+        },
+        "C1_BEAR_S": {
+          "trades": 12,
+          "wins": 7,
+          "pnl": 25.88,
+          "win_rate_pct": 58.3
+        }
+      },
+      "name": "V2_ALL48_VOLFIRST_6S_2X",
+      "pairs_count": 48,
+      "fee_bps": 12.0,
+      "max_open_trades": 6,
+      "env_overrides": {
+        "FT_USE_FEATURE_CACHE": "1",
+        "FT_ROUTER_MODE": "ARCH_M2_CAUSAL",
+        "FT_SUB_STRATS": "C1,P1,C4",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600",
+        "FT_LEVERAGE": "2.0",
+        "FT_MAX_SAME_DIR": "4",
+        "FT_MAX_SLOT_NOTIONAL_PCT": "0.15"
+      },
+      "elapsed_s": 219.35
+    },
+    "V2_5Y_OOS11_VOLFIRST_3S": {
+      "strategy": "Adaptive3DRouterStrategy",
+      "timerange": "20220201-20261130",
+      "initial_wallet": 600.0,
+      "final_balance": 1152.64,
+      "total_profit_usd": 552.64,
+      "total_profit_pct": 92.11,
+      "cagr_pct": 14.48,
+      "max_dd_pct": 27.81,
+      "sharpe_ann": 0.654,
+      "sortino_ann": 2.325,
+      "calmar": 0.521,
+      "trades": 855,
+      "win_rate_pct": 28.77,
+      "profit_factor": 1.203,
+      "long_trades": 308,
+      "short_trades": 547,
+      "long_profit_usd": -119.22,
+      "short_profit_usd": 671.86,
+      "liquidations": 0,
+      "ex_top5_usd": -8.92,
+      "ex_top10_usd": -296.26,
+      "top10_share_pct": 153.6,
+      "dsr_n10": 0.4359,
+      "dsr_n50": 0.1601,
+      "skew": 9.784,
+      "kurt": 154.078,
+      "kelly_full_pct": 2.83,
+      "kelly_quarter_pct": 0.71,
+      "yearly_return_pct": {
+        "2022": 41.82,
+        "2023": -17.67,
+        "2024": -3.81,
+        "2025": 37.33,
+        "2026": 34.43
+      },
+      "tag_stats": {
+        "C4_SIDEWAYS_S": {
+          "trades": 133,
+          "wins": 34,
+          "pnl": 346.6,
+          "win_rate_pct": 25.6
+        },
+        "C4_BEAR_S": {
+          "trades": 97,
+          "wins": 28,
+          "pnl": 146.11,
+          "win_rate_pct": 28.9
+        },
+        "C1_SIDEWAYS_S": {
+          "trades": 70,
+          "wins": 31,
+          "pnl": 36.33,
+          "win_rate_pct": 44.3
+        },
+        "C1_SIDEWAYS_L": {
+          "trades": 68,
+          "wins": 22,
+          "pnl": 339.71,
+          "win_rate_pct": 32.4
+        },
+        "C4_SIDEWAYS_L": {
+          "trades": 52,
+          "wins": 9,
+          "pnl": -83.92,
+          "win_rate_pct": 17.3
+        },
+        "C1_BEAR_S": {
+          "trades": 36,
+          "wins": 15,
+          "pnl": -22.4,
+          "win_rate_pct": 41.7
+        },
+        "P1_BEAR_S": {
+          "trades": 26,
+          "wins": 11,
+          "pnl": -9.09,
+          "win_rate_pct": 42.3
+        },
+        "C4_BEAR_L": {
+          "trades": 16,
+          "wins": 5,
+          "pnl": 31.15,
+          "win_rate_pct": 31.2
+        },
+        "C1_BEAR_L": {
+          "trades": 8,
+          "wins": 0,
+          "pnl": -40.29,
+          "win_rate_pct": 0.0
+        },
+        "P1_SIDEWAYS_S": {
+          "trades": 72,
+          "wins": 23,
+          "pnl": -50.9,
+          "win_rate_pct": 31.9
+        },
+        "P1_SIDEWAYS_L": {
+          "trades": 10,
+          "wins": 2,
+          "pnl": -35.98,
+          "win_rate_pct": 20.0
+        },
+        "C4_BULL_L": {
+          "trades": 44,
+          "wins": 5,
+          "pnl": -126.7,
+          "win_rate_pct": 11.4
+        },
+        "C1_BULL_L": {
+          "trades": 89,
+          "wins": 10,
+          "pnl": -207.34,
+          "win_rate_pct": 11.2
+        },
+        "C1_BULL_S": {
+          "trades": 35,
+          "wins": 16,
+          "pnl": 56.4,
+          "win_rate_pct": 45.7
+        },
+        "C4_BULL_S": {
+          "trades": 55,
+          "wins": 17,
+          "pnl": 136.46,
+          "win_rate_pct": 30.9
+        },
+        "P1_BULL_S": {
+          "trades": 23,
+          "wins": 10,
+          "pnl": 32.36,
+          "win_rate_pct": 43.5
+        },
+        "P1_BULL_L": {
+          "trades": 21,
+          "wins": 8,
+          "pnl": 4.14,
+          "win_rate_pct": 38.1
+        }
+      },
+      "name": "V2_5Y_OOS11_VOLFIRST_3S",
+      "pairs_count": 11,
+      "fee_bps": 12.0,
+      "max_open_trades": 3,
+      "env_overrides": {
+        "FT_USE_FEATURE_CACHE": "1",
+        "FT_ROUTER_MODE": "ARCH_M2_CAUSAL",
+        "FT_SUB_STRATS": "C1,P1,C4",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600",
+        "FT_LEVERAGE": "1.0",
+        "FT_MAX_SAME_DIR": "2",
+        "FT_MAX_SLOT_NOTIONAL_PCT": "0.3"
+      },
+      "elapsed_s": 121.08
+    },
+    "V2_5Y_ALL30_VOLFIRST_5S": {
+      "strategy": "Adaptive3DRouterStrategy",
+      "timerange": "20220201-20261130",
+      "initial_wallet": 600.0,
+      "final_balance": 1153.88,
+      "total_profit_usd": 553.88,
+      "total_profit_pct": 92.31,
+      "cagr_pct": 14.51,
+      "max_dd_pct": 29.13,
+      "sharpe_ann": 0.712,
+      "sortino_ann": 1.928,
+      "calmar": 0.498,
+      "trades": 1223,
+      "win_rate_pct": 28.78,
+      "profit_factor": 1.193,
+      "long_trades": 451,
+      "short_trades": 772,
+      "long_profit_usd": 62.88,
+      "short_profit_usd": 491.0,
+      "liquidations": 0,
+      "ex_top5_usd": 43.58,
+      "ex_top10_usd": -180.21,
+      "top10_share_pct": 132.5,
+      "dsr_n10": 0.4959,
+      "dsr_n50": 0.2017,
+      "skew": 8.768,
+      "kurt": 143.78,
+      "kelly_full_pct": 3.63,
+      "kelly_quarter_pct": 0.91,
+      "yearly_return_pct": {
+        "2022": 15.22,
+        "2023": 11.14,
+        "2024": 0.51,
+        "2025": 37.66,
+        "2026": 27.78
+      },
+      "tag_stats": {
+        "C4_SIDEWAYS_S": {
+          "trades": 181,
+          "wins": 45,
+          "pnl": 190.26,
+          "win_rate_pct": 24.9
+        },
+        "C1_SIDEWAYS_S": {
+          "trades": 100,
+          "wins": 39,
+          "pnl": 50.34,
+          "win_rate_pct": 39.0
+        },
+        "C4_BEAR_S": {
+          "trades": 139,
+          "wins": 38,
+          "pnl": 61.96,
+          "win_rate_pct": 27.3
+        },
+        "C1_BEAR_S": {
+          "trades": 61,
+          "wins": 23,
+          "pnl": -34.07,
+          "win_rate_pct": 37.7
+        },
+        "C4_SIDEWAYS_L": {
+          "trades": 71,
+          "wins": 12,
+          "pnl": -49.73,
+          "win_rate_pct": 16.9
+        },
+        "C1_SIDEWAYS_L": {
+          "trades": 99,
+          "wins": 34,
+          "pnl": 443.14,
+          "win_rate_pct": 34.3
+        },
+        "P1_BEAR_S": {
+          "trades": 41,
+          "wins": 17,
+          "pnl": -10.33,
+          "win_rate_pct": 41.5
+        },
+        "C4_BEAR_L": {
+          "trades": 17,
+          "wins": 5,
+          "pnl": 21.19,
+          "win_rate_pct": 29.4
+        },
+        "C1_BEAR_L": {
+          "trades": 10,
+          "wins": 0,
+          "pnl": -48.31,
+          "win_rate_pct": 0.0
+        },
+        "P1_SIDEWAYS_S": {
+          "trades": 93,
+          "wins": 31,
+          "pnl": -23.95,
+          "win_rate_pct": 33.3
+        },
+        "P1_SIDEWAYS_L": {
+          "trades": 20,
+          "wins": 4,
+          "pnl": -45.1,
+          "win_rate_pct": 20.0
+        },
+        "C4_BULL_L": {
+          "trades": 74,
+          "wins": 15,
+          "pnl": -49.58,
+          "win_rate_pct": 20.3
+        },
+        "C1_BULL_L": {
+          "trades": 131,
+          "wins": 19,
+          "pnl": -192.13,
+          "win_rate_pct": 14.5
+        },
+        "P1_BULL_S": {
+          "trades": 34,
+          "wins": 13,
+          "pnl": 28.71,
+          "win_rate_pct": 38.2
+        },
+        "C1_BULL_S": {
+          "trades": 56,
+          "wins": 24,
+          "pnl": 23.12,
+          "win_rate_pct": 42.9
+        },
+        "C4_BULL_S": {
+          "trades": 67,
+          "wins": 22,
+          "pnl": 204.94,
+          "win_rate_pct": 32.8
+        },
+        "P1_BULL_L": {
+          "trades": 28,
+          "wins": 11,
+          "pnl": -10.5,
+          "win_rate_pct": 39.3
+        },
+        "P1_BEAR_L": {
+          "trades": 1,
+          "wins": 0,
+          "pnl": -6.1,
+          "win_rate_pct": 0.0
+        }
+      },
+      "name": "V2_5Y_ALL30_VOLFIRST_5S",
+      "pairs_count": 14,
+      "fee_bps": 12.0,
+      "max_open_trades": 5,
+      "env_overrides": {
+        "FT_USE_FEATURE_CACHE": "1",
+        "FT_ROUTER_MODE": "ARCH_M2_CAUSAL",
+        "FT_SUB_STRATS": "C1,P1,C4",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600",
+        "FT_LEVERAGE": "1.0",
+        "FT_MAX_SAME_DIR": "3",
+        "FT_MAX_SLOT_NOTIONAL_PCT": "0.18"
+      },
+      "elapsed_s": 176.11
+    }
+  }
+}

@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Freqtrade 四大探索点核心实证可视化</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    color: var(--foreground, #e5e7eb);
+  }
+  .grid {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    width: 100%;
+  }
+  .panel {
+    background: var(--card, rgba(255,255,255,0.03));
+    border: 1px solid var(--border, rgba(255,255,255,0.1));
+    border-radius: var(--radius, 10px);
+    padding: 16px;
+    width: 100%;
+  }
+  .panel-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .panel-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--foreground);
+    margin: 0;
+  }
+  .panel-sub {
+    font-size: 11px;
+    color: var(--muted-foreground, #9ca3af);
+    margin: 0;
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 11px;
+    color: var(--muted-foreground, #9ca3af);
+    margin-bottom: 8px;
+  }
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    display: inline-block;
+  }
+  .kpi-row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  @media (max-width: 520px) {
+    .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .kpi {
+    background: var(--secondary, rgba(255,255,255,0.04));
+    border: 1px solid var(--border, rgba(255,255,255,0.08));
+    border-radius: calc(var(--radius, 10px) - 2px);
+    padding: 9px 10px;
+  }
+  .kpi-label {
+    font-size: 10.5px;
+    color: var(--muted-foreground, #9ca3af);
+    margin-bottom: 3px;
+  }
+  .kpi-val {
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--foreground);
+  }
+  .kpi-meta {
+    font-size: 10.5px;
+    color: var(--muted-foreground, #9ca3af);
+    margin-top: 2px;
+  }
+  .c-pos { color: var(--success, #22c55e); }
+  .c-neg { color: var(--destructive, #ef4444); }
+  .c-warn { color: var(--warning, #f59e0b); }
+  .chart-wrap {
+    width: 100%;
+    overflow: hidden;
+  }
+  svg {
+    display: block;
+    width: 100%;
+  }
+  .svg-label {
+    font-size: 11px;
+    fill: var(--foreground, #e5e7eb);
+    font-family: var(--font-sans, sans-serif);
+  }
+  .svg-muted {
+    font-size: 10px;
+    fill: var(--muted-foreground, #9ca3af);
+    font-family: var(--font-mono, monospace);
+  }
+  .svg-val {
+    font-size: 10.5px;
+    font-weight: 600;
+    fill: var(--foreground, #e5e7eb);
+    font-family: var(--font-mono, monospace);
+  }
+  .grid-line {
+    stroke: var(--border, rgba(255,255,255,0.12));
+    stroke-width: 1;
+    stroke-dasharray: 3 3;
+  }
+  .zero-line {
+    stroke: var(--muted-foreground, #9ca3af);
+    stroke-width: 1.2;
+  }
+  .foot-note {
+    font-size: 10.5px;
+    color: var(--muted-foreground, #9ca3af);
+    margin-top: 8px;
+    line-height: 1.45;
+  }
+</style>
+</head>
+<body>
+<div class="grid">
+
+  <!-- PANEL 1: Regime Lag Tax -->
+  <div class="panel">
+    <div class="panel-head">
+      <h3 class="panel-title">探索点 1：5 年牛/熊/震荡专精与宏观滞后税（BTC/ETH/SOL，12 bps，1×）</h3>
+      <p class="panel-sub">宏观分类中位滞后 9 天，导致牛/熊专精滞后税达 30.8~50.4 pp</p>
+    </div>
+    <div class="legend">
+      <span class="legend-item"><span class="dot" style="background:var(--chart-1,#3b82f6)"></span>体制无关基线 M2（洁净）</span>
+      <span class="legend-item"><span class="dot" style="background:var(--chart-4,#a855f7)"></span>上帝视角（Oracle，含未来信息）</span>
+      <span class="legend-item"><span class="dot" style="background:var(--destructive,#ef4444)"></span>无前瞻实盘因果（Causal / 亏损）</span>
+      <span class="legend-item"><span class="dot" style="background:var(--warning,#f59e0b)"></span>纯缠论因果软加权</span>
+    </div>
+    <div class="chart-wrap">
+      <svg id="chart1" viewBox="0 0 680 268" height="268"></svg>
+    </div>
+    <div class="foot-note">实证结论：即使开“上帝视角”做纯缠论软加权（+58.2%）仍未跑赢原版 M2；4h 逆势 MR 即使预知未来震荡期仍亏 -10.1%（48 币 5,350 笔亏 -90.1%）。</div>
+  </div>
+
+  <!-- PANEL 2: 48-Coin Expansion & OOS24 Breakthrough -->
+  <div class="panel">
+    <div class="panel-head">
+      <h3 class="panel-title">探索点 2：48 币扩池、Vol-First 修复与全新 OOS24 纯 4h 跃升（12 bps，1×）</h3>
+      <p class="panel-sub">左柱 = 总收益 %（越高越好）｜右柱 = 最大回撤 %（越低越好）</p>
+    </div>
+    <div class="legend">
+      <span class="legend-item"><span class="dot" style="background:var(--success,#22c55e)"></span>总收益 %（正）</span>
+      <span class="legend-item"><span class="dot" style="background:var(--destructive,#ef4444)"></span>总收益 %（负）</span>
+      <span class="legend-item"><span class="dot" style="background:var(--warning,#f59e0b)"></span>最大回撤 MaxDD %</span>
+    </div>
+    <div class="chart-wrap">
+      <svg id="chart2" viewBox="0 0 680 245" height="245"></svg>
+    </div>
+    <div class="foot-note">实证结论：全新 24 币（OOS24）修复 VR12 错分并扩至 5 槽后由 -15.2% 升至 +54.9%；进一步剔除 1h 噪音子策略 C4、专跑纯 4h C1+P1 后跃升至 <strong>+117.0% / DD 17.7% / SR 1.12</strong>。</div>
+  </div>
+
+  <!-- PANEL 3: Leverage Decoupling & Compounding Risk Frontier -->
+  <div class="panel">
+    <div class="panel-head">
+      <h3 class="panel-title">探索点 4A：杠杆解耦对照（P0 后洁净）与复利风险-回撤前沿</h3>
+      <p class="panel-sub">放宽单槽上限 33%→66% 在 1× 零强平即反超 2×；10× 强平线切入 2ATR 止损</p>
+    </div>
+    <div class="kpi-row">
+      <div class="kpi">
+        <div class="kpi-label">1× 逐仓 · 单槽 33%</div>
+        <div class="kpi-val">+83.6%</div>
+        <div class="kpi-meta">DD 13.5% · SR 1.10 · 0强平</div>
+      </div>
+      <div class="kpi" style="border-color: var(--success, #22c55e);">
+        <div class="kpi-label">1× 逐仓 · 单槽 66% ⭐</div>
+        <div class="kpi-val c-pos">+112.3%</div>
+        <div class="kpi-meta">DD 13.2% · SR 1.26 · 0强平</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">2× 逐仓 · 单槽 33%</div>
+        <div class="kpi-val">+111.5%</div>
+        <div class="kpi-meta">DD 13.4% · SR 1.24 · 0强平</div>
+      </div>
+      <div class="kpi" style="border-color: var(--destructive, #ef4444);">
+        <div class="kpi-label">10× 逐仓 · 单槽 33%</div>
+        <div class="kpi-val c-neg">+127.1%</div>
+        <div class="kpi-meta c-neg">8 次强制平仓！风险失控</div>
+      </div>
+    </div>
+    <div class="legend">
+      <span class="legend-item"><span class="dot" style="background:var(--chart-2,#10b981)"></span>复利年化 CAGR %（左轴）</span>
+      <span class="legend-item"><span class="dot" style="background:var(--warning,#f59e0b)"></span>3 年历史最大回撤 %（左轴）</span>
+      <span class="legend-item"><span class="dot" style="background:var(--destructive,#ef4444)"></span>MC 1Y P(回撤≥50%) 破产概率 %</span>
+    </div>
+    <div class="chart-wrap">
+      <svg id="chart3" viewBox="0 0 680 215" height="215"></svg>
+    </div>
+    <div class="foot-note">经验 1/4 凯利 = 1.58%。推荐实盘锁定单笔风险 0.5%~1.0%、杠杆 1×~2×（MC 1 年期腰斩概率 0.0%）；超过 3% 风险 / 5× 杠杆后回撤呈指数恶化。</div>
+  </div>
+
+  <!-- PANEL 4: Capacity Curves ($200 to $20M) -->
+  <div class="panel">
+    <div class="panel-head">
+      <h3 class="panel-title">探索点 4B：策略最优资金容量曲线（真实 K 线成交量平方根冲击模型，$200 → $20M）</h3>
+      <p class="panel-sub">横轴为对数资金规模（USD），纵轴为扣除市场冲击后的 3 年净收益 %（截断至 -50%）</p>
+    </div>
+    <div class="legend">
+      <span class="legend-item"><span class="dot" style="background:var(--chart-1,#3b82f6)"></span>M2_MAJORS6（实用上限 $5M~$10M）</span>
+      <span class="legend-item"><span class="dot" style="background:var(--chart-2,#10b981)"></span>M2_LIVE16（实用上限 $1.0M~$2.5M）</span>
+      <span class="legend-item"><span class="dot" style="background:var(--chart-4,#a855f7)"></span>C1_4H_TREND（实用上限 $2.5M~$5M）</span>
+      <span class="legend-item"><span class="dot" style="background:var(--destructive,#ef4444)"></span>C4_1H_SNIPER（仅 $250K 见顶！）</span>
+    </div>
+    <div class="chart-wrap">
+      <svg id="chart4" viewBox="0 0 680 250" height="250"></svg>
+    </div>
+    <div class="foot-note">关键容量分化：1h 狙击 C4 因小时成交量小且窄止损放大名义仓位，容量比 4h C1 小 10~20 倍（$500K 即归零）；大资金必须把主力迁移至 Majors6 与 4h C1+P1。</div>
+  </div>
+
+</div>
+
+<script>
+const NS = "http://www.w3.org/2000/svg";
+function el(tag, attrs, text) {
+  const n = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+
+/* ===== CHART 1: Horizontal Diverging Bar (Regime Lag Tax) ===== */
+(function renderChart1() {
+  const svg = document.getElementById("chart1");
+  const data = [
+    { label: "M2 基线 (P0 洁净)", val: 51.35, color: "var(--chart-1,#3b82f6)" },
+    { label: "纯缠论软加权 (Oracle)", val: 58.19, color: "var(--chart-4,#a855f7)" },
+    { label: "纯缠论软加权 (Causal)", val: 39.17, color: "var(--warning,#f59e0b)" },
+    { label: "牛市专精 (Oracle)", val: 22.25, color: "var(--chart-4,#a855f7)" },
+    { label: "牛市专精 (Causal · 滞后税31pp)", val: -8.54, color: "var(--destructive,#ef4444)" },
+    { label: "熊市专精 (Oracle)", val: 19.67, color: "var(--chart-4,#a855f7)" },
+    { label: "熊市专精 (Causal · 滞后税50pp)", val: -30.68, color: "var(--destructive,#ef4444)" },
+    { label: "震荡逆势 MR (Oracle 上帝视角)", val: -10.07, color: "var(--destructive,#ef4444)" },
+    { label: "震荡逆势 MR (Causal 因果)", val: -17.56, color: "var(--destructive,#ef4444)" },
+    { label: "宏观硬切换 HARD_SWITCH", val: -20.74, color: "var(--destructive,#ef4444)" },
+  ];
+  const left = 215, right = 635, top = 12, rowH = 23.5;
+  const minV = -40, maxV = 65;
+  const xOf = v => left + ((v - minV) / (maxV - minV)) * (right - left);
+  const x0 = xOf(0);
+
+  [-40, -20, 0, 20, 40, 60].forEach(t => {
+    const x = xOf(t);
+    svg.appendChild(el("line", { x1: x, y1: top, x2: x, y2: top + data.length * rowH, class: t === 0 ? "zero-line" : "grid-line" }));
+    svg.appendChild(el("text", { x, y: top + data.length * rowH + 14, "text-anchor": "middle", class: "svg-muted" }, (t > 0 ? "+" : "") + t + "%"));
+  });
+
+  data.forEach((d, i) => {
+    const y = top + i * rowH;
+    svg.appendChild(el("text", { x: left - 8, y: y + 14.5, "text-anchor": "end", class: "svg-label" }, d.label));
+    const bx = d.val >= 0 ? x0 : xOf(d.val);
+    const bw = Math.max(2, Math.abs(xOf(d.val) - x0));
+    svg.appendChild(el("rect", { x: bx, y: y + 4, width: bw, height: 14, rx: 3, fill: d.color, opacity: "0.9" }));
+    const tx = d.val >= 0 ? bx + bw + 5 : bx - 5;
+    svg.appendChild(el("text", {
+      x: tx, y: y + 14.5,
+      "text-anchor": d.val >= 0 ? "start" : "end",
+      class: "svg-val"
+    }, (d.val >= 0 ? "+" : "") + d.val.toFixed(1) + "%"));
+  });
+})();
+
+/* ===== CHART 2: Grouped Column Chart (48-Coin Expansion & OOS24) ===== */
+(function renderChart2() {
+  const svg = document.getElementById("chart2");
+  const groups = [
+    { name: "OOS24 旧VR", sub: "3槽 错分", ret: -15.2, dd: 49.2 },
+    { name: "OOS24 Vol3", sub: "3槽 修复", ret: 16.4, dd: 41.3 },
+    { name: "OOS24 Vol5", sub: "5槽 洁净", ret: 54.9, dd: 31.1 },
+    { name: "OOS24 纯4h", sub: "5槽 C1+P1⭐", ret: 117.0, dd: 17.7 },
+    { name: "LIVE16 M2", sub: "3槽 洁净", ret: 83.6, dd: 13.5 },
+    { name: "ALL48 全池", sub: "5槽 洁净", ret: 77.1, dd: 27.7 },
+    { name: "5Y 14幸存币", sub: "5槽 洁净", ret: 107.6, dd: 29.4 },
+  ];
+  const left = 44, right = 665, top = 16, bottom = 198;
+  const minV = -25, maxV = 130;
+  const yOf = v => bottom - ((v - minV) / (maxV - minV)) * (bottom - top);
+  const y0 = yOf(0);
+
+  [-20, 0, 30, 60, 90, 120].forEach(t => {
+    const y = yOf(t);
+    svg.appendChild(el("line", { x1: left, y1: y, x2: right, y2: y, class: t === 0 ? "zero-line" : "grid-line" }));
+    svg.appendChild(el("text", { x: left - 6, y: y + 3.5, "text-anchor": "end", class: "svg-muted" }, t + "%"));
+  });
+
+  const step = (right - left) / groups.length;
+  groups.forEach((g, i) => {
+    const cx = left + step * (i + 0.5);
+    const w = 22;
+    // Return bar
+    const ry = g.ret >= 0 ? yOf(g.ret) : y0;
+    const rh = Math.abs(yOf(g.ret) - y0);
+    const rc = g.ret >= 0 ? "var(--success,#22c55e)" : "var(--destructive,#ef4444)";
+    svg.appendChild(el("rect", { x: cx - w - 2, y: ry, width: w, height: rh, rx: 3, fill: rc, opacity: g.ret > 110 ? "1" : "0.85" }));
+    svg.appendChild(el("text", {
+      x: cx - w/2 - 2,
+      y: g.ret >= 0 ? ry - 4 : ry + rh + 11,
+      "text-anchor": "middle", class: "svg-val"
+    }, (g.ret >= 0 ? "+" : "") + g.ret.toFixed(0) + "%"));
+
+    // MaxDD bar (plotted positive upward for direct visual magnitude comparison)
+    const dy = yOf(g.dd);
+    const dh = y0 - dy;
+    svg.appendChild(el("rect", { x: cx + 2, y: dy, width: w, height: dh, rx: 3, fill: "var(--warning,#f59e0b)", opacity: "0.78" }));
+    svg.appendChild(el("text", {
+      x: cx + w/2 + 2, y: dy - 4, "text-anchor": "middle", class: "svg-muted"
+    }, g.dd.toFixed(0) + "%"));
+
+    svg.appendChild(el("text", { x: cx, y: bottom + 17, "text-anchor": "middle", class: "svg-label" }, g.name));
+    svg.appendChild(el("text", { x: cx, y: bottom + 31, "text-anchor": "middle", class: "svg-muted" }, g.sub));
+  });
+})();
+
+/* ===== CHART 3: Compounding Risk Frontier (CAGR vs MaxDD vs MC P(DD>=50%)) ===== */
+(function renderChart3() {
+  const svg = document.getElementById("chart3");
+  const pts = [
+    { lbl: "0.5% / 1×", cagr: 14.3, dd: 10.2, p50: 0.0 },
+    { lbl: "1.0% / 2× ⭐", cagr: 28.5, dd: 19.6, p50: 0.0 },
+    { lbl: "2.0% / 3×", cagr: 51.8, dd: 36.1, p50: 0.6 },
+    { lbl: "3.0% / 5×", cagr: 74.1, dd: 50.3, p50: 10.0 },
+    { lbl: "5.0% / 10×", cagr: 103.7, dd: 71.5, p50: 49.9 },
+  ];
+  const left = 44, right = 655, top = 16, bottom = 175;
+  const maxV = 115;
+  const yOf = v => bottom - (v / maxV) * (bottom - top);
+  const xOf = i => left + 45 + (i / (pts.length - 1)) * (right - left - 90);
+
+  [0, 25, 50, 75, 100].forEach(t => {
+    const y = yOf(t);
+    svg.appendChild(el("line", { x1: left, y1: y, x2: right, y2: y, class: t === 0 ? "zero-line" : "grid-line" }));
+    svg.appendChild(el("text", { x: left - 6, y: y + 3.5, "text-anchor": "end", class: "svg-muted" }, t + "%"));
+  });
+
+  function drawSeries(key, color, dash, offsetFn) {
+    let d = "";
+    pts.forEach((p, i) => { d += (i === 0 ? "M" : "L") + xOf(i) + "," + yOf(p[key]); });
+    svg.appendChild(el("path", { d, fill: "none", stroke: color, "stroke-width": 2.4, "stroke-dasharray": dash || "" }));
+    pts.forEach((p, i) => {
+      const cx = xOf(i), cy = yOf(p[key]);
+      svg.appendChild(el("circle", { cx, cy, r: 4, fill: color }));
+      const [dx, dy] = offsetFn(i, p);
+      svg.appendChild(el("text", { x: cx + dx, y: cy + dy, "text-anchor": dx > 0 ? "start" : "middle", class: "svg-val", style: "fill:" + color }, p[key].toFixed(1) + "%"));
+    });
+  }
+
+  drawSeries("cagr", "var(--chart-2,#10b981)", "", () => [0, -10]);
+  drawSeries("dd", "var(--warning,#f59e0b)", "", i => (i === 0 ? [9, 3] : (i === 1 ? [0, 14] : [0, -9])));
+  drawSeries("p50", "var(--destructive,#ef4444)", "4 3", i => (i <= 2 ? [0, -8] : [0, 15]));
+
+  pts.forEach((p, i) => {
+    svg.appendChild(el("text", { x: xOf(i), y: bottom + 22, "text-anchor": "middle", class: "svg-label" }, p.lbl));
+  });
+})();
+
+/* ===== CHART 4: Log-Scale Capacity Curves ($200 -> $20M) ===== */
+(function renderChart4() {
+  const svg = document.getElementById("chart4");
+  const aums = [200, 600, 2000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000, 2500000, 5000000, 10000000, 20000000];
+  const series = [
+    {
+      name: "M2_MAJORS6", color: "var(--chart-1,#3b82f6)",
+      vals: [88.8, 88.7, 88.5, 88.3, 88.0, 87.5, 86.9, 86.1, 84.5, 82.7, 80.1, 73.3, 61.0, 35.7, -13.4]
+    },
+    {
+      name: "M2_LIVE16", color: "var(--chart-2,#10b981)",
+      vals: [76.8, 75.7, 75.3, 74.8, 74.3, 73.1, 71.9, 70.0, 66.5, 62.4, 54.9, 33.1, -3.0, -50, -50]
+    },
+    {
+      name: "C1_4H_TREND", color: "var(--chart-4,#f59e0b)",
+      vals: [34.1, 38.2, 38.0, 37.8, 37.5, 36.9, 36.3, 35.4, 33.7, 31.7, 29.0, 22.5, 12.2, -8.3, -48.2]
+    },
+    {
+      name: "C4_1H_SNIPER", color: "var(--destructive,#ef4444)",
+      vals: [52.0, 51.2, 49.7, 47.8, 45.6, 41.2, 36.3, 29.4, 12.7, -20.7, -50, -50, -50, -50, -50]
+    },
+  ];
+
+  const left = 46, right = 655, top = 16, bottom = 208;
+  const minLog = Math.log10(200), maxLog = Math.log10(20000000);
+  const minY = -50, maxY = 100;
+  const xOf = a => left + ((Math.log10(a) - minLog) / (maxLog - minLog)) * (right - left);
+  const yOf = v => bottom - ((Math.max(minY, Math.min(maxY, v)) - minY) / (maxY - minY)) * (bottom - top);
+
+  [-50, -25, 0, 25, 50, 75, 100].forEach(t => {
+    const y = yOf(t);
+    svg.appendChild(el("line", { x1: left, y1: y, x2: right, y2: y, class: t === 0 ? "zero-line" : "grid-line" }));
+    svg.appendChild(el("text", { x: left - 6, y: y + 3.5, "text-anchor": "end", class: "svg-muted" }, t + "%"));
+  });
+
+  const xTicks = [
+    [200, "$200"], [1000, "$1K"], [10000, "$10K"], [100000, "$100K"],
+    [500000, "$500K"], [1000000, "$1M"], [5000000, "$5M"], [20000000, "$20M"]
+  ];
+  xTicks.forEach(([v, lbl]) => {
+    const x = xOf(v);
+    svg.appendChild(el("line", { x1: x, y1: top, x2: x, y2: bottom, class: "grid-line" }));
+    svg.appendChild(el("text", { x, y: bottom + 17, "text-anchor": "middle", class: "svg-muted" }, lbl));
+  });
+
+  // Highlight sweet spot band ($200 ~ $100K)
+  svg.appendChild(el("rect", {
+    x: xOf(200), y: top, width: xOf(100000) - xOf(200), height: bottom - top,
+    fill: "var(--success,#22c55e)", opacity: "0.06"
+  }));
+  svg.appendChild(el("text", { x: (xOf(200) + xOf(100000)) / 2, y: bottom - 10, "text-anchor": "middle", class: "svg-muted" }, "LIVE16 黄金无损区 ($200~$100K)"));
+
+  series.forEach(s => {
+    let d = "";
+    let started = false;
+    aums.forEach((a, i) => {
+      const val = s.vals[i];
+      if (i > 0 && s.vals[i-1] <= -50 && val <= -50) return;
+      d += (!started ? "M" : "L") + xOf(a).toFixed(1) + "," + yOf(val).toFixed(1);
+      started = true;
+    });
+    svg.appendChild(el("path", { d, fill: "none", stroke: s.color, "stroke-width": 2.4 }));
+    aums.forEach((a, i) => {
+      const val = s.vals[i];
+      if (val <= -50) return;
+      svg.appendChild(el("circle", { cx: xOf(a), cy: yOf(val), r: 3, fill: s.color }));
+    });
+  });
+
+  // Key half-alpha / zero-alpha callouts
+  const ann = [
+    { a: 250000, v: 12.7, txt: "C4 半衰 $250K", color: "var(--destructive,#ef4444)", dx: -44, dy: 16 },
+    { a: 2500000, v: 33.1, txt: "LIVE16 半衰 $2.5M", color: "var(--chart-2,#10b981)", dx: -44, dy: -12 },
+    { a: 10000000, v: 35.7, txt: "MAJORS6 半衰 $10M", color: "var(--chart-1,#3b82f6)", dx: -8, dy: -16 },
+  ];
+  ann.forEach(k => {
+    svg.appendChild(el("text", {
+      x: xOf(k.a) + k.dx, y: yOf(k.v) + k.dy,
+      "text-anchor": "middle", class: "svg-val", style: "fill:" + k.color
+    }, k.txt));
+  });
+})();
+</script>
+</body>
+</html>

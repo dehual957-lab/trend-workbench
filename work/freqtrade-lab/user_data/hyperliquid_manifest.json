@@ -1,0 +1,115 @@
+{
+  "generated_at": "2026-12-01T16:51:45.477300+00:00",
+  "coins": [
+    {
+      "coin": "BTC",
+      "pair": "BTC/USDC:USDC",
+      "bars_1h": 4801,
+      "bars_4h": 4801,
+      "funding_1h_rows": 4800,
+      "mean_ann_funding_pct": 7.63,
+      "start_1h": "2026-05-15T16:00:00+00:00",
+      "end_1h": "2026-12-01T16:00:00+00:00"
+    },
+    {
+      "coin": "ETH",
+      "pair": "ETH/USDC:USDC",
+      "bars_1h": 4801,
+      "bars_4h": 4801,
+      "funding_1h_rows": 4800,
+      "mean_ann_funding_pct": 7.22,
+      "start_1h": "2026-05-15T16:00:00+00:00",
+      "end_1h": "2026-12-01T16:00:00+00:00"
+    },
+    {
+      "coin": "SOL",
+      "pair": "SOL/USDC:USDC",
+      "bars_1h": 4801,
+      "bars_4h": 4801,
+      "funding_1h_rows": 4800,
+      "mean_ann_funding_pct": 4.6,
+      "start_1h": "2026-05-15T16:00:00+00:00",
+      "end_1h": "2026-12-01T16:00:00+00:00"
+    },
+    {
+      "coin": "XRP",
+      "pair": "XRP/USDC:USDC",
+      "bars_1h": 4801,
+      "bars_4h": 4801,
+      "funding_1h_rows": 4800,
+      "mean_ann_funding_pct": 5.37,
+      "start_1h": "2026-05-15T16:00:00+00:00",
+      "end_1h": "2026-12-01T16:00:00+00:00"
+    },
+    {
+      "coin": "DOGE",
+      "pair": "DOGE/USDC:USDC",
+      "bars_1h": 4801,
+      "bars_4h": 4801,
+      "funding_1h_rows": 4800,
+      "mean_ann_funding_pct": 7.26,
+      "start_1h": "2026-05-15T16:00:00+00:00",
+      "end_1h": "2026-12-01T16:00:00+00:00"
+    },
+    {
+      "coin": "AVAX",
+      "pair": "AVAX/USDC:USDC",
+      "bars_1h": 4801,
+      "bars_4h": 4801,
+      "funding_1h_rows": 4800,
+      "mean_ann_funding_pct": 3.04,
+      "start_1h": "2026-05-15T16:00:00+00:00",
+      "end_1h": "2026-12-01T16:00:00+00:00"
+    },
+    {
+      "coin": "SUI",
+      "pair": "SUI/USDC:USDC",
+      "bars_1h": 4801,
+      "bars_4h": 4801,
+      "funding_1h_rows": 4800,
+      "mean_ann_funding_pct": 7.62,
+      "start_1h": "2026-05-15T16:00:00+00:00",
+      "end_1h": "2026-12-01T16:00:00+00:00"
+    },
+    {
+      "coin": "ARB",
+      "pair": "ARB/USDC:USDC",
+      "bars_1h": 4801,
+      "bars_4h": 4801,
+      "funding_1h_rows": 4800,
+      "mean_ann_funding_pct": 4.53,
+      "start_1h": "2026-05-15T16:00:00+00:00",
+      "end_1h": "2026-12-01T16:00:00+00:00"
+    },
+    {
+      "coin": "BNB",
+      "pair": "BNB/USDC:USDC",
+      "bars_1h": 4801,
+      "bars_4h": 4801,
+      "funding_1h_rows": 4800,
+      "mean_ann_funding_pct": 7.14,
+      "start_1h": "2026-05-15T16:00:00+00:00",
+      "end_1h": "2026-12-01T16:00:00+00:00"
+    },
+    {
+      "coin": "INJ",
+      "pair": "INJ/USDC:USDC",
+      "bars_1h": 4801,
+      "bars_4h": 4801,
+      "funding_1h_rows": 4800,
+      "mean_ann_funding_pct": 1.1,
+      "start_1h": "2026-05-15T16:00:00+00:00",
+      "end_1h": "2026-12-01T16:00:00+00:00"
+    },
+    {
+      "coin": "WIF",
+      "pair": "WIF/USDC:USDC",
+      "bars_1h": 4801,
+      "bars_4h": 4801,
+      "funding_1h_rows": 4800,
+      "mean_ann_funding_pct": 8.88,
+      "start_1h": "2026-05-15T16:00:00+00:00",
+      "end_1h": "2026-12-01T16:00:00+00:00"
+    }
+  ]
+}

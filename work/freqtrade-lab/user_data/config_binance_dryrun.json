@@ -1,0 +1,88 @@
+{
+  "$schema": "https://schema.freqtrade.io/schema.json",
+  "bot_name": "trend-workbench-binance-dryrun",
+  "max_open_trades": 3,
+  "stake_currency": "USDT",
+  "stake_amount": "unlimited",
+  "tradable_balance_ratio": 0.9,
+  "fiat_display_currency": "USD",
+  "dry_run": true,
+  "dry_run_wallet": 600.0,
+  "cancel_open_orders_on_exit": true,
+  "trading_mode": "futures",
+  "margin_mode": "isolated",
+  "fee": 0.0005,
+  "unfilledtimeout": {
+    "entry": 10,
+    "exit": 10,
+    "exit_timeout_count": 0,
+    "unit": "minutes"
+  },
+  "entry_pricing": {
+    "price_side": "other",
+    "use_order_book": true,
+    "order_book_top": 1,
+    "price_last_balance": 0.0
+  },
+  "exit_pricing": {
+    "price_side": "other",
+    "use_order_book": true,
+    "order_book_top": 1
+  },
+  "exchange": {
+    "name": "binance",
+    "key": "",
+    "secret": "",
+    "ccxt_config": {
+      "enableRateLimit": true,
+      "proxies": {
+        "http": "http://127.0.0.1:7890",
+        "https": "http://127.0.0.1:7890"
+      }
+    },
+    "ccxt_async_config": {
+      "enableRateLimit": true,
+      "aiohttp_proxy": "http://127.0.0.1:7890"
+    },
+    "pair_whitelist": [
+      "ETH/USDT:USDT",
+      "XRP/USDT:USDT",
+      "BCH/USDT:USDT",
+      "SOL/USDT:USDT",
+      "DOGE/USDT:USDT",
+      "AVAX/USDT:USDT",
+      "ADA/USDT:USDT",
+      "UNI/USDT:USDT",
+      "ARB/USDT:USDT",
+      "NEAR/USDT:USDT",
+      "SUI/USDT:USDT",
+      "APT/USDT:USDT",
+      "1000PEPE/USDT:USDT",
+      "BNB/USDT:USDT",
+      "TRX/USDT:USDT",
+      "1000SHIB/USDT:USDT"
+    ],
+    "pair_blacklist": []
+  },
+  "pairlists": [
+    {
+      "method": "StaticPairList"
+    }
+  ],
+  "api_server": {
+    "enabled": false,
+    "listen_ip_address": "127.0.0.1",
+    "listen_port": 8081,
+    "verbosity": "error",
+    "enable_openapi": false,
+    "jwt_secret_key": "change-me-local-dryrun-only",
+    "ws_token": "change-me-ws-local",
+    "CORS_origins": [],
+    "username": "freqtrader",
+    "password": "change-me-local-only"
+  },
+  "dataformat_ohlcv": "feather",
+  "internals": {
+    "process_throttle_secs": 5
+  }
+}

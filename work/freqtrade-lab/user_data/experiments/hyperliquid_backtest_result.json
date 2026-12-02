@@ -1,0 +1,81 @@
+{
+  "strategy": "ChanM2TripleStrategy",
+  "timerange": "20260615-20261130",
+  "initial_wallet": 600.0,
+  "final_balance": 657.5,
+  "total_profit_usd": 57.5,
+  "total_profit_pct": 9.58,
+  "cagr_pct": 22.01,
+  "max_dd_pct": 8.24,
+  "sharpe_ann": 1.116,
+  "sortino_ann": 3.627,
+  "calmar": 2.672,
+  "trades": 75,
+  "win_rate_pct": 28.0,
+  "profit_factor": 1.31,
+  "long_trades": 23,
+  "short_trades": 52,
+  "long_profit_usd": 43.32,
+  "short_profit_usd": 14.18,
+  "liquidations": 0,
+  "ex_top5_usd": -73.41,
+  "ex_top10_usd": -128.07,
+  "top10_share_pct": 322.7,
+  "dsr_n10": 0.178,
+  "dsr_n50": 0.0429,
+  "skew": 4.232,
+  "kurt": 27.591,
+  "kelly_full_pct": 7.7,
+  "kelly_quarter_pct": 1.93,
+  "yearly_return_pct": {
+    "2026": 9.58
+  },
+  "tag_stats": {
+    "P1_S": {
+      "trades": 28,
+      "wins": 5,
+      "pnl": -39.87,
+      "win_rate_pct": 17.9
+    },
+    "C1_S": {
+      "trades": 10,
+      "wins": 3,
+      "pnl": 5.92,
+      "win_rate_pct": 30.0
+    },
+    "C4_S": {
+      "trades": 14,
+      "wins": 7,
+      "pnl": 48.13,
+      "win_rate_pct": 50.0
+    },
+    "C4_L": {
+      "trades": 9,
+      "wins": 2,
+      "pnl": 20.51,
+      "win_rate_pct": 22.2
+    },
+    "C1_L": {
+      "trades": 11,
+      "wins": 3,
+      "pnl": 24.82,
+      "win_rate_pct": 27.3
+    },
+    "P1_L": {
+      "trades": 3,
+      "wins": 1,
+      "pnl": -2.0,
+      "win_rate_pct": 33.3
+    }
+  },
+  "name": "HL_NATIVE_6M",
+  "pairs_count": 11,
+  "fee_bps": 4.5,
+  "max_open_trades": 3,
+  "env_overrides": {
+    "FT_ROUTING_MODE": "CAUSAL_180D",
+    "FT_RISK_PCT": "0.01",
+    "FT_EQUITY_CAP_USD": "600"
+  },
+  "elapsed_s": 46.58
+}

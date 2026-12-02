@@ -1,0 +1,880 @@
+{
+  "generated_at": "2026-12-01T18:24:09.518115+00:00",
+  "wfo_annual_splits": [
+    {
+      "fold": "2022_BEAR",
+      "timerange": "20220201-20221231",
+      "m2_ret_pct": -6.64,
+      "m2_dd_pct": 12.36,
+      "m2_sr": -0.642,
+      "m2_pf": 0.776,
+      "ad3d_ret_pct": -11.21,
+      "ad3d_dd_pct": 14.77,
+      "ad3d_sr": -1.195,
+      "ad3d_pf": 0.695
+    },
+    {
+      "fold": "2023_CHOP",
+      "timerange": "20230101-20231231",
+      "m2_ret_pct": 23.85,
+      "m2_dd_pct": 14.95,
+      "m2_sr": 1.303,
+      "m2_pf": 1.84,
+      "ad3d_ret_pct": 23.44,
+      "ad3d_dd_pct": 16.5,
+      "ad3d_sr": 1.171,
+      "ad3d_pf": 1.859
+    },
+    {
+      "fold": "2024_BULL",
+      "timerange": "20240101-20241231",
+      "m2_ret_pct": 7.59,
+      "m2_dd_pct": 12.06,
+      "m2_sr": 0.414,
+      "m2_pf": 1.094,
+      "ad3d_ret_pct": 3.98,
+      "ad3d_dd_pct": 13.75,
+      "ad3d_sr": 0.277,
+      "ad3d_pf": 1.049
+    },
+    {
+      "fold": "2025_VOLA",
+      "timerange": "20250101-20251231",
+      "m2_ret_pct": 30.04,
+      "m2_dd_pct": 12.67,
+      "m2_sr": 1.279,
+      "m2_pf": 1.461,
+      "ad3d_ret_pct": 11.86,
+      "ad3d_dd_pct": 19.74,
+      "ad3d_sr": 0.666,
+      "ad3d_pf": 1.177
+    },
+    {
+      "fold": "2026_TRND",
+      "timerange": "20260101-20261130",
+      "m2_ret_pct": 31.51,
+      "m2_dd_pct": 20.25,
+      "m2_sr": 1.4,
+      "m2_pf": 1.36,
+      "ad3d_ret_pct": 32.95,
+      "ad3d_dd_pct": 20.06,
+      "ad3d_sr": 1.356,
+      "ad3d_pf": 1.329
+    }
+  ],
+  "cost_elasticity_sweep": [
+    {
+      "fee_bps_oneway": 5,
+      "total_profit_pct": 91.27,
+      "cagr_pct": 24.22,
+      "max_dd_pct": 12.11,
+      "sharpe_ann": 1.197,
+      "profit_factor": 1.421
+    },
+    {
+      "fee_bps_oneway": 8,
+      "total_profit_pct": 84.27,
+      "cagr_pct": 22.69,
+      "max_dd_pct": 12.96,
+      "sharpe_ann": 1.119,
+      "profit_factor": 1.381
+    },
+    {
+      "fee_bps_oneway": 12,
+      "total_profit_pct": 74.88,
+      "cagr_pct": 20.56,
+      "max_dd_pct": 14.18,
+      "sharpe_ann": 1.013,
+      "profit_factor": 1.33
+    },
+    {
+      "fee_bps_oneway": 15,
+      "total_profit_pct": 67.76,
+      "cagr_pct": 18.89,
+      "max_dd_pct": 15.17,
+      "sharpe_ann": 0.932,
+      "profit_factor": 1.293
+    },
+    {
+      "fee_bps_oneway": 20,
+      "total_profit_pct": 54.42,
+      "cagr_pct": 15.64,
+      "max_dd_pct": 17.17,
+      "sharpe_ann": 0.783,
+      "profit_factor": 1.229
+    },
+    {
+      "fee_bps_oneway": 25,
+      "total_profit_pct": 42.67,
+      "cagr_pct": 12.62,
+      "max_dd_pct": 19.08,
+      "sharpe_ann": 0.648,
+      "profit_factor": 1.177
+    },
+    {
+      "fee_bps_oneway": 30,
+      "total_profit_pct": 29.55,
+      "cagr_pct": 9.04,
+      "max_dd_pct": 21.17,
+      "sharpe_ann": 0.496,
+      "profit_factor": 1.121
+    }
+  ],
+  "parameter_plateau_8_variants": [
+    {
+      "strategy": "ChanM2TripleStrategy",
+      "timerange": "20240101-20261130",
+      "initial_wallet": 600.0,
+      "final_balance": 951.53,
+      "total_profit_usd": 351.53,
+      "total_profit_pct": 58.59,
+      "cagr_pct": 17.15,
+      "max_dd_pct": 8.19,
+      "sharpe_ann": 1.005,
+      "sortino_ann": 2.551,
+      "calmar": 2.095,
+      "trades": 276,
+      "win_rate_pct": 31.16,
+      "profit_factor": 1.445,
+      "long_trades": 144,
+      "short_trades": 132,
+      "long_profit_usd": 171.95,
+      "short_profit_usd": 179.58,
+      "liquidations": 0,
+      "ex_top5_usd": 57.98,
+      "ex_top10_usd": -128.65,
+      "top10_share_pct": 136.6,
+      "dsr_n10": 0.5682,
+      "dsr_n50": 0.2478,
+      "skew": 7.082,
+      "kurt": 70.769,
+      "kelly_full_pct": 7.95,
+      "kelly_quarter_pct": 1.99,
+      "yearly_return_pct": {
+        "2024": 15.09,
+        "2025": 15.17,
+        "2026": 28.33
+      },
+      "tag_stats": {
+        "C1_L": {
+          "trades": 61,
+          "wins": 18,
+          "pnl": 94.2,
+          "win_rate_pct": 29.5
+        },
+        "P1_L": {
+          "trades": 50,
+          "wins": 20,
+          "pnl": -32.15,
+          "win_rate_pct": 40.0
+        },
+        "P1_S": {
+          "trades": 55,
+          "wins": 15,
+          "pnl": -38.71,
+          "win_rate_pct": 27.3
+        },
+        "C4_S": {
+          "trades": 38,
+          "wins": 10,
+          "pnl": 97.81,
+          "win_rate_pct": 26.3
+        },
+        "C4_L": {
+          "trades": 33,
+          "wins": 9,
+          "pnl": 109.9,
+          "win_rate_pct": 27.3
+        },
+        "C1_S": {
+          "trades": 39,
+          "wins": 14,
+          "pnl": 120.48,
+          "win_rate_pct": 35.9
+        }
+      },
+      "name": "V1_BASE_N45_SL20",
+      "pairs_count": 8,
+      "fee_bps": 12.0,
+      "max_open_trades": 3,
+      "env_overrides": {
+        "FT_ROUTING_MODE": "CAUSAL_180D",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600",
+        "FT_DONCHIAN_N": "45",
+        "FT_C1_SL_ATR": "2.0",
+        "FT_P1_TRAIL_ATR": "3.0",
+        "FT_C4_TRAIL_ATR4H": "3.0"
+      },
+      "elapsed_s": 136.31
+    },
+    {
+      "strategy": "ChanM2TripleStrategy",
+      "timerange": "20240101-20261130",
+      "initial_wallet": 600.0,
+      "final_balance": 1063.72,
+      "total_profit_usd": 463.72,
+      "total_profit_pct": 77.29,
+      "cagr_pct": 21.72,
+      "max_dd_pct": 7.65,
+      "sharpe_ann": 1.194,
+      "sortino_ann": 3.288,
+      "calmar": 2.841,
+      "trades": 282,
+      "win_rate_pct": 31.91,
+      "profit_factor": 1.59,
+      "long_trades": 149,
+      "short_trades": 133,
+      "long_profit_usd": 283.83,
+      "short_profit_usd": 179.89,
+      "liquidations": 0,
+      "ex_top5_usd": 115.78,
+      "ex_top10_usd": -92.65,
+      "top10_share_pct": 120.0,
+      "dsr_n10": 0.7313,
+      "dsr_n50": 0.3769,
+      "skew": 8.429,
+      "kurt": 98.648,
+      "kelly_full_pct": 8.0,
+      "kelly_quarter_pct": 2.0,
+      "yearly_return_pct": {
+        "2024": 36.51,
+        "2025": 14.73,
+        "2026": 26.05
+      },
+      "tag_stats": {
+        "C1_L": {
+          "trades": 68,
+          "wins": 21,
+          "pnl": 200.4,
+          "win_rate_pct": 30.9
+        },
+        "P1_L": {
+          "trades": 50,
+          "wins": 19,
+          "pnl": -34.7,
+          "win_rate_pct": 38.0
+        },
+        "P1_S": {
+          "trades": 53,
+          "wins": 15,
+          "pnl": -34.5,
+          "win_rate_pct": 28.3
+        },
+        "C4_S": {
+          "trades": 38,
+          "wins": 10,
+          "pnl": 98.81,
+          "win_rate_pct": 26.3
+        },
+        "C4_L": {
+          "trades": 31,
+          "wins": 9,
+          "pnl": 118.14,
+          "win_rate_pct": 29.0
+        },
+        "C1_S": {
+          "trades": 42,
+          "wins": 16,
+          "pnl": 115.58,
+          "win_rate_pct": 38.1
+        }
+      },
+      "name": "V2_N36_MINUS20",
+      "pairs_count": 8,
+      "fee_bps": 12.0,
+      "max_open_trades": 3,
+      "env_overrides": {
+        "FT_ROUTING_MODE": "CAUSAL_180D",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600",
+        "FT_DONCHIAN_N": "36",
+        "FT_C1_SL_ATR": "2.0",
+        "FT_P1_TRAIL_ATR": "3.0",
+        "FT_C4_TRAIL_ATR4H": "3.0"
+      },
+      "elapsed_s": 138.11
+    },
+    {
+      "strategy": "ChanM2TripleStrategy",
+      "timerange": "20240101-20261130",
+      "initial_wallet": 600.0,
+      "final_balance": 910.16,
+      "total_profit_usd": 310.16,
+      "total_profit_pct": 51.69,
+      "cagr_pct": 15.38,
+      "max_dd_pct": 9.41,
+      "sharpe_ann": 0.911,
+      "sortino_ann": 2.294,
+      "calmar": 1.635,
+      "trades": 272,
+      "win_rate_pct": 30.88,
+      "profit_factor": 1.39,
+      "long_trades": 141,
+      "short_trades": 131,
+      "long_profit_usd": 156.14,
+      "short_profit_usd": 154.01,
+      "liquidations": 0,
+      "ex_top5_usd": 24.65,
+      "ex_top10_usd": -161.28,
+      "top10_share_pct": 152.0,
+      "dsr_n10": 0.4914,
+      "dsr_n50": 0.1951,
+      "skew": 7.113,
+      "kurt": 71.597,
+      "kelly_full_pct": 6.96,
+      "kelly_quarter_pct": 1.74,
+      "yearly_return_pct": {
+        "2024": 11.9,
+        "2025": 14.14,
+        "2026": 25.66
+      },
+      "tag_stats": {
+        "P1_L": {
+          "trades": 52,
+          "wins": 20,
+          "pnl": -36.12,
+          "win_rate_pct": 38.5
+        },
+        "P1_S": {
+          "trades": 55,
+          "wins": 15,
+          "pnl": -38.62,
+          "win_rate_pct": 27.3
+        },
+        "C4_S": {
+          "trades": 38,
+          "wins": 10,
+          "pnl": 97.92,
+          "win_rate_pct": 26.3
+        },
+        "C1_L": {
+          "trades": 56,
+          "wins": 17,
+          "pnl": 82.37,
+          "win_rate_pct": 30.4
+        },
+        "C4_L": {
+          "trades": 33,
+          "wins": 9,
+          "pnl": 109.9,
+          "win_rate_pct": 27.3
+        },
+        "C1_S": {
+          "trades": 38,
+          "wins": 13,
+          "pnl": 94.72,
+          "win_rate_pct": 34.2
+        }
+      },
+      "name": "V3_N54_PLUS20",
+      "pairs_count": 8,
+      "fee_bps": 12.0,
+      "max_open_trades": 3,
+      "env_overrides": {
+        "FT_ROUTING_MODE": "CAUSAL_180D",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600",
+        "FT_DONCHIAN_N": "54",
+        "FT_C1_SL_ATR": "2.0",
+        "FT_P1_TRAIL_ATR": "3.0",
+        "FT_C4_TRAIL_ATR4H": "3.0"
+      },
+      "elapsed_s": 136.79
+    },
+    {
+      "strategy": "ChanM2TripleStrategy",
+      "timerange": "20240101-20261130",
+      "initial_wallet": 600.0,
+      "final_balance": 971.92,
+      "total_profit_usd": 371.92,
+      "total_profit_pct": 61.99,
+      "cagr_pct": 18.01,
+      "max_dd_pct": 9.21,
+      "sharpe_ann": 0.968,
+      "sortino_ann": 2.574,
+      "calmar": 1.955,
+      "trades": 301,
+      "win_rate_pct": 27.24,
+      "profit_factor": 1.421,
+      "long_trades": 160,
+      "short_trades": 141,
+      "long_profit_usd": 191.34,
+      "short_profit_usd": 180.58,
+      "liquidations": 0,
+      "ex_top5_usd": 44.11,
+      "ex_top10_usd": -158.79,
+      "top10_share_pct": 142.7,
+      "dsr_n10": 0.5385,
+      "dsr_n50": 0.2244,
+      "skew": 7.368,
+      "kurt": 75.308,
+      "kelly_full_pct": 6.66,
+      "kelly_quarter_pct": 1.66,
+      "yearly_return_pct": {
+        "2024": 18.32,
+        "2025": 19.81,
+        "2026": 23.86
+      },
+      "tag_stats": {
+        "C1_L": {
+          "trades": 68,
+          "wins": 18,
+          "pnl": 123.7,
+          "win_rate_pct": 26.5
+        },
+        "P1_L": {
+          "trades": 55,
+          "wins": 17,
+          "pnl": -69.1,
+          "win_rate_pct": 30.9
+        },
+        "P1_S": {
+          "trades": 60,
+          "wins": 14,
+          "pnl": -80.79,
+          "win_rate_pct": 23.3
+        },
+        "C4_S": {
+          "trades": 42,
+          "wins": 10,
+          "pnl": 108.42,
+          "win_rate_pct": 23.8
+        },
+        "C4_L": {
+          "trades": 37,
+          "wins": 9,
+          "pnl": 136.73,
+          "win_rate_pct": 24.3
+        },
+        "C1_S": {
+          "trades": 39,
+          "wins": 14,
+          "pnl": 152.95,
+          "win_rate_pct": 35.9
+        }
+      },
+      "name": "V4_SL_MINUS20",
+      "pairs_count": 8,
+      "fee_bps": 12.0,
+      "max_open_trades": 3,
+      "env_overrides": {
+        "FT_ROUTING_MODE": "CAUSAL_180D",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600",
+        "FT_DONCHIAN_N": "45",
+        "FT_C1_SL_ATR": "1.6",
+        "FT_P1_SL_ATR": "1.44",
+        "FT_C4_SL_ATR1H": "1.44"
+      },
+      "elapsed_s": 135.36
+    },
+    {
+      "strategy": "ChanM2TripleStrategy",
+      "timerange": "20240101-20261130",
+      "initial_wallet": 600.0,
+      "final_balance": 864.35,
+      "total_profit_usd": 264.35,
+      "total_profit_pct": 44.06,
+      "cagr_pct": 13.35,
+      "max_dd_pct": 9.0,
+      "sharpe_ann": 0.859,
+      "sortino_ann": 1.865,
+      "calmar": 1.483,
+      "trades": 264,
+      "win_rate_pct": 32.58,
+      "profit_factor": 1.365,
+      "long_trades": 136,
+      "short_trades": 128,
+      "long_profit_usd": 111.41,
+      "short_profit_usd": 152.93,
+      "liquidations": 0,
+      "ex_top5_usd": 5.44,
+      "ex_top10_usd": -160.88,
+      "top10_share_pct": 160.9,
+      "dsr_n10": 0.45,
+      "dsr_n50": 0.1709,
+      "skew": 6.949,
+      "kurt": 70.841,
+      "kelly_full_pct": 7.21,
+      "kelly_quarter_pct": 1.8,
+      "yearly_return_pct": {
+        "2024": 10.34,
+        "2025": 9.39,
+        "2026": 24.33
+      },
+      "tag_stats": {
+        "C1_L": {
+          "trades": 57,
+          "wins": 17,
+          "pnl": 51.47,
+          "win_rate_pct": 29.8
+        },
+        "P1_L": {
+          "trades": 47,
+          "wins": 20,
+          "pnl": -25.57,
+          "win_rate_pct": 42.6
+        },
+        "P1_S": {
+          "trades": 56,
+          "wins": 16,
+          "pnl": -33.04,
+          "win_rate_pct": 28.6
+        },
+        "C4_S": {
+          "trades": 34,
+          "wins": 9,
+          "pnl": 80.87,
+          "win_rate_pct": 26.5
+        },
+        "C4_L": {
+          "trades": 32,
+          "wins": 9,
+          "pnl": 85.52,
+          "win_rate_pct": 28.1
+        },
+        "C1_S": {
+          "trades": 38,
+          "wins": 15,
+          "pnl": 105.1,
+          "win_rate_pct": 39.5
+        }
+      },
+      "name": "V5_SL_PLUS20",
+      "pairs_count": 8,
+      "fee_bps": 12.0,
+      "max_open_trades": 3,
+      "env_overrides": {
+        "FT_ROUTING_MODE": "CAUSAL_180D",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600",
+        "FT_DONCHIAN_N": "45",
+        "FT_C1_SL_ATR": "2.4",
+        "FT_P1_SL_ATR": "2.16",
+        "FT_C4_SL_ATR1H": "2.16"
+      },
+      "elapsed_s": 136.57
+    },
+    {
+      "strategy": "ChanM2TripleStrategy",
+      "timerange": "20240101-20261130",
+      "initial_wallet": 600.0,
+      "final_balance": 953.37,
+      "total_profit_usd": 353.37,
+      "total_profit_pct": 58.9,
+      "cagr_pct": 17.23,
+      "max_dd_pct": 9.33,
+      "sharpe_ann": 1.011,
+      "sortino_ann": 2.471,
+      "calmar": 1.846,
+      "trades": 292,
+      "win_rate_pct": 30.14,
+      "profit_factor": 1.438,
+      "long_trades": 152,
+      "short_trades": 140,
+      "long_profit_usd": 149.3,
+      "short_profit_usd": 204.07,
+      "liquidations": 0,
+      "ex_top5_usd": 52.2,
+      "ex_top10_usd": -142.78,
+      "top10_share_pct": 140.4,
+      "dsr_n10": 0.5733,
+      "dsr_n50": 0.2533,
+      "skew": 6.843,
+      "kurt": 65.096,
+      "kelly_full_pct": 7.55,
+      "kelly_quarter_pct": 1.89,
+      "yearly_return_pct": {
+        "2024": 20.28,
+        "2025": 14.37,
+        "2026": 24.24
+      },
+      "tag_stats": {
+        "C1_L": {
+          "trades": 66,
+          "wins": 17,
+          "pnl": 59.15,
+          "win_rate_pct": 25.8
+        },
+        "P1_L": {
+          "trades": 52,
+          "wins": 16,
+          "pnl": -56.27,
+          "win_rate_pct": 30.8
+        },
+        "P1_S": {
+          "trades": 56,
+          "wins": 17,
+          "pnl": -15.83,
+          "win_rate_pct": 30.4
+        },
+        "C4_S": {
+          "trades": 43,
+          "wins": 12,
+          "pnl": 103.88,
+          "win_rate_pct": 27.9
+        },
+        "C4_L": {
+          "trades": 34,
+          "wins": 12,
+          "pnl": 146.42,
+          "win_rate_pct": 35.3
+        },
+        "C1_S": {
+          "trades": 41,
+          "wins": 14,
+          "pnl": 116.02,
+          "win_rate_pct": 34.1
+        }
+      },
+      "name": "V6_TRAIL_MINUS20",
+      "pairs_count": 8,
+      "fee_bps": 12.0,
+      "max_open_trades": 3,
+      "env_overrides": {
+        "FT_ROUTING_MODE": "CAUSAL_180D",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600",
+        "FT_DONCHIAN_N": "45",
+        "FT_P1_TRAIL_ATR": "2.4",
+        "FT_C4_TRAIL_ATR4H": "2.4"
+      },
+      "elapsed_s": 200.38
+    },
+    {
+      "strategy": "ChanM2TripleStrategy",
+      "timerange": "20240101-20261130",
+      "initial_wallet": 600.0,
+      "final_balance": 981.66,
+      "total_profit_usd": 381.66,
+      "total_profit_pct": 63.61,
+      "cagr_pct": 18.41,
+      "max_dd_pct": 9.15,
+      "sharpe_ann": 1.035,
+      "sortino_ann": 2.84,
+      "calmar": 2.013,
+      "trades": 254,
+      "win_rate_pct": 30.31,
+      "profit_factor": 1.504,
+      "long_trades": 130,
+      "short_trades": 124,
+      "long_profit_usd": 223.25,
+      "short_profit_usd": 158.41,
+      "liquidations": 0,
+      "ex_top5_usd": 56.4,
+      "ex_top10_usd": -122.66,
+      "top10_share_pct": 132.1,
+      "dsr_n10": 0.5984,
+      "dsr_n50": 0.2569,
+      "skew": 8.833,
+      "kurt": 114.115,
+      "kelly_full_pct": 8.0,
+      "kelly_quarter_pct": 2.0,
+      "yearly_return_pct": {
+        "2024": 21.17,
+        "2025": 9.88,
+        "2026": 32.57
+      },
+      "tag_stats": {
+        "C1_L": {
+          "trades": 55,
+          "wins": 16,
+          "pnl": 105.15,
+          "win_rate_pct": 29.1
+        },
+        "P1_L": {
+          "trades": 44,
+          "wins": 15,
+          "pnl": -29.76,
+          "win_rate_pct": 34.1
+        },
+        "P1_S": {
+          "trades": 54,
+          "wins": 16,
+          "pnl": -44.03,
+          "win_rate_pct": 29.6
+        },
+        "C4_S": {
+          "trades": 36,
+          "wins": 9,
+          "pnl": 74.52,
+          "win_rate_pct": 25.0
+        },
+        "C4_L": {
+          "trades": 31,
+          "wins": 9,
+          "pnl": 147.86,
+          "win_rate_pct": 29.0
+        },
+        "C1_S": {
+          "trades": 34,
+          "wins": 12,
+          "pnl": 127.91,
+          "win_rate_pct": 35.3
+        }
+      },
+      "name": "V7_TRAIL_PLUS20",
+      "pairs_count": 8,
+      "fee_bps": 12.0,
+      "max_open_trades": 3,
+      "env_overrides": {
+        "FT_ROUTING_MODE": "CAUSAL_180D",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600",
+        "FT_DONCHIAN_N": "45",
+        "FT_P1_TRAIL_ATR": "3.6",
+        "FT_C4_TRAIL_ATR4H": "3.6"
+      },
+      "elapsed_s": 136.16
+    },
+    {
+      "strategy": "ChanM2TripleStrategy",
+      "timerange": "20240101-20261130",
+      "initial_wallet": 600.0,
+      "final_balance": 973.09,
+      "total_profit_usd": 373.09,
+      "total_profit_pct": 62.18,
+      "cagr_pct": 18.06,
+      "max_dd_pct": 9.36,
+      "sharpe_ann": 0.918,
+      "sortino_ann": 2.411,
+      "calmar": 1.93,
+      "trades": 308,
+      "win_rate_pct": 30.19,
+      "profit_factor": 1.412,
+      "long_trades": 167,
+      "short_trades": 141,
+      "long_profit_usd": 125.08,
+      "short_profit_usd": 248.0,
+      "liquidations": 0,
+      "ex_top5_usd": 1.92,
+      "ex_top10_usd": -184.71,
+      "top10_share_pct": 149.5,
+      "dsr_n10": 0.497,
+      "dsr_n50": 0.1867,
+      "skew": 9.171,
+      "kurt": 125.822,
+      "kelly_full_pct": 6.41,
+      "kelly_quarter_pct": 1.6,
+      "yearly_return_pct": {
+        "2024": 15.72,
+        "2025": 9.79,
+        "2026": 36.68
+      },
+      "tag_stats": {
+        "C1_L": {
+          "trades": 60,
+          "wins": 18,
+          "pnl": 94.73,
+          "win_rate_pct": 30.0
+        },
+        "P1_L": {
+          "trades": 49,
+          "wins": 20,
+          "pnl": -25.66,
+          "win_rate_pct": 40.8
+        },
+        "P1_S": {
+          "trades": 51,
+          "wins": 15,
+          "pnl": -27.25,
+          "win_rate_pct": 29.4
+        },
+        "C4_S": {
+          "trades": 54,
+          "wins": 14,
+          "pnl": 209.18,
+          "win_rate_pct": 25.9
+        },
+        "C4_L": {
+          "trades": 58,
+          "wins": 13,
+          "pnl": 56.01,
+          "win_rate_pct": 22.4
+        },
+        "C1_S": {
+          "trades": 36,
+          "wins": 13,
+          "pnl": 66.07,
+          "win_rate_pct": 36.1
+        }
+      },
+      "name": "V8_TBR_052",
+      "pairs_count": 8,
+      "fee_bps": 12.0,
+      "max_open_trades": 3,
+      "env_overrides": {
+        "FT_ROUTING_MODE": "CAUSAL_180D",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600",
+        "FT_DONCHIAN_N": "45",
+        "FT_C4_TBR_MIN": "0.52"
+      },
+      "elapsed_s": 159.08
+    }
+  ],
+  "cscv_pbo": {
+    "pbo": 0.6039,
+    "median_logit": -0.2231,
+    "n_combos": 924
+  },
+  "gate_verdict": {
+    "candidate": "Adaptive3DRouterStrategy (C1+P1+C4+SidewaysMR)",
+    "verdict": "REJECT",
+    "hard_passed": 4,
+    "hard_total": 5,
+    "soft_passed": 0,
+    "soft_total": 1,
+    "checks": [
+      {
+        "gate_id": "G1_LOOKAHEAD",
+        "name": "零未来函数审计",
+        "passed": true,
+        "severity": "HARD",
+        "observed": "PASS",
+        "threshold": "lookahead_passed == True"
+      },
+      {
+        "gate_id": "G2_PLATEAU",
+        "name": "±20% 参数高原检验",
+        "passed": true,
+        "severity": "HARD",
+        "observed": "min_PF=1.36 (n=8)",
+        "threshold": "所有 ±20% 邻域 PF ≥ 1.05（拒绝 F1 式孤立尖峰）"
+      },
+      {
+        "gate_id": "G3_STATS",
+        "name": "DSR & CSCV-PBO 统计防过拟合",
+        "passed": false,
+        "severity": "SOFT",
+        "observed": "SR=0.77, DSR(10)=0.40, PBO=0.60",
+        "threshold": "SR≥0.80, DSR(10)≥0.60, PBO≤0.45"
+      },
+      {
+        "gate_id": "G4_OOS_REGIME",
+        "name": "2022熊市存活 & 24新币盲测",
+        "passed": false,
+        "severity": "HARD",
+        "observed": "2022=-11.2%, OOS24_PF=0.92",
+        "threshold": "2022 ≥ -12% 且 OOS24 PF ≥ 1.08"
+      },
+      {
+        "gate_id": "G5_COST",
+        "name": "20bps 极限成本抗压",
+        "passed": true,
+        "severity": "HARD",
+        "observed": "20bp_Ret=+54.4%",
+        "threshold": "20bps 单边成本下累计收益 > 0%"
+      },
+      {
+        "gate_id": "G6_RISK",
+        "name": "回撤与零爆仓硬护栏",
+        "passed": true,
+        "severity": "HARD",
+        "observed": "DD=18.9%, liqs=0",
+        "threshold": "liqs == 0 且 MaxDD ≤ 25%"
+      }
+    ]
+  }
+}

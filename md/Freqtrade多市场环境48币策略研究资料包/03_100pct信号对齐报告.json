@@ -1,0 +1,164 @@
+{
+  "per_symbol": {
+    "ETHUSDT": {
+      "c1": {
+        "py": 92,
+        "ts": 92,
+        "both": 92,
+        "only_py": 0,
+        "only_ts": 0,
+        "jaccard_pct": 100.0,
+        "precision_pct": 100.0,
+        "recall_pct": 100.0
+      },
+      "p1": {
+        "py": 13,
+        "ts": 13,
+        "both": 13,
+        "only_py": 0,
+        "only_ts": 0,
+        "jaccard_pct": 100.0,
+        "precision_pct": 100.0,
+        "recall_pct": 100.0
+      },
+      "c4": {
+        "py": 17,
+        "ts": 17,
+        "both": 17,
+        "only_py": 0,
+        "only_ts": 0,
+        "jaccard_pct": 100.0,
+        "precision_pct": 100.0,
+        "recall_pct": 100.0
+      }
+    },
+    "SOLUSDT": {
+      "c1": {
+        "py": 108,
+        "ts": 108,
+        "both": 108,
+        "only_py": 0,
+        "only_ts": 0,
+        "jaccard_pct": 100.0,
+        "precision_pct": 100.0,
+        "recall_pct": 100.0
+      },
+      "p1": {
+        "py": 14,
+        "ts": 14,
+        "both": 14,
+        "only_py": 0,
+        "only_ts": 0,
+        "jaccard_pct": 100.0,
+        "precision_pct": 100.0,
+        "recall_pct": 100.0
+      },
+      "c4": {
+        "py": 18,
+        "ts": 18,
+        "both": 18,
+        "only_py": 0,
+        "only_ts": 0,
+        "jaccard_pct": 100.0,
+        "precision_pct": 100.0,
+        "recall_pct": 100.0
+      }
+    },
+    "1000PEPEUSDT": {
+      "c1": {
+        "py": 79,
+        "ts": 79,
+        "both": 79,
+        "only_py": 0,
+        "only_ts": 0,
+        "jaccard_pct": 100.0,
+        "precision_pct": 100.0,
+        "recall_pct": 100.0
+      },
+      "p1": {
+        "py": 27,
+        "ts": 27,
+        "both": 27,
+        "only_py": 0,
+        "only_ts": 0,
+        "jaccard_pct": 100.0,
+        "precision_pct": 100.0,
+        "recall_pct": 100.0
+      },
+      "c4": {
+        "py": 17,
+        "ts": 17,
+        "both": 17,
+        "only_py": 0,
+        "only_ts": 0,
+        "jaccard_pct": 100.0,
+        "precision_pct": 100.0,
+        "recall_pct": 100.0
+      }
+    },
+    "BNBUSDT": {
+      "c1": {
+        "py": 120,
+        "ts": 120,
+        "both": 120,
+        "only_py": 0,
+        "only_ts": 0,
+        "jaccard_pct": 100.0,
+        "precision_pct": 100.0,
+        "recall_pct": 100.0
+      },
+      "p1": {
+        "py": 42,
+        "ts": 42,
+        "both": 42,
+        "only_py": 0,
+        "only_ts": 0,
+        "jaccard_pct": 100.0,
+        "precision_pct": 100.0,
+        "recall_pct": 100.0
+      },
+      "c4": {
+        "py": 43,
+        "ts": 43,
+        "both": 43,
+        "only_py": 0,
+        "only_ts": 0,
+        "jaccard_pct": 100.0,
+        "precision_pct": 100.0,
+        "recall_pct": 100.0
+      }
+    }
+  },
+  "total": {
+    "c1": {
+      "py": 399,
+      "ts": 399,
+      "both": 399,
+      "only_py": 0,
+      "only_ts": 0,
+      "jaccard_pct": 100.0,
+      "precision_pct": 100.0,
+      "recall_pct": 100.0
+    },
+    "p1": {
+      "py": 96,
+      "ts": 96,
+      "both": 96,
+      "only_py": 0,
+      "only_ts": 0,
+      "jaccard_pct": 100.0,
+      "precision_pct": 100.0,
+      "recall_pct": 100.0
+    },
+    "c4": {
+      "py": 95,
+      "ts": 95,
+      "both": 95,
+      "only_py": 0,
+      "only_ts": 0,
+      "jaccard_pct": 100.0,
+      "precision_pct": 100.0,
+      "recall_pct": 100.0
+    }
+  }
+}

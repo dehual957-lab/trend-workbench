@@ -9,6 +9,7 @@
 | `work/chan-market/` | 主工作台：React 19 + Tailwind 4 前端、缠论分析、行情适配、测试。品牌署名规则见 `work/chan-market/AGENTS.md` |
 | `work/local-workbench/` | 双平台打包与校验脚本（Windows/macOS ZIP，内置 Node 运行时） |
 | `work/trade-engine/` | 微资金 AI 实盘 MVP：DeepSeek 决策 → 风控 → Binance 合约。独立于主工作台部署 |
+| `work/freqtrade-lab/` | Freqtrade 策略回测与 Dry-Run 实验室：支持 Binance USD-M 48 币与 Hyperliquid 永续历史回测、实时模拟盘、6 门禁晋级验证及资金容量分析 |
 | `scripts/` | 生成 `gemini_review/` 审查包；`install-git-hooks.mjs` 装单仓库钩子，`install-global-git-hooks.mjs` 装全局钩子 |
 | `md/` | 全部项目文档：架构指南、实施验收契约、部署说明；本项目产生的 Markdown 一律放这里 |
 | `dist/`、`outputs/`、`.build/` | 构建产物与缓存，不手工修改，不入库 |

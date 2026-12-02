@@ -1,0 +1,52 @@
+{
+  "description": "Freqtrade 缠论多策略快速实验矩阵样例（支持一键复跑与新增候选策略横向对比）",
+  "experiments": [
+    {
+      "name": "MAT_LIVE16_M2_CAUSAL",
+      "strategy": "Adaptive3DRouterStrategy",
+      "cohort": "LIVE_16",
+      "timerange": "20231204-20261130",
+      "wallet": 600.0,
+      "max_open_trades": 3,
+      "fee": 0.0012,
+      "env": {
+        "FT_USE_FEATURE_CACHE": "1",
+        "FT_ROUTER_MODE": "ARCH_M2_CAUSAL",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600"
+      }
+    },
+    {
+      "name": "MAT_LIVE16_ADAPTIVE_3D",
+      "strategy": "Adaptive3DRouterStrategy",
+      "cohort": "LIVE_16",
+      "timerange": "20231204-20261130",
+      "wallet": 600.0,
+      "max_open_trades": 3,
+      "fee": 0.0012,
+      "env": {
+        "FT_USE_FEATURE_CACHE": "1",
+        "FT_ROUTER_MODE": "ADAPTIVE_3D_CAUSAL",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600"
+      }
+    },
+    {
+      "name": "MAT_OOS24_ADAPTIVE_3D_5S",
+      "strategy": "Adaptive3DRouterStrategy",
+      "cohort": "NEW_OOS_24",
+      "timerange": "20231204-20261130",
+      "wallet": 600.0,
+      "max_open_trades": 5,
+      "fee": 0.0012,
+      "env": {
+        "FT_USE_FEATURE_CACHE": "1",
+        "FT_ROUTER_MODE": "ADAPTIVE_3D_CAUSAL",
+        "FT_RISK_PCT": "0.01",
+        "FT_EQUITY_CAP_USD": "600",
+        "FT_MAX_SAME_DIR": "3",
+        "FT_MAX_SLOT_NOTIONAL_PCT": "0.20"
+      }
+    }
+  ]
+}

@@ -85,12 +85,13 @@ function basePosition(overrides: Partial<PositionView> = {}): PositionView {
   };
 }
 
-test('视图模式默认进入实盘驾驶舱，且仅 pro 切换为专业投研', () => {
+test('视图模式默认进入实盘驾驶舱，支持 pro 与 study 切换', () => {
   assert.equal(parseWorkspaceMode(null), 'cockpit');
   assert.equal(parseWorkspaceMode(undefined), 'cockpit');
   assert.equal(parseWorkspaceMode('unknown'), 'cockpit');
   assert.equal(parseWorkspaceMode('cockpit'), 'cockpit');
   assert.equal(parseWorkspaceMode('pro'), 'pro');
+  assert.equal(parseWorkspaceMode('study'), 'study');
 });
 
 test('barIntervalMs 自动匹配 K 线周期', () => {

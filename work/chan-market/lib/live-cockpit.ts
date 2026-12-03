@@ -9,7 +9,7 @@ import type {
 } from './live-engine-types.ts';
 import { formatTrailingRevision, stopDistancePct } from './live-strategy-format.ts';
 
-export type WorkspaceMode = 'cockpit' | 'pro';
+export type WorkspaceMode = 'cockpit' | 'pro' | 'study';
 export type CockpitTone = 'ok' | 'warn' | 'bad' | 'neutral';
 export type CockpitTranslator = (zh: string, en: string) => string;
 
@@ -103,7 +103,9 @@ function sameLocalDay(a: Date, b: Date): boolean {
 }
 
 export function parseWorkspaceMode(raw: string | null | undefined): WorkspaceMode {
-  return raw === 'pro' ? 'pro' : 'cockpit';
+  if (raw === 'pro') return 'pro';
+  if (raw === 'study') return 'study';
+  return 'cockpit';
 }
 
 export function intervalFromBarMs(barIntervalMs: number | null | undefined): Interval | null {

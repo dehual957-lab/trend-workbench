@@ -9,6 +9,7 @@
 @import "./battle-scenarios.css";
 @import "./live-agent.css";
 @import "./live-engine.css";
+@import "./chan-study.css";
 
 .trading-workspace.chart-focus-layout .sidebar,
 .trading-workspace.chart-focus-layout .analysis-rail,

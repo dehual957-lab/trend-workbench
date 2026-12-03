@@ -1,0 +1,558 @@
+/* 缠论研学模式专属样式（纯主题 CSS 变量，兼容亮/暗与全色板） */
+.trading-workspace.chan-study-workspace {
+  --sidebar-width: 0px;
+}
+
+.trading-workspace.chan-study-workspace .workspace {
+  margin-inline: auto;
+  max-width: 1560px;
+  padding: 16px 20px 28px;
+}
+
+.trading-workspace.chan-study-workspace.chart-focus-layout .workspace {
+  max-width: none;
+  padding: 0;
+}
+
+.trading-workspace.chan-study-workspace .workspace-grid {
+  grid-template-columns: minmax(0, 1fr) 340px;
+}
+
+.chan-study-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--muted);
+}
+
+.chan-study-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chan-study-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  min-width: 76px;
+}
+
+.chan-study-pills,
+.chan-study-mode-group,
+.chan-study-filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.chan-study-pills button,
+.chan-study-mode-group button,
+.chan-study-filter-group button {
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+}
+
+.chan-study-pills button.active,
+.chan-study-mode-group button.active {
+  background: var(--green-bg);
+  border-color: var(--green-edge);
+  color: var(--green);
+  font-weight: 500;
+}
+
+.chan-study-filter-group button.active {
+  background: var(--blue-bg);
+  border-color: var(--outline);
+  color: var(--blue);
+  font-weight: 500;
+}
+
+.chan-study-arch-badge {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--gold-bg);
+  border: 1px solid var(--gold-edge);
+  color: var(--gold);
+}
+
+.chan-study-card {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.chan-study-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.chan-study-head > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.chan-study-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--blue);
+  padding: 3px 6px;
+  border-radius: 4px;
+}
+
+.chan-study-back:hover {
+  background: var(--muted);
+}
+
+.chan-study-verdict {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.chan-study-verdict.ok,
+.chan-study-mini-tag.ok {
+  color: var(--green);
+  background: var(--green-bg);
+  border-color: var(--green-edge);
+}
+
+.chan-study-verdict.warn,
+.chan-study-mini-tag.warn {
+  color: var(--gold);
+  background: var(--gold-bg);
+  border-color: var(--gold-edge);
+}
+
+.chan-study-verdict.bad,
+.chan-study-mini-tag.bad {
+  color: var(--red);
+  background: var(--red-bg);
+  border-color: var(--red-edge);
+}
+
+.chan-study-verdict.neutral {
+  color: var(--muted-foreground);
+  background: var(--muted);
+}
+
+.chan-study-title-block {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.chan-study-title-block h3 {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.chan-study-title-block small {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  font-family: var(--mono);
+}
+
+.chan-study-kind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+}
+
+.chan-study-kind.small {
+  padding: 1px 6px;
+  font-size: 11px;
+}
+
+.chan-study-kind.long {
+  color: var(--green);
+  background: var(--green-bg);
+  border-color: var(--green-edge);
+}
+
+.chan-study-kind.short {
+  color: var(--red);
+  background: var(--red-bg);
+  border-color: var(--red-edge);
+}
+
+.chan-study-kind.neutral {
+  color: var(--blue);
+  background: var(--blue-bg);
+  border-color: var(--outline);
+}
+
+.chan-study-headline {
+  font-size: 13px;
+  line-height: 1.65;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  color: var(--foreground);
+}
+
+.chan-study-bullets {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--secondary);
+}
+
+.chan-study-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.chan-study-section h4 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.chan-study-section p {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--foreground);
+}
+
+.chan-study-sub {
+  color: var(--muted-foreground) !important;
+}
+
+.chan-study-price-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.chan-study-price-grid > div {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.chan-study-price-grid small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.chan-study-price-grid b {
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+.chan-study-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chan-study-checks li {
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+}
+
+.chan-study-checks li.check-bad {
+  background: var(--red-bg);
+  border-color: var(--red-edge);
+}
+
+.chan-study-checks li.check-warn {
+  background: var(--gold-bg);
+  border-color: var(--gold-edge);
+}
+
+.chan-study-checks .check-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  margin-bottom: 2px;
+}
+
+.chan-study-checks p {
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--muted-foreground);
+}
+
+.chan-study-advice {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--blue-bg);
+  border: 1px solid var(--border);
+  font-size: 12px !important;
+  line-height: 1.65;
+}
+
+.chan-study-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chan-study-list-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  text-align: left;
+}
+
+.chan-study-list-item:hover {
+  border-color: var(--outline);
+}
+
+.chan-study-list-item .item-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.chan-study-list-item .item-main b {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.chan-study-list-item .item-main small {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.chan-study-mini-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.chan-study-center-chips {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.chan-study-center-chip {
+  padding: 7px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chan-study-center-chip b {
+  font-size: 11px;
+}
+
+.chan-study-center-chip small {
+  font-size: 10px;
+  color: var(--muted-foreground);
+  font-family: var(--mono);
+}
+
+.chan-study-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.chan-study-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 6px;
+  background: var(--green-bg);
+  border: 1px solid var(--green-edge);
+  color: var(--green);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.chan-study-primary-btn:hover {
+  filter: brightness(0.97);
+}
+
+.chan-study-empty {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  line-height: 1.7;
+}
+
+/* 底部实盘/决策一键复盘条 */
+.chan-study-replay-bar {
+  grid-column: 1;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chan-study-replay-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chan-study-replay-head > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.chan-study-replay-head > small {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.chan-study-pos-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chan-study-pos-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.chan-study-pos-row .pos-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.chan-study-pos-row .pos-meta small {
+  color: var(--muted-foreground);
+  max-width: 440px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chan-study-dec-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 8px;
+}
+
+.chan-study-dec-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  text-align: left;
+}
+
+.chan-study-dec-chip.exec {
+  background: var(--green-bg);
+  border-color: var(--green-edge);
+}
+
+.chan-study-dec-chip .dec-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.chan-study-dec-chip .dec-top small {
+  margin-left: auto;
+  color: var(--muted-foreground);
+}
+
+.chan-study-dec-chip .dec-time {
+  font-size: 11px;
+  font-family: var(--mono);
+  color: var(--muted-foreground);
+}
+
+@media (max-width: 1030px) {
+  .chan-study-workspace .workspace-grid {
+    grid-template-columns: 1fr;
+  }
+  .chan-study-card {
+    grid-column: 1;
+    grid-row: auto;
+  }
+}

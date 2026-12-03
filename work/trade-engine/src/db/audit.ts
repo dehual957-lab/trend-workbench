@@ -51,6 +51,7 @@ export type EngineEventKind =
   | 'POOL_ARBITRATION'
   | 'LEVERAGE_VERIFIED'
   | 'MARGIN_INSUFFICIENT'
+  | 'EXTERNAL_OUTFLOW_WARNING'
   | 'ERROR';
 
 export const ENGINE_EVENT_KINDS: readonly EngineEventKind[] = [
@@ -88,6 +89,7 @@ export const ENGINE_EVENT_KINDS: readonly EngineEventKind[] = [
   'POOL_ARBITRATION',
   'LEVERAGE_VERIFIED',
   'MARGIN_INSUFFICIENT',
+  'EXTERNAL_OUTFLOW_WARNING',
   'ERROR',
 ];
 

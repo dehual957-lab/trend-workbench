@@ -49,7 +49,13 @@ import { fetchTakerFlow } from './scanner/taker-flow.ts';
 import { isCounterHigherTrend } from './scanner/counter-trend.ts';
 import { BarScheduler, isCatchUpBar } from './scanner/scheduler.ts';
 import { KlineFeed } from './scanner/market-feed.ts';
-import { RiskLedger, evaluateGate, gateLimitsFrom, netRiskReward } from './risk/guard.ts';
+import {
+  RiskLedger,
+  computeManagedUnrealizedPnl,
+  evaluateGate,
+  gateLimitsFrom,
+  netRiskReward,
+} from './risk/guard.ts';
 import { sizePosition } from './risk/position-sizer.ts';
 import { ExecutionEngine, type ClosedEvent, type ExecutionTpMode } from './execution/engine.ts';
 import { Reconciler } from './execution/reconciler.ts';
@@ -484,16 +490,17 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       try {
         if (config.live.equitySource === 'EXCHANGE') {
           const acc = await broker.getAccount();
-          const eff = riskLedger.effectiveEquityUsd(acc.totalEquityUsd, 0, config.live.equityCapUsd, event.pnlUsd);
-          if (Number.isFinite(eff) && eff > 0) {
-            settledEquityUsd = eff;
-            lastKnownEquityUsd = eff;
+          // 绩效回撤轨：平仓结算以 strategyNavUsd 记账，彻底避免外部出金时因正常盈利平仓误触发 global_killed=1
+          const nav = riskLedger.strategyNavUsd(acc.totalEquityUsd, 0, config.live.equityCapUsd, event.pnlUsd);
+          if (Number.isFinite(nav) && nav > 0) {
+            settledEquityUsd = nav;
+            lastKnownEquityUsd = nav;
           }
         } else {
           const sizing = await equityForSizing();
-          if (Number.isFinite(sizing.equityUsd) && sizing.equityUsd > 0) {
-            settledEquityUsd = sizing.equityUsd;
-            lastKnownEquityUsd = sizing.equityUsd;
+          if (Number.isFinite(sizing.navEquityUsd) && sizing.navEquityUsd > 0) {
+            settledEquityUsd = sizing.navEquityUsd;
+            lastKnownEquityUsd = sizing.navEquityUsd;
           }
         }
       } catch (error) {
@@ -507,6 +514,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       } catch (error) {
         // onClosed 在 engine.closeIntent 中被 await；抛错会把已成功的平仓标成 ERROR_RECONCILE。
         log(`[risk][CRITICAL] recordClosedTrade 失败: ${(error as Error).message}`);
+        await alert('CRITICAL', '平仓风控记账失败，需核查账本一致性', `${event.symbol} pnl=${event.pnlUsd.toFixed(4)} err=${(error as Error).message}`);
       }
       if (event.reason === 'STOP_LOSS') {
         try {
@@ -625,14 +633,19 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     const equityCapUsd = config.live.equityCapUsd;
     const wallet = Number(account.walletBalanceUsd);
     const rawBootEquity = Number.isFinite(wallet) && wallet > 0 ? wallet : account.totalEquityUsd - account.unrealizedPnlUsd;
+    const hasHistory = riskLedger.hasHistory();
     const bootEquity =
-      equityCapUsd !== null && equityCapUsd > 0 ? Math.min(rawBootEquity, equityCapUsd) : rawBootEquity;
+      equityCapUsd !== null && equityCapUsd > 0
+        ? hasHistory
+          ? riskLedger.strategyNavUsd(account.totalEquityUsd, 0, equityCapUsd)
+          : Math.min(rawBootEquity, equityCapUsd)
+        : rawBootEquity;
     if (Number.isFinite(bootEquity) && bootEquity > 0) {
       const seeded = riskLedger.ensureDay(Date.now(), bootEquity);
-      lastKnownEquityUsd = riskLedger.effectiveEquityUsd(account.totalEquityUsd, account.unrealizedPnlUsd, equityCapUsd);
+      lastKnownEquityUsd = riskLedger.strategyNavUsd(account.totalEquityUsd, account.unrealizedPnlUsd, equityCapUsd);
       log(
         `[boot] 账户 wallet=${wallet.toFixed(2)} total=${account.totalEquityUsd.toFixed(2)} unrealized=${account.unrealizedPnlUsd.toFixed(4)} ` +
-          (equityCapUsd !== null && equityCapUsd > 0 ? `equityCap=${equityCapUsd.toFixed(2)} effective=${lastKnownEquityUsd.toFixed(2)} ` : '') +
+          (equityCapUsd !== null && equityCapUsd > 0 ? `equityCap=${equityCapUsd.toFixed(2)} strategyNav=${lastKnownEquityUsd.toFixed(2)} ` : '') +
           `当日 start_equity=${seeded.start_equity_usd.toFixed(2)} initial=${riskLedger.initialEquityUsd().toFixed(2)}`,
       );
     } else {
@@ -761,27 +774,37 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     return config.live.accountEquityUsd;
   }
 
-  async function equityForSizing(): Promise<{ equityUsd: number; unrealizedPnlUsd: number }> {
+  async function equityForSizing(): Promise<{ equityUsd: number; navEquityUsd: number; unrealizedPnlUsd: number }> {
     if (config.live.equitySource === 'EXCHANGE') {
       const account = await broker.getAccount();
+      let managedUnreal = account.unrealizedPnlUsd;
+      if (config.live.equityCapUsd !== null && config.live.equityCapUsd > 0) {
+        try {
+          const positions = await broker.getPositions();
+          managedUnreal = computeManagedUnrealizedPnl(positions, ledger.openIntents(db), account.unrealizedPnlUsd);
+        } catch {
+          managedUnreal = ledger.openIntents(db).length === 0 ? 0 : account.unrealizedPnlUsd;
+        }
+      }
+      const nav = riskLedger.strategyNavUsd(account.totalEquityUsd, managedUnreal, config.live.equityCapUsd);
       const eff = riskLedger.effectiveEquityUsd(
         account.totalEquityUsd,
-        account.unrealizedPnlUsd,
+        managedUnreal,
         config.live.equityCapUsd,
       );
-      lastKnownEquityUsd = eff;
-      return { equityUsd: eff, unrealizedPnlUsd: account.unrealizedPnlUsd };
+      lastKnownEquityUsd = nav;
+      return { equityUsd: eff, navEquityUsd: nav, unrealizedPnlUsd: managedUnreal };
     }
     let unrealized = 0;
     try {
       const positions = await broker.getPositions();
-      unrealized = positions.reduce((sum, position) => sum + position.unrealizedPnl, 0);
+      unrealized = computeManagedUnrealizedPnl(positions, ledger.openIntents(db), 0);
     } catch {
       /* 拿不到未实现盈亏时按 0 计，风控仍以已实现亏损为主要判据 */
     }
     const equityUsd = currentEquityUsd();
     lastKnownEquityUsd = equityUsd;
-    return { equityUsd, unrealizedPnlUsd: unrealized };
+    return { equityUsd, navEquityUsd: equityUsd, unrealizedPnlUsd: unrealized };
   }
 
   const archetypeRegistry = new Map<string, LiveSymbolStrategyState>();
@@ -1313,7 +1336,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     const referencePrice = book.bidPrice > 0 && book.askPrice > 0 ? (book.bidPrice + book.askPrice) / 2 : premium.markPrice;
 
     const account = await equityForSizing();
-    const todayRow = riskLedger.ensureDay(Date.now(), account.equityUsd);
+    const todayRow = riskLedger.ensureDay(Date.now(), account.navEquityUsd);
     const recent = ledger.recentDecisions(db, 5).map((row) => ({
       symbol: row.symbol,
       action: row.ai_action,
@@ -1502,7 +1525,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       openPositions = ledger.countOpenPositions(db);
     }
     const risk = riskLedger.snapshot(
-      { equityUsd: account.equityUsd, unrealizedPnlUsd: account.unrealizedPnlUsd, openPositions },
+      { equityUsd: account.navEquityUsd, unrealizedPnlUsd: account.unrealizedPnlUsd, openPositions },
       Date.now(),
     );
     const symbolFilters = filters.get(symbol);
@@ -2156,7 +2179,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     }
 
     const account = await equityForSizing();
-    const todayRow = riskLedger.ensureDay(Date.now(), account.equityUsd);
+    const todayRow = riskLedger.ensureDay(Date.now(), account.navEquityUsd);
     const recent = ledger.recentDecisions(db, 5).map((row) => ({
       symbol: row.symbol,
       action: row.ai_action,
@@ -2249,7 +2272,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       openPositions = ledger.countOpenPositions(db);
     }
     const risk = riskLedger.snapshot(
-      { equityUsd: account.equityUsd, unrealizedPnlUsd: account.unrealizedPnlUsd, openPositions },
+      { equityUsd: account.navEquityUsd, unrealizedPnlUsd: account.unrealizedPnlUsd, openPositions },
       Date.now(),
     );
 
@@ -2856,7 +2879,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     }
 
     const account = await equityForSizing();
-    const todayRow = riskLedger.ensureDay(Date.now(), account.equityUsd);
+    const todayRow = riskLedger.ensureDay(Date.now(), account.navEquityUsd);
     const recent = ledger.recentDecisions(db, 5).map((row) => ({
       symbol: row.symbol,
       action: row.ai_action,
@@ -2969,7 +2992,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
       openPositions = ledger.countOpenPositions(db);
     }
     const risk = riskLedger.snapshot(
-      { equityUsd: account.equityUsd, unrealizedPnlUsd: account.unrealizedPnlUsd, openPositions },
+      { equityUsd: account.navEquityUsd, unrealizedPnlUsd: account.unrealizedPnlUsd, openPositions },
       Date.now(),
     );
 

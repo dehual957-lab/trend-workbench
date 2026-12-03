@@ -18,18 +18,7 @@ import { analyze } from '@/lib/chan';
 import { translateAnalysis } from '@/lib/analysis-i18n';
 import { formatTrailingRevision, stopDriverDisplay } from '@/lib/live-strategy-format';
 import { translateDecisionHeadline } from '@/lib/live-cockpit';
-import {
-  buildChanStudySnapshot,
-  DEFAULT_STUDY_FILTER,
-  type StudyLayerMode,
-  type StudyPointFilter,
-} from '@/lib/chan-study';
 import type {CenterLayerMode} from './center-layer-selector';
-
-export type StudySelectedRef =
-  | { kind: 'point'; id: string }
-  | { kind: 'center'; id: string }
-  | { kind: 'divergence'; id: string };
 
 export interface Layers { strokes: boolean; segments: boolean; centers: boolean; signals: boolean; scenarios: boolean; fractals: boolean; setups: boolean; anchoredVwap?:boolean; donchian?:boolean; divergence?:boolean; live?:boolean }
 export interface ChartHistoryPaging {
@@ -53,7 +42,7 @@ export interface LiveChartPosition {
   divergenceTrimDone?:boolean;
   unrealizedPnl?:number;
 }
-interface Props { candles: Candle[]; liveBar?:Candle; snapshotCandles?:Candle[]; analysis: Analysis | null; layers: Layers; symbol: string; interval: Interval; market?:Market; source?:string; loading?: boolean; forecast?:MarketForecast; dataFresh?:boolean; strokeCenters?:StrokeCenter[]; centerLayer?:CenterLayerMode; historyPaging?:ChartHistoryPaging; analysisStart?:number; penMode?:'new'|'old'; liveMarkers?:LiveChartMarker[]; livePosition?:LiveChartPosition|null; onLiveDecision?:(id:number)=>void; studyEnabled?:boolean; studyLayerMode?:StudyLayerMode; studyFilter?:StudyPointFilter; studyHigherDirection?:'long'|'short'|'neutral'; selectedStudyRef?:StudySelectedRef|null; onSelectStudyRef?:(ref:StudySelectedRef)=>void }
+interface Props { candles: Candle[]; liveBar?:Candle; snapshotCandles?:Candle[]; analysis: Analysis | null; layers: Layers; symbol: string; interval: Interval; market?:Market; source?:string; loading?: boolean; forecast?:MarketForecast; dataFresh?:boolean; strokeCenters?:StrokeCenter[]; centerLayer?:CenterLayerMode; historyPaging?:ChartHistoryPaging; analysisStart?:number; penMode?:'new'|'old'; liveMarkers?:LiveChartMarker[]; livePosition?:LiveChartPosition|null; onLiveDecision?:(id:number)=>void }
 export function priceText(n: number) { const decimals=n===0?2:Math.min(12,Math.max(2,4-Math.floor(Math.log10(Math.abs(n)))));return Number.isFinite(n) ? n.toLocaleString('en-US', {minimumFractionDigits: Math.min(decimals,n<1?4:2),maximumFractionDigits:decimals}) : '—'; }
 function priceTicks(low:number,high:number,height:number) {
   const rough=(high-low)/Math.max(3,Math.round(height/58));
@@ -92,7 +81,7 @@ function useBreakoutVwap(enabled:boolean,candles:Candle[],end:number,market:Mark
   return completed&&completed.request===request?completed.result:null;
 }
 
-export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=loaded, analysis:currentAnalysis, layers, symbol, interval, market='crypto',source='',loading,forecast,dataFresh=true,strokeCenters:currentCenters=[],centerLayer='all',analysisStart=0,historyPaging,penMode='new',liveMarkers=[],livePosition=null,onLiveDecision,studyEnabled=false,studyLayerMode='dual',studyFilter=DEFAULT_STUDY_FILTER,studyHigherDirection='neutral',selectedStudyRef=null,onSelectStudyRef}: Props) {
+export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=loaded, analysis:currentAnalysis, layers, symbol, interval, market='crypto',source='',loading,forecast,dataFresh=true,strokeCenters:currentCenters=[],centerLayer='all',analysisStart=0,historyPaging,penMode='new',liveMarkers=[],livePosition=null,onLiveDecision}: Props) {
   const {t,locale,language}=useLanguage();
   const centerClipId=useId(),priceClipId=useId();
   const [planSelection,setPlanSelection]=useState<{context:string;side:'long'|'short'}|null>(null);
@@ -232,23 +221,7 @@ export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=
   const vwap=useBreakoutVwap(!!layers.anchoredVwap,snapshots,Math.min(snapshots.length,end),market,interval,source);
   const visibleVwap=vwap?.status==='ready'?vwap.points.filter(p=>p.index>=start&&p.index<end):[];
   const donchianLevels=useMemo(()=>layers.donchian?computeDonchianLevels(snapshots.slice(0,Math.min(snapshots.length,end)),45):null,[layers.donchian,snapshots,end]);
-  const showStrokeDiv=studyEnabled?studyFilter.showDiv:layers.divergence;
-  const strokeDivergences=useMemo(()=>showStrokeDiv&&analysis?collectStrokeDivergences(analysis.strokes,strokeCenters,snapshots,analysis.macd).filter(sig=>sig.extremeIndex>=start&&sig.extremeIndex<end):[],[showStrokeDiv,analysis,strokeCenters,snapshots,start,end]);
-  const studySnapshot=useMemo(()=>studyEnabled&&analysis?buildChanStudySnapshot({symbol,market,interval,candles:snapshots,analysis,strokeCenters,higherDirection:studyHigherDirection}):null,[studyEnabled,analysis,symbol,market,interval,snapshots,strokeCenters,studyHigherDirection]);
-  const visibleStudyPoints=useMemo(()=>{
-    if(!studyEnabled||!studySnapshot)return [];
-    return studySnapshot.points.filter(pt=>{
-      if(pt.extremeIndex<start||pt.extremeIndex>=end)return false;
-      if((pt.kind==='1B'||pt.kind==='1S')&&!studyFilter.show1BS)return false;
-      if((pt.kind==='2B'||pt.kind==='2S')&&!studyFilter.show2BS)return false;
-      if((pt.kind==='3B'||pt.kind==='3S')&&!studyFilter.show3BS)return false;
-      if((pt.kind==='P1B'||pt.kind==='P1S')&&!studyFilter.showP1)return false;
-      return true;
-    });
-  },[studyEnabled,studySnapshot,start,end,studyFilter]);
-  const selectedStudyPoint=studyEnabled&&selectedStudyRef?.kind==='point'
-    ? (studySnapshot?.points.find(p=>p.id===selectedStudyRef.id)??null)
-    : null;
+  const strokeDivergences=useMemo(()=>layers.divergence&&analysis?collectStrokeDivergences(analysis.strokes,strokeCenters,snapshots,analysis.macd).filter(sig=>sig.extremeIndex>=start&&sig.extremeIndex<end):[],[layers.divergence,analysis,strokeCenters,snapshots,start,end]);
   const showScenarios=!forecast&&layers.scenarios&&back===0&&!unclear;
   const plan=back===0?selectedPlan:undefined;
   const forecastSide=layers.setups&&back===0&&selectedForecast?.status==='ready'?selectedForecast:null;
@@ -263,10 +236,9 @@ export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=
   const scenarioPrices = showScenarios ? analysis?.scenarios.flatMap(s=>s.points.map(p=>p.price))||[] : [];
   const vwapPrices=visibleVwap.map(p=>p.value);
   const livePrices=liveLevels.map(level=>level.price);
-  const studyPrices=selectedStudyPoint?[selectedStudyPoint.invalidationPrice,selectedStudyPoint.cryptoStopPrice]:[];
   const planPrices=forecastSide?[forecastSide.zoneLow,forecastSide.zoneHigh,forecastSide.triggerPrice,forecastSide.invalidationPrice,...forecastSide.targets.map(item=>item.price)]
     :plan?[plan.entryLow,plan.entryHigh,plan.triggerPrice,plan.stopLoss,plan.target1,plan.target2]:[];
-  let lo = Math.min(...visible.map(c=>c.low),...scenarioPrices,...vwapPrices,...planPrices,...livePrices,...studyPrices), hi=Math.max(...visible.map(c=>c.high),...scenarioPrices,...vwapPrices,...planPrices,...livePrices,...studyPrices);
+  let lo = Math.min(...visible.map(c=>c.low),...scenarioPrices,...vwapPrices,...planPrices,...livePrices), hi=Math.max(...visible.map(c=>c.high),...scenarioPrices,...vwapPrices,...planPrices,...livePrices);
   if (!Number.isFinite(lo)||!Number.isFinite(hi)){lo=0;hi=100;}
   const pad=Math.max((hi-lo)*.075,Math.max(Math.abs(hi),Math.abs(lo))*.0001,1e-12);
   lo=market==='commodity'?lo-pad:Math.max(0,lo-pad);
@@ -411,13 +383,9 @@ export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=
       <g clipPath={`url(#${centerClipId})`} data-testid="chart-centers">
         {centerDrawings.map(({center:c,geometry:g,number,layer,key,code,upper,lower,description})=>{
           const color=layer==='stroke'?'var(--chart-pen)':'var(--chart-segment)';
-          const studyCenterId=layer==='stroke'?`stroke:${(c as StrokeCenter).id}`:`segment:${number}:${c.startIndex}:${c.endIndex}`;
-          const isStudySelected=studyEnabled&&selectedStudyRef?.kind==='center'&&selectedStudyRef.id===studyCenterId;
-          return <g key={key} data-testid="chart-center" data-start-index={c.startIndex} data-end-index={c.endIndex} data-center-number={number} data-center-layer={layer} role="group" aria-label={description}
-            style={studyEnabled?{cursor:'pointer'}:undefined}
-            onClick={studyEnabled?(e)=>{e.stopPropagation();onSelectStudyRef?.({kind:'center',id:studyCenterId});}:undefined}>
+          return <g key={key} data-testid="chart-center" data-start-index={c.startIndex} data-end-index={c.endIndex} data-center-number={number} data-center-layer={layer} role="group" aria-label={description}>
             <title>{description}</title>
-            <rect data-testid="chart-center-box" x={g.x} y={g.y} width={g.width} height={g.height} fill={layer==='stroke'?'var(--chart-pen)':'var(--chart-segment)'} fillOpacity={isStudySelected?'.18':layer==='stroke'?'.07':'.09'} stroke={layer==='stroke'?'var(--chart-pen)':'var(--chart-segment)'} strokeOpacity={isStudySelected?'1':layer==='stroke'?'.9':'.65'} strokeWidth={isStudySelected?'2.4':layer==='stroke'?'1.2':'.8'} strokeDasharray={c.status==='broken'?'3 3':undefined}/>
+            <rect data-testid="chart-center-box" x={g.x} y={g.y} width={g.width} height={g.height} fill={layer==='stroke'?'var(--chart-pen)':'var(--chart-segment)'} fillOpacity={layer==='stroke'?'.07':'.09'} stroke={layer==='stroke'?'var(--chart-pen)':'var(--chart-segment)'} strokeOpacity={layer==='stroke'?'.9':'.65'} strokeWidth={layer==='stroke'?'1.2':'.8'} strokeDasharray={c.status==='broken'?'3 3':undefined}/>
             {centerLabels.get(key)==='full'&&<text data-testid="chart-center-label" x={g.x+5} y={g.visibleTop+14} fill={color} fontSize="12" stroke="var(--chart-paper)" strokeWidth="3" paintOrder="stroke"><tspan>{upper}</tspan><tspan x={g.x+5} dy="15">{lower}</tspan></text>}
             {centerLabels.get(key)==='compact'&&<text data-testid="chart-center-compact-label" x={g.x+5} y={g.visibleTop+13} fill={color} fontSize="12" fontWeight="600" stroke="var(--chart-paper)" strokeWidth="3" paintOrder="stroke">{code}</text>}
           </g>;
@@ -443,56 +411,12 @@ export default function TerminalChart({candles:loaded, liveBar, snapshotCandles=
         {donchianLevels.lower!==null&&<line x1={LEFT} x2={plotEnd} y1={y(donchianLevels.lower)} y2={y(donchianLevels.lower)} stroke="var(--chart-short)" strokeWidth="1" strokeDasharray="5 4" opacity=".6"><title>{t('Donchian(45) 突破下轨','Donchian(45) lower breakout')} {priceText(donchianLevels.lower)}</title></line>}
         {donchianLevels.halfLow!==null&&<line x1={LEFT} x2={plotEnd} y1={y(donchianLevels.halfLow)} y2={y(donchianLevels.halfLow)} stroke="var(--chart-vwap)" strokeWidth="1" strokeDasharray="2 4" opacity=".75"><title>{t('多头 22 根半通道离场线','Long 22-bar half-channel exit')} {priceText(donchianLevels.halfLow)}</title></line>}
       </g>}
-      {showStrokeDiv&&strokeDivergences.map((sig,i)=>{
-        const matchedDiv=studyEnabled?(studySnapshot?.divergences.find(d=>d.side===sig.side&&d.extremeIndex===sig.extremeIndex&&d.confirmedAt===sig.confirmedAt)??null):null;
-        const isDivSelected=studyEnabled&&matchedDiv!==null&&selectedStudyRef?.kind==='divergence'&&selectedStudyRef.id===matchedDiv.id;
-        const yy=y(sig.extremePrice)+(sig.side==='long'?(studyEnabled?48:36):(studyEnabled?-48:-36));
-        const label=sig.side==='long'?t('笔底背','BD'):t('笔顶背','TD');
-        return <g key={`div-${sig.extremeIndex}-${i}`} data-testid="chart-stroke-divergence"
-          style={studyEnabled&&matchedDiv?{cursor:'pointer'}:undefined}
-          onClick={studyEnabled&&matchedDiv?(e)=>{e.stopPropagation();onSelectStudyRef?.({kind:'divergence',id:matchedDiv.id});}:undefined}>
+      {layers.divergence&&strokeDivergences.map((sig,i)=>{const yy=y(sig.extremePrice)+(sig.side==='long'?36:-36);const label=sig.side==='long'?t('笔底背','BD'):t('笔顶背','TD');return <g key={`div-${sig.extremeIndex}-${i}`} data-testid="chart-stroke-divergence">
         <title>{`${sig.side==='long'?t('因果笔底背驰','Causal bullish stroke divergence'):t('因果笔顶背驰','Causal bearish stroke divergence')} · ${t('面积比','Area ratio')} ${(sig.areaRatio*100).toFixed(0)}%`}</title>
-        <line x1={x(sig.extremeIndex)} x2={x(sig.extremeIndex)} y1={y(sig.extremePrice)} y2={yy} stroke={colors[sig.side]} strokeWidth={isDivSelected?'1.6':'.8'} strokeDasharray="2 2"/>
-        <rect x={x(sig.extremeIndex)-22} y={yy-9} width="44" height="18" rx="9" fill={sig.side==='long'?'var(--chart-up-tint)':'var(--chart-down-tint)'} stroke={colors[sig.side]} strokeWidth={isDivSelected?'2':'.8'}/>
+        <line x1={x(sig.extremeIndex)} x2={x(sig.extremeIndex)} y1={y(sig.extremePrice)} y2={yy} stroke={colors[sig.side]} strokeWidth=".8" strokeDasharray="2 2"/>
+        <rect x={x(sig.extremeIndex)-22} y={yy-9} width="44" height="18" rx="9" fill={sig.side==='long'?'var(--chart-up-tint)':'var(--chart-down-tint)'} stroke={colors[sig.side]} strokeWidth=".8"/>
         <text x={x(sig.extremeIndex)} y={yy+4} textAnchor="middle" fill={colors[sig.side]} fontSize="11" fontWeight="700">{label}</text>
       </g>;})}
-      {studyEnabled&&visibleStudyPoints.length>0&&(()=>{
-        const barSideStack=new Map<string,number>();
-        return visibleStudyPoints.map(pt=>{
-          const stackKey=`${pt.extremeIndex}:${pt.side}`;
-          const stackIdx=barSideStack.get(stackKey)??0;
-          barSideStack.set(stackKey,stackIdx+1);
-          const dirSign=pt.side==='long'?1:-1;
-          const yy=Math.max(TOP+14,Math.min(TOP+PH-14,y(pt.price)+dirSign*(24+stackIdx*22)));
-          const isSelected=selectedStudyRef?.kind==='point'&&selectedStudyRef.id===pt.id;
-          const isFiltered=studyLayerMode!=='teaching'&&pt.cryptoVerdict==='FILTERED';
-          const verdictTag=studyLayerMode==='teaching'?'':pt.cryptoVerdict==='PASS'?' ✓':pt.cryptoVerdict==='WARN'?' !':' ×';
-          const text=(language==='zh'?pt.shortLabelZh:pt.shortLabelEn)+verdictTag;
-          const boxW=Math.max(38,text.length*(language==='zh'?10:7)+14);
-          const strokeColor=isFiltered?'var(--chart-muted)':pt.kind.startsWith('P1')?'var(--chart-vwap)':colors[pt.side];
-          const fillBg=isFiltered?'var(--chart-paper)':pt.side==='long'?'var(--chart-up-tint)':'var(--chart-down-tint)';
-          return <g key={pt.id} data-testid={`study-point-${pt.kind}`} className="study-point-marker" role="button" tabIndex={0}
-            style={{cursor:'pointer',opacity:isSelected?1:isFiltered?(studyLayerMode==='crypto'?0.35:0.62):0.96}}
-            aria-label={`${language==='zh'?pt.titleZh:pt.titleEn} @ ${priceText(pt.price)}`}
-            onClick={(e)=>{e.stopPropagation();onSelectStudyRef?.({kind:'point',id:pt.id});}}
-            onKeyDown={(e)=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();onSelectStudyRef?.({kind:'point',id:pt.id});}}}>
-            <title>{`${language==='zh'?pt.titleZh:pt.titleEn} · ${priceText(pt.price)} (${pt.cryptoVerdict})`}</title>
-            <line x1={x(pt.extremeIndex)} x2={x(pt.extremeIndex)} y1={y(pt.price)} y2={yy} stroke={strokeColor} strokeWidth={isSelected?'1.5':'.9'} strokeDasharray={isFiltered?'2 2':undefined}/>
-            <circle cx={x(pt.extremeIndex)} cy={y(pt.price)} r={isSelected?4.2:2.8} fill={strokeColor}/>
-            {isSelected&&<rect x={x(pt.extremeIndex)-boxW/2-3} y={yy-13} width={boxW+6} height="26" rx="13" fill="none" stroke={strokeColor} strokeWidth="1.6" strokeDasharray="3 2"/>}
-            <rect x={x(pt.extremeIndex)-boxW/2} y={yy-10} width={boxW} height="20" rx="10" fill={fillBg} stroke={strokeColor} strokeWidth={isSelected?'1.8':'1'} strokeDasharray={isFiltered?'3 2':undefined}/>
-            <text x={x(pt.extremeIndex)} y={yy+4} textAnchor="middle" fill={strokeColor} fontSize="11" fontWeight="700">{text}</text>
-          </g>;
-        });
-      })()}
-      {studyEnabled&&selectedStudyPoint&&<g data-testid="study-selected-stops" pointerEvents="none">
-        <line x1={LEFT} x2={plotEnd} y1={y(selectedStudyPoint.invalidationPrice)} y2={y(selectedStudyPoint.invalidationPrice)} stroke="var(--chart-muted)" strokeWidth="1.2" strokeDasharray="4 4">
-          <title>{t('缠论结构失效位','Chan structural invalidation')} {priceText(selectedStudyPoint.invalidationPrice)}</title>
-        </line>
-        <line x1={LEFT} x2={plotEnd} y1={y(selectedStudyPoint.cryptoStopPrice)} y2={y(selectedStudyPoint.cryptoStopPrice)} stroke="var(--chart-stop)" strokeWidth="1.6" strokeDasharray="6 3">
-          <title>{t('加密 ATR 抗插针止损位','Crypto ATR stop buffer')} {priceText(selectedStudyPoint.cryptoStopPrice)}</title>
-        </line>
-      </g>}
       {layers.signals&&analysis?.signals.filter(s=>s.index>=start&&s.index<end).map((s,i)=>{const yy=y(s.price)+(s.side==='long'?22:-22), labelWidth=Math.max(52,s.label.length*(locale==='zh-CN'?12:6.7)+12);return <g key={i}><line x1={x(s.index)} x2={x(s.index)} y1={y(s.price)} y2={yy} stroke={colors[s.side]} strokeWidth=".7"/><rect x={x(s.index)-labelWidth/2} y={yy-10} width={labelWidth} height="22" rx="3" fill={s.side==='long'?'var(--chart-up-tint)':'var(--chart-down-tint)'} stroke={colors[s.side]} strokeWidth=".5"/><text x={x(s.index)} y={yy+5} textAnchor="middle" fill={colors[s.side]} fontSize="12">{s.label}</text></g>;})}
       {layers.live!==false&&liveMarkers.map(marker=>{
         const index=candleIndices.get(marker.timeSec);

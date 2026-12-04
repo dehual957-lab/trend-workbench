@@ -466,7 +466,7 @@ test('MtmRiskStore：12% 连续 2h 进黄灯缩槽不砍风险、15% 立即红�
   db.close();
 });
 
-test('BinanceRequestScheduler：权重估算精确、硬顶拦读保写、418 立即封禁读流', () => {
+test('BinanceRequestScheduler：权重估算精确、硬顶与 418 对读写一律生效', () => {
   assert.equal(estimateEndpointWeight('GET', '/fapi/v1/premiumIndex', {}), 10);
   assert.equal(estimateEndpointWeight('GET', '/fapi/v1/premiumIndex', { symbol: 'BTCUSDT' }), 1);
   assert.equal(estimateEndpointWeight('GET', '/fapi/v1/ticker/bookTicker', {}), 5);
@@ -476,16 +476,17 @@ test('BinanceRequestScheduler：权重估算精确、硬顶拦读保写、418 �
   const sched = new BinanceRequestScheduler({ softCap: 1800, hardCap: 2100 });
   const now = 1_700_000_000_000;
   sched.recordServerWeight(now, 2095);
-  // 非关键行情读请求（weight=10）触发硬顶拦截；对账安全读与紧急写请求放行，避免扫描洪峰致盲对账
+  // V-7：硬顶必须约束「读 + 写」。旧实现放行写请求，会让下单绕过本地预算直撞交易所 2400/min 红线。
   assert.equal(sched.checkBeforeSend(now + 1000, 10, false, false).ok, false);
-  assert.equal(sched.checkBeforeSend(now + 1000, 40, false, true).ok, true);
-  assert.equal(sched.checkBeforeSend(now + 1000, 1, true, false).ok, true);
+  assert.equal(sched.checkBeforeSend(now + 1000, 40, false, true).ok, false);
+  assert.equal(sched.checkBeforeSend(now + 1000, 10, true, false).ok, false); // 2095+10 > 2100
 
   sched.markBanned(now + 2000, 60_000);
   assert.equal(sched.state(now + 3000).state, 'BANNED');
   assert.equal(sched.checkBeforeSend(now + 3000, 1, false, false).ok, false);
   assert.equal(sched.checkBeforeSend(now + 3000, 1, false, true).ok, false);
-  assert.equal(sched.checkBeforeSend(now + 3000, 1, true, false).ok, true);
+  // 封禁期继续写只会延长封禁，必须一并拦截
+  assert.equal(sched.checkBeforeSend(now + 3000, 1, true, false).ok, false);
 });
 
 test('ensureIsolated：有在途挂单触发 -4067 时实查逐仓状态（ISOLATED 放行 / CROSS 拒绝）', async () => {
@@ -575,8 +576,8 @@ test('ExecutionEngine 2× 安全防线：杠杆不匹配不落 intent；强平�
           side: req.side,
           type: req.type,
           status: req.type === 'MARKET' ? 'FILLED' : 'NEW',
-          origQty: req.quantity,
-          executedQty: req.type === 'MARKET' ? req.quantity : 0,
+          origQty: req.quantity ?? 0,
+          executedQty: req.type === 'MARKET' ? (req.quantity ?? 0) : 0,
           avgPrice: req.type === 'MARKET' ? 100 : 0,
           price: req.price ?? 0,
           stopPrice: req.stopPrice ?? 0,

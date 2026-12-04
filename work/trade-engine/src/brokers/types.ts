@@ -17,6 +17,7 @@ export interface Kline {
   low: number;
   close: number;
   volume: number;
+  quoteVolume?: number;
   takerBuyVolume?: number;
   closed: boolean;
 }
@@ -42,6 +43,16 @@ export interface ExchangeSymbolFilters {
   quantityPrecision: number;
   pricePrecision: number;
   status: string;
+  deliveryDate?: number | null;
+  contractType?: string;
+  quoteAsset?: string;
+}
+
+export interface Ticker24hr {
+  symbol: string;
+  quoteVolume: number;
+  lastPrice: number;
+  count?: number;
 }
 
 export interface BookTicker {
@@ -129,13 +140,20 @@ export interface IncomeRecord {
   tranId: string;
 }
 
+export type TimeInForce = 'GTC' | 'GTX' | 'IOC' | 'FOK';
+
 export interface CreateOrderRequest {
   symbol: string;
   side: OrderSide;
   type: OrderType;
-  quantity: number;
+  /** 非 closePosition=true 时必须为正数；closePosition=true 时严禁同时传入正数 quantity。 */
+  quantity?: number;
   clientOrderId: string;
   reduceOnly?: boolean;
+  /** 仅限条件单（STOP_MARKET / TAKE_PROFIT_MARKET）使用，与 quantity / reduceOnly 互斥。 */
+  closePosition?: boolean;
+  /** LIMIT 单的有效期策略，默认 GTC；Post-Only 追单使用 GTX。 */
+  timeInForce?: TimeInForce;
   /** LIMIT 单的委托价 */
   price?: number;
   stopPrice?: number;
@@ -197,9 +215,15 @@ export interface BrokerAdapter {
   /** 校准本地与交易所的时钟偏移（毫秒，正数表示本地慢） */
   syncTime(): Promise<number>;
   getSymbolFilters(symbols: string[]): Promise<Map<string, ExchangeSymbolFilters>>;
+  /** 拉取全市场 /fapi/v1/exchangeInfo 过滤器（宽池扫描用，可选） */
+  getAllSymbolFilters?(): Promise<Map<string, ExchangeSymbolFilters>>;
+  /** 拉取全市场 /fapi/v1/ticker/24hr 24 小时行情（宽池扫描用，可选） */
+  get24hrTickers?(): Promise<Ticker24hr[]>;
   getAccount(): Promise<AccountSnapshot>;
   getPositions(symbol?: string): Promise<PositionSnapshot[]>;
   getOpenOrders(symbol?: string): Promise<OrderSnapshot[]>;
+  /** 仅拉取条件单 /fapi/v1/openAlgoOrders（可选） */
+  getOpenAlgoOrders?(symbol?: string): Promise<OrderSnapshot[]>;
   getKlines(symbol: string, interval: '1h' | '4h' | '5m', limit: number, endTimeMs?: number): Promise<Kline[]>;
   getBookTicker(symbol: string): Promise<BookTicker>;
   getPremiumIndex(symbol: string): Promise<PremiumIndex>;

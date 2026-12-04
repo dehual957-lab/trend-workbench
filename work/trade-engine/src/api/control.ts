@@ -13,6 +13,7 @@ import type { ExecutionEngine } from '../execution/engine.ts';
 import { matchActiveIntent } from '../execution/intent-match.ts';
 import { isProtectionClientOrderId } from '../execution/order-ids.ts';
 import type { Reconciler } from '../execution/reconciler.ts';
+import type { WideEmergencyFlattener } from '../execution/wide-emergency.ts';
 import type { RiskLedger } from '../risk/guard.ts';
 import * as ledger from '../db/ledger.ts';
 import { insertEngineEvent, systemTraceId } from '../db/audit.ts';
@@ -58,6 +59,7 @@ export interface ControlDeps {
   broker: BrokerAdapter;
   riskLedger: RiskLedger;
   lock: AsyncMutex;
+  wideEmergency?: WideEmergencyFlattener;
   archetypeRegistry?: Map<string, LiveSymbolStrategyState>;
   logger?: (line: string) => void;
 }
@@ -446,6 +448,50 @@ export async function killEngine(
     kind: 'KILLED',
     detail: { flatten: options.flatten, reason: options.reason, auditId: options.auditId },
   });
+
+  // 宽池模式：先立即递增 risk_generation 同步抢占任何在途调仓，再走持久化全平重试队列（确认归零才撤保护单）
+  if (deps.config.live.strategy === 'wide_portfolio_b' && deps.wideEmergency) {
+    const emergency = deps.wideEmergency;
+    const killOutcome = await emergency.triggerEmergencyKill(options.reason, nowMs);
+    return deps.lock.run(async () => {
+      try {
+        const cancel = await cancelOpenEntryOrders(deps);
+        result.cancelledEntries = cancel.cancelled;
+        result.errors.push(...cancel.errors);
+
+        if (options.flatten) {
+          const flattenOutcome = await emergency.processPendingFlattenJobs(Date.now());
+          if (flattenOutcome.retrying > 0) {
+            result.errors.push(
+              `WIDE_FLATTEN_RETRYING gen=${killOutcome.riskGeneration} done=${flattenOutcome.done} retrying=${flattenOutcome.retrying}`,
+            );
+          }
+          for (let i = 0; i < flattenOutcome.done; i += 1) {
+            result.flattened.push({ symbol: 'WIDE_JOB', intentId: killOutcome.riskGeneration, qty: 0, ok: true });
+          }
+        }
+
+        deps.state.setPhase('RECONCILING');
+        const snapshot = await deps.state.captureExchange(deps.broker);
+        const report = await deps.reconciler.runCycle('periodic', snapshot);
+        result.reconcileClean = report.clean;
+        deps.state.recordReconcile(report, 'kill');
+        await deps.state.refreshExchange(deps.broker);
+        deps.logger?.(
+          `[control] wide kill gen=${killOutcome.riskGeneration} flatten=${options.flatten} ` +
+            `enqueued=${killOutcome.enqueuedCount} errors=${result.errors.length}`,
+        );
+        return result;
+      } catch (error) {
+        result.errors.push((error as Error).message);
+        deps.logger?.(`[control] wide kill 异常: ${(error as Error).message}`);
+        return result;
+      } finally {
+        deps.state.setKillRequested(false);
+        deps.state.markIdle();
+      }
+    });
+  }
 
   return deps.lock.run(async () => {
     try {

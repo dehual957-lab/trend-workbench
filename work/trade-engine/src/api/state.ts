@@ -9,6 +9,7 @@ import type { RuntimeConfig } from '../config.ts';
 import type { AccountSnapshot, OrderSnapshot, PositionSnapshot } from '../brokers/types.ts';
 import type { ReconcileReport } from '../execution/reconciler.ts';
 import * as ledger from '../db/ledger.ts';
+import { WidePortfolioLedger, type PortfolioPositionRow } from '../db/wide-ledger.ts';
 import type { MtmRiskStore } from '../risk/degrade-guard.ts';
 import { PoolArbitrator } from '../risk/pool-arbiter.ts';
 import {
@@ -30,6 +31,8 @@ import type {
   ReconcileReportView,
   RiskView,
   StaleReason,
+  WidePortfolioBatchSummary,
+  WidePortfolioView,
 } from './types.ts';
 
 export interface ExchangeState {
@@ -55,6 +58,7 @@ interface StateOptions {
   clock?: () => number;
   mtmStore?: MtmRiskStore;
   rateLimitProvider?: () => { usedWeight1m: number; state: 'OK' | 'THROTTLED' | 'BANNED' };
+  widePortfolioId?: string;
 }
 
 const OPEN_INTENT_STATES = new Set(['PENDING_SUBMIT', 'ENTRY_FILLED', 'EXIT_PROTECTED', 'ERROR_RECONCILE']);
@@ -97,6 +101,7 @@ export class LiveState {
   private persistTimer: ReturnType<typeof setInterval> | null = null;
   private readonly mtmStore?: MtmRiskStore;
   private readonly rateLimitProvider?: () => { usedWeight1m: number; state: 'OK' | 'THROTTLED' | 'BANNED' };
+  private readonly widePortfolioId?: string;
 
   constructor(options: StateOptions) {
     this.db = options.db;
@@ -105,6 +110,7 @@ export class LiveState {
     this.clock = options.clock ?? (() => Date.now());
     this.mtmStore = options.mtmStore;
     this.rateLimitProvider = options.rateLimitProvider;
+    this.widePortfolioId = options.widePortfolioId;
     this.startedAtMs = this.clock();
     this.phaseSinceMs = this.startedAtMs;
     this.hydrateFromDb();
@@ -365,10 +371,13 @@ export class LiveState {
         }).snapshotViews()
       : [];
 
+    const isWide = this.isWideStrategy();
+    const widePortfolio = isWide ? this.widePortfolioView(positions) : undefined;
+
     const engine: EngineHealthView = {
       mode: this.config.mode,
       baseUrlHost: hostOf(this.config.binance.baseUrl),
-      strategy: this.config.live.strategy,
+      strategy: this.config.live.strategy as EngineHealthView['strategy'],
       aiPolicy: this.config.live.aiPolicy,
       decisionPolicy: this.config.live.decisionPolicy,
       barIntervalMs: this.config.live.scheduler.barIntervalMs,
@@ -431,6 +440,7 @@ export class LiveState {
           }
         : null,
       pools: poolViews,
+      ...(widePortfolio ? { widePortfolio } : {}),
       lastReconcile,
       recentDecisions: listDecisions(this.db, { limit: 20 }),
       recentScans: recentScanEvents(this.db, 5),
@@ -535,7 +545,172 @@ export class LiveState {
     };
   }
 
+  private isWideStrategy(): boolean {
+    return (this.config.live.strategy as string) === 'wide_portfolio_b';
+  }
+
+  private hasWideTables(): boolean {
+    return Boolean(
+      this.db.get<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'portfolio_positions'",
+      ),
+    );
+  }
+
+  private resolveWidePortfolioId(): string {
+    if (this.widePortfolioId) return this.widePortfolioId;
+    if (this.hasWideTables()) {
+      const openRow = this.db.get<{ portfolio_id: string }>(
+        `SELECT portfolio_id FROM portfolio_positions
+          WHERE status IN ('OPEN','CLOSING')
+          ORDER BY updated_at_ms DESC LIMIT 1`,
+      );
+      if (openRow?.portfolio_id) return openRow.portfolio_id;
+      const batchRow = this.db.get<{ portfolio_id: string }>(
+        `SELECT portfolio_id FROM rebalance_batches
+          ORDER BY bar_close_ms DESC, created_at_ms DESC LIMIT 1`,
+      );
+      if (batchRow?.portfolio_id) return batchRow.portfolio_id;
+    }
+    return 'wide_portfolio_b';
+  }
+
+  private widePortfolioView(positions: PositionSnapshot[]): WidePortfolioView {
+    const portfolioId = this.resolveWidePortfolioId();
+    if (!this.hasWideTables()) {
+      return {
+        portfolioId,
+        riskGeneration: 0,
+        openPositionsCount: 0,
+        grossNotionalUsd: 0,
+        netNotionalUsd: 0,
+        pendingFlattenJobs: 0,
+        latestBatch: null,
+      };
+    }
+    const wideLedger = new WidePortfolioLedger(this.db);
+    const activeWide = wideLedger
+      .listPositions(portfolioId)
+      .filter((row) => row.status === 'OPEN' || row.status === 'CLOSING');
+    const liveByKey = new Map<string, PositionSnapshot>();
+    for (const pos of positions) {
+      if (Math.abs(pos.positionAmt) <= 0) continue;
+      const dir = pos.positionAmt > 0 ? 'LONG' : 'SHORT';
+      liveByKey.set(`${pos.symbol}|${dir}`, pos);
+    }
+
+    let grossNotionalUsd = 0;
+    let netNotionalUsd = 0;
+    for (const widePos of activeWide) {
+      const live = liveByKey.get(`${widePos.symbol}|${widePos.direction}`);
+      const notional = live
+        ? Math.abs(live.positionAmt) * (live.markPrice > 0 ? live.markPrice : live.entryPrice)
+        : Math.abs(widePos.qty) * Math.max(0, widePos.avg_entry_price ?? 0);
+      if (!Number.isFinite(notional)) continue;
+      grossNotionalUsd += notional;
+      netNotionalUsd += widePos.direction === 'LONG' ? notional : -notional;
+    }
+
+    const latestRow = wideLedger.listRecentRebalanceBatches(portfolioId, 1)[0] ?? null;
+    const latestBatch: WidePortfolioBatchSummary | null = latestRow
+      ? {
+          batchId: latestRow.batch_id,
+          riskGeneration: latestRow.risk_generation,
+          barCloseMs: latestRow.bar_close_ms,
+          phase: latestRow.phase,
+          universeCount: latestRow.universe_count,
+          freshnessRatio: latestRow.freshness_ratio,
+          plannedOrders: latestRow.planned_orders,
+          executedOrders: latestRow.executed_orders,
+          skippedMinNotional: latestRow.skipped_min_notional,
+          avgSlippageBps: latestRow.avg_slippage_bps,
+          abortReason: latestRow.abort_reason,
+          createdAtMs: latestRow.created_at_ms,
+          updatedAtMs: latestRow.updated_at_ms,
+        }
+      : null;
+
+    return {
+      portfolioId,
+      riskGeneration: wideLedger.getRiskGeneration(),
+      openPositionsCount: activeWide.length,
+      grossNotionalUsd: Number(grossNotionalUsd.toFixed(4)),
+      netNotionalUsd: Number(netNotionalUsd.toFixed(4)),
+      pendingFlattenJobs: wideLedger.listPendingFlattenJobs().length,
+      latestBatch,
+    };
+  }
+
+  private wideProtectionView(
+    widePos: PortfolioPositionRow,
+    position: PositionSnapshot,
+    exchangeOrders: OrderSnapshot[],
+    nowMs: number,
+  ): ProtectionView {
+    const positionQty = Math.abs(position.positionAmt);
+    const exchangeByClientId = new Map(exchangeOrders.map((order) => [order.clientOrderId, order]));
+    const activeClientId = widePos.active_stop_client_id;
+    const supersededClientId = widePos.superseded_stop_client_id;
+    const exStop =
+      (activeClientId ? exchangeByClientId.get(activeClientId) : undefined) ??
+      (supersededClientId ? exchangeByClientId.get(supersededClientId) : undefined);
+
+    const stopLoss: ProtectionOrderView | null =
+      exStop || activeClientId
+        ? {
+            role: 'STOP_LOSS',
+            orderId: exStop?.exchangeOrderId ?? widePos.active_stop_algo_id,
+            clientOrderId: exStop?.clientOrderId ?? activeClientId!,
+            status: exStop?.status ?? (widePos.stop_state === 'ACTIVE' ? 'NEW' : 'UNKNOWN'),
+            qty: Number(exStop?.origQty ?? widePos.qty),
+            stopPrice: Number(exStop?.stopPrice ?? widePos.stop_price ?? 0),
+            workingType: exStop?.workingType ?? 'MARK_PRICE',
+          }
+        : null;
+
+    const exchangeConfirmed = exStop !== undefined;
+    const slActive = stopLoss !== null && ACTIVE_ORDER_STATES.has(stopLoss.status);
+    const tolerance = toleranceFor(positionQty);
+    const slMismatch = stopLoss !== null && Math.abs(stopLoss.qty - positionQty) > tolerance;
+    const protectionStale = stopLoss !== null && stopLoss.qty > positionQty + tolerance;
+    const complete = exchangeConfirmed && slActive && !slMismatch;
+
+    const nakedKey = -widePos.id;
+    if (complete) {
+      this.nakedSince.delete(nakedKey);
+    } else if (!this.nakedSince.has(nakedKey)) {
+      this.nakedSince.set(nakedKey, nowMs);
+    }
+    const since = this.nakedSince.get(nakedKey) ?? null;
+
+    return {
+      complete,
+      stopLoss,
+      takeProfits: [],
+      nakedSinceMs: since === null ? null : Math.max(0, nowMs - since),
+      positionQty,
+      qtyMismatch: slMismatch,
+      protectionStale,
+      exchangeConfirmed,
+      tpMode: 'TRAILING_ONLY',
+      stopDriver: 'CATASTROPHIC_25PCT',
+      initialStop: widePos.stop_price,
+      divergenceTrimDone: false,
+    };
+  }
+
   private positionsView(positions: PositionSnapshot[], orders: OrderSnapshot[], nowMs: number): PositionView[] {
+    const widePositionsByKey = new Map<string, PortfolioPositionRow>();
+    if (this.isWideStrategy() && this.hasWideTables()) {
+      const wideLedger = new WidePortfolioLedger(this.db);
+      const portfolioId = this.resolveWidePortfolioId();
+      for (const row of wideLedger.listPositions(portfolioId)) {
+        if (row.status === 'OPEN' || row.status === 'CLOSING') {
+          widePositionsByKey.set(`${row.symbol}|${row.direction}`, row);
+        }
+      }
+    }
+
     const intents = ledger
       .allIntents(this.db)
       .filter((intent) => OPEN_INTENT_STATES.has(intent.state));
@@ -543,6 +718,34 @@ export class LiveState {
       .filter((position) => Math.abs(position.positionAmt) > 0)
       .map((position) => {
         const direction: 'LONG' | 'SHORT' = position.positionAmt > 0 ? 'LONG' : 'SHORT';
+        const widePos = widePositionsByKey.get(`${position.symbol}|${direction}`) ?? null;
+        if (widePos) {
+          const protection = this.wideProtectionView(widePos, position, orders, nowMs);
+          return {
+            symbol: position.symbol,
+            direction,
+            positionAmt: position.positionAmt,
+            entryPrice: position.entryPrice,
+            markPrice: position.markPrice,
+            liquidationPrice: position.liquidationPrice ?? null,
+            unrealizedPnl: position.unrealizedPnl,
+            leverage: position.leverage,
+            marginType: position.marginType,
+            managed: true,
+            intentId: null,
+            decisionId: null,
+            traceId: null,
+            strategyId: 'wide_portfolio_b',
+            coinArchetype: null,
+            poolId: widePos.portfolio_id,
+            entryDegradeTier: null,
+            entryMtmDdPct: null,
+            maxHoldExitAtMs: null,
+            protection,
+            qtyMismatch: protection.qtyMismatch,
+          };
+        }
+
         const intent =
           intents
             .filter(

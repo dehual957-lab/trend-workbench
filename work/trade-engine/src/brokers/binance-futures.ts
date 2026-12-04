@@ -25,6 +25,7 @@ import {
   type PositionSideMode,
   type PositionSnapshot,
   type PremiumIndex,
+  type Ticker24hr,
   type UserTrade,
   type WorkingType,
 } from './types.ts';
@@ -56,9 +57,9 @@ export interface BinanceFuturesOptions {
 
 /**
  * Binance Futures 全局请求权重滑动窗口调度器：
- *   - 软上限（默认 1800/min）：平滑退避让出权重；
- *   - 硬上限（默认 2100/min）：仅放行订单写操作（POST/DELETE），拦截非关键市场只读，保护 2400/min 红线；
- *   - HTTP 418：立即切换 BANNED 状态，禁止后续非紧急读请求继续轰炸。
+ *   - 软上限（默认 1800/min）：平滑退避让出权重（写请求不额外延迟，保持时效）；
+ *   - 硬上限（默认 2100/min）：读写一律拦截，绝不允许写请求绕过本地预算撞 2400/min 红线；
+ *   - HTTP 418：立即切换 BANNED 状态，读写一律停止（封禁期继续写只会延长封禁）。
  */
 export class BinanceRequestScheduler {
   private readonly entries: Array<{ atMs: number; weight: number }> = [];
@@ -101,17 +102,35 @@ export class BinanceRequestScheduler {
     isWrite: boolean,
     isSafetyRead = false,
   ): { ok: boolean; delayMs: number; reason?: string } {
-    if (nowMs < this.bannedUntilMs && !isWrite) {
+    // V-7：418/IP 封禁与权重硬限必须同时约束「写」请求。
+    // 旧实现三个门禁全部带 !isWrite，下单请求在封禁期继续发出，
+    // 既延长封禁，也完全绕过本地权重预算（2100/1m）。
+    if (nowMs < this.bannedUntilMs) {
       return { ok: false, delayMs: 0, reason: 'HTTP_418_BANNED' };
     }
     const used = this.currentUsedWeight(nowMs);
-    if (!isWrite && !isSafetyRead && used + weight > this.hardCap) {
+    if (used + weight > this.hardCap) {
       return { ok: false, delayMs: 0, reason: `WEIGHT_HARD_CAP(${used}+${weight}>${this.hardCap})` };
     }
     if (!isWrite && !isSafetyRead && used + weight > this.softCap) {
       return { ok: true, delayMs: 250 };
     }
     return { ok: true, delayMs: 0 };
+  }
+
+  /**
+   * 同步原子校验并立即写入 entries 占坑，防止并发 Promise.all 绕过 hardCap。
+   */
+  reserveWeight(
+    nowMs: number,
+    weight: number,
+    isWrite: boolean,
+    isSafetyRead = false,
+  ): { ok: boolean; delayMs: number; reason?: string } {
+    const budget = this.checkBeforeSend(nowMs, weight, isWrite, isSafetyRead);
+    if (!budget.ok) return budget;
+    this.entries.push({ atMs: nowMs, weight });
+    return budget;
   }
 
   recordRequest(nowMs: number, weight: number): void {
@@ -156,8 +175,9 @@ export function isSafetyReadEndpoint(
 export function estimateEndpointWeight(
   method: 'GET' | 'POST' | 'DELETE',
   path: string,
-  params: Record<string, ParamValue>,
+  params: Record<string, ParamValue> = {},
 ): number {
+  if (path.endsWith('/allOpenOrders')) return 1;
   if (method !== 'GET') return 1;
   if (path.endsWith('/klines')) {
     const limit = Number(params.limit ?? 500);
@@ -166,10 +186,13 @@ export function estimateEndpointWeight(
     if (limit >= 100) return 2;
     return 1;
   }
+  if (path.endsWith('/ticker/24hr')) return params.symbol ? 1 : 40;
   if (path.endsWith('/premiumIndex')) return params.symbol ? 1 : 10;
   if (path.endsWith('/ticker/bookTicker')) return params.symbol ? 2 : 5;
   if (path.endsWith('/openOrders') || path.endsWith('/openAlgoOrders')) return params.symbol ? 1 : 40;
   if (path.endsWith('/positionRisk') || path.endsWith('/account')) return 5;
+  if (path.endsWith('/userTrades')) return 5;
+  if (path.endsWith('/income')) return 30;
   if (path.endsWith('/exchangeInfo')) return 1;
   return 1;
 }
@@ -179,6 +202,9 @@ export interface RawSymbolInfo {
   pricePrecision: number;
   quantityPrecision: number;
   status: string;
+  deliveryDate?: number | string | null;
+  contractType?: string;
+  quoteAsset?: string;
   filters: Array<Record<string, string>>;
 }
 
@@ -201,6 +227,9 @@ export function parseSymbolFilters(info: RawSymbolInfo): ExchangeSymbolFilters {
     quantityPrecision: Number(info.quantityPrecision ?? decimalsOfText(lot?.stepSize ?? '0')),
     pricePrecision: Number(info.pricePrecision ?? decimalsOfText(price?.tickSize ?? '0')),
     status: info.status ?? 'UNKNOWN',
+    deliveryDate: finiteOrNull(info.deliveryDate),
+    ...(info.contractType !== undefined ? { contractType: String(info.contractType) } : {}),
+    ...(info.quoteAsset !== undefined ? { quoteAsset: String(info.quoteAsset) } : {}),
   };
 }
 
@@ -418,7 +447,7 @@ export class BinanceFuturesBroker implements BrokerAdapter {
     const weight = estimateEndpointWeight(method, path, params);
     const isWrite = method !== 'GET';
     const isSafetyRead = isSafetyReadEndpoint(method, path, params);
-    const budget = this.scheduler.checkBeforeSend(this.now(), weight, isWrite, isSafetyRead);
+    const budget = this.scheduler.reserveWeight(this.now(), weight, isWrite, isSafetyRead);
     if (!budget.ok) {
       throw new BrokerError({
         kind: 'RATE_LIMIT',
@@ -430,7 +459,6 @@ export class BinanceFuturesBroker implements BrokerAdapter {
     if (budget.delayMs > 0) {
       await this.sleepImpl(budget.delayMs);
     }
-    this.scheduler.recordRequest(this.now(), weight);
 
     let response: Response;
     try {
@@ -544,6 +572,28 @@ export class BinanceFuturesBroker implements BrokerAdapter {
     return out;
   }
 
+  /** 拉取全市场 /fapi/v1/exchangeInfo 标的过滤器。 */
+  async getAllSymbolFilters(): Promise<Map<string, ExchangeSymbolFilters>> {
+    return this.getSymbolFilters([]);
+  }
+
+  /** 拉取全市场 /fapi/v1/ticker/24hr（权重 40）。 */
+  async get24hrTickers(): Promise<Ticker24hr[]> {
+    const rows = await this.request<Array<Record<string, unknown>>>('GET', '/fapi/v1/ticker/24hr', {});
+    const out: Ticker24hr[] = [];
+    for (const raw of Array.isArray(rows) ? rows : []) {
+      const symbol = String(raw.symbol ?? '');
+      if (!symbol) continue;
+      out.push({
+        symbol,
+        quoteVolume: num(raw.quoteVolume),
+        lastPrice: num(raw.lastPrice),
+        ...(raw.count !== undefined ? { count: num(raw.count) } : {}),
+      });
+    }
+    return out;
+  }
+
   async getAccount(): Promise<AccountSnapshot> {
     // v3 优先，老测试网可能只有 v2
     let raw: Record<string, unknown>;
@@ -586,9 +636,12 @@ export class BinanceFuturesBroker implements BrokerAdapter {
 
   async getOpenOrders(symbol?: string): Promise<OrderSnapshot[]> {
     const params: Record<string, ParamValue> = symbol ? { symbol } : {};
-    const rows = await this.request<Array<Record<string, unknown>>>('GET', '/fapi/v1/openOrders', params, { signed: true });
+    const [rows, algoOrders] = await Promise.all([
+      this.request<Array<Record<string, unknown>>>('GET', '/fapi/v1/openOrders', params, { signed: true }),
+      this.getOpenAlgoOrders(symbol),
+    ]);
     const normal = (Array.isArray(rows) ? rows : []).map(normalizeOrder);
-    return [...normal, ...(await this.getOpenAlgoOrders(symbol))];
+    return [...normal, ...algoOrders];
   }
 
   /** 条件单（STOP_MARKET / TAKE_PROFIT_MARKET）在 /fapi/v1/openAlgoOrders 里。 */
@@ -618,12 +671,14 @@ export class BinanceFuturesBroker implements BrokerAdapter {
           low: num(row[3]),
           close: num(row[4]),
           volume: num(row[5]),
+          quoteVolume: row[7] !== undefined ? num(row[7]) : undefined,
           takerBuyVolume: row[9] !== undefined ? num(row[9]) : undefined,
           closed: closeTime <= nowMs,
         };
       }
       const record = row as Record<string, unknown>;
       const openTime = num(record.openTime ?? record.open_time);
+      const rawQuoteVolume = record.quoteVolume ?? record.quote_volume;
       return {
         time: Math.floor(openTime / 1000),
         open: num(record.open),
@@ -631,6 +686,7 @@ export class BinanceFuturesBroker implements BrokerAdapter {
         low: num(record.low),
         close: num(record.close),
         volume: num(record.volume),
+        quoteVolume: rawQuoteVolume !== undefined ? num(rawQuoteVolume) : undefined,
         closed: num(record.closeTime ?? openTime + 3_600_000) <= nowMs,
       };
     });
@@ -819,6 +875,22 @@ export class BinanceFuturesBroker implements BrokerAdapter {
     if (request.type === 'STOP_MARKET' || request.type === 'TAKE_PROFIT_MARKET') {
       return this.createAlgoOrder(request);
     }
+    if (request.closePosition === true) {
+      throw new BrokerError({
+        kind: 'EXCHANGE',
+        message: `closePosition=true 仅允许用于条件单（STOP_MARKET / TAKE_PROFIT_MARKET），禁止用于 ${request.type}`,
+        isUnknownOutcome: false,
+      });
+    }
+    if (!(request.quantity !== undefined && Number.isFinite(request.quantity) && request.quantity > 0)) {
+      throw new BrokerError({
+        kind: 'EXCHANGE',
+        code: -1102,
+        httpStatus: 400,
+        message: `${request.type} 单必须提供正数 quantity`,
+        isUnknownOutcome: false,
+      });
+    }
     const params: Record<string, ParamValue> = {
       symbol: request.symbol,
       side: request.side,
@@ -835,10 +907,11 @@ export class BinanceFuturesBroker implements BrokerAdapter {
           code: -1102,
           httpStatus: 400,
           message: 'LIMIT 单缺少有效委托价',
+          isUnknownOutcome: false,
         });
       }
       params.price = request.price;
-      params.timeInForce = 'GTC';
+      params.timeInForce = request.timeInForce ?? 'GTC';
     }
     const raw = await this.request<Record<string, unknown>>('POST', '/fapi/v1/order', params, { signed: true });
     return normalizeOrder(raw);
@@ -847,6 +920,7 @@ export class BinanceFuturesBroker implements BrokerAdapter {
   /**
    * 条件单专用通道：2026 起 /fapi/v1/order 不再接受 STOP_MARKET / TAKE_PROFIT_MARKET（-4120），
    * 必须使用 algoOrder（algoType=CONDITIONAL，触发价字段是 triggerPrice 而不是 stopPrice）。
+   * 严格执行 closePosition=true 与 quantity / reduceOnly 的协议互斥（fail-closed）。
    */
   private async createAlgoOrder(request: CreateOrderRequest): Promise<OrderSnapshot> {
     const params: Record<string, ParamValue> = {
@@ -854,11 +928,31 @@ export class BinanceFuturesBroker implements BrokerAdapter {
       side: request.side,
       algoType: 'CONDITIONAL',
       type: request.type,
-      quantity: request.quantity,
       clientAlgoId: request.clientOrderId,
     };
+    if (request.closePosition === true) {
+      if (request.reduceOnly === true || (request.quantity !== undefined && request.quantity > 0)) {
+        throw new BrokerError({
+          kind: 'EXCHANGE',
+          message: '条件单 closePosition=true 严禁同时传入 reduceOnly=true 或正数 quantity',
+          isUnknownOutcome: false,
+        });
+      }
+      params.closePosition = 'true';
+    } else {
+      if (!(request.quantity !== undefined && Number.isFinite(request.quantity) && request.quantity > 0)) {
+        throw new BrokerError({
+          kind: 'EXCHANGE',
+          code: -1102,
+          httpStatus: 400,
+          message: '非 closePosition 条件单必须提供正数 quantity',
+          isUnknownOutcome: false,
+        });
+      }
+      params.quantity = request.quantity;
+      if (request.reduceOnly) params.reduceOnly = 'true';
+    }
     if (request.stopPrice !== undefined && request.stopPrice > 0) params.triggerPrice = request.stopPrice;
-    if (request.reduceOnly) params.reduceOnly = 'true';
     if (request.workingType) params.workingType = request.workingType;
     if (request.priceProtect) params.priceProtect = 'true';
     const raw = await this.request<Record<string, unknown>>('POST', '/fapi/v1/algoOrder', params, { signed: true });

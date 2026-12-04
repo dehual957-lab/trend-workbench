@@ -90,7 +90,7 @@ export interface RiskView {
 export interface EngineHealthView {
   mode: EngineMode;
   baseUrlHost: string;
-  strategy?: 'chan_forecast' | 'donchian_trend_4h' | 'chan_trend_c1_4h' | 'multi_strategy';
+  strategy?: 'chan_forecast' | 'donchian_trend_4h' | 'chan_trend_c1_4h' | 'multi_strategy' | 'wide_portfolio_b';
   aiPolicy?: 'LEGACY' | 'OFF' | 'GRAY_ZONE';
   decisionPolicy?: 'AI_VETO' | 'PLAN_FIRST';
   barIntervalMs?: number;
@@ -282,6 +282,32 @@ export interface ScanEventView {
   symbols: ScanSymbolAuditView[];
 }
 
+export interface WidePortfolioBatchSummary {
+  batchId: string;
+  riskGeneration: number;
+  barCloseMs: number;
+  phase: string;
+  universeCount: number;
+  freshnessRatio: number;
+  plannedOrders: number;
+  executedOrders: number;
+  skippedMinNotional: number;
+  avgSlippageBps: number;
+  abortReason: string | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface WidePortfolioView {
+  portfolioId: string;
+  riskGeneration: number;
+  openPositionsCount: number;
+  grossNotionalUsd: number;
+  netNotionalUsd: number;
+  pendingFlattenJobs: number;
+  latestBatch: WidePortfolioBatchSummary | null;
+}
+
 export interface EngineSnapshot {
   source: SnapshotSource;
   stale: boolean;
@@ -298,6 +324,7 @@ export interface EngineSnapshot {
   orphanCount: number;
   risk: RiskView | null;
   pools?: PoolRuntimeView[];
+  widePortfolio?: WidePortfolioView;
   lastReconcile: ReconcileReportView | null;
   recentDecisions: DecisionSummary[];
   /** 最近的真实扫描审计（SCAN_COMPLETED），无成交时也能看到每个币种为什么没开仓。 */

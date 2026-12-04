@@ -15,6 +15,7 @@ import { BinanceFuturesBroker } from '../src/brokers/binance-futures.ts';
 import { ExecutionEngine } from '../src/execution/engine.ts';
 import { matchActiveIntent } from '../src/execution/intent-match.ts';
 import { isProtectionClientOrderId } from '../src/execution/order-ids.ts';
+import { runWideKillSwitch } from '../src/execution/wide-kill-switch.ts';
 import type { RuntimeConfig } from '../src/config.ts';
 
 interface Args {
@@ -132,6 +133,22 @@ async function main(): Promise<void> {
     }
   }
   const engine = new ExecutionEngine({ db, broker, mode: config.mode, logger: (line) => console.log(`[engine] ${line}`) });
+
+  // ── P0-G：宽池组合模式的仓位在 portfolio_positions，不在 trade_intents ──────
+  // 旧实现按 trade_intents 匹配意图，宽池仓位全部「未托管，跳过」——操作员的最后手段静默失效。
+  if (config.live.strategy === 'wide_portfolio_b') {
+    const result = await runWideKillSwitch({
+      db,
+      broker,
+      live: config.live,
+      reason: args.reason,
+      dryRun: args.dryRun,
+      log: (line) => console.log(line),
+    });
+    if (!result.ok) process.exitCode = 1;
+    db.close();
+    return;
+  }
 
   for (const position of positions) {
     const direction = position.positionAmt > 0 ? 'LONG' : 'SHORT';

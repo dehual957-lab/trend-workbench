@@ -21,6 +21,8 @@ import { recordPreflightReport } from '../src/db/audit.ts';
 import { BinanceFuturesBroker } from '../src/brokers/binance-futures.ts';
 import { DeepSeekClient } from '../src/ai/deepseek-client.ts';
 import { sizePosition } from '../src/risk/position-sizer.ts';
+import { WidePortfolioLedger } from '../src/db/wide-ledger.ts';
+import { assertWideCutoverClean } from '../src/execution/reconciler.ts';
 
 type Level = 'PASS' | 'WARN' | 'FAIL';
 
@@ -139,18 +141,122 @@ async function main(): Promise<void> {
   }
 
   const symbols = enabledSymbols(config.live);
-  let filters = new Map<string, Awaited<ReturnType<typeof broker.getSymbolFilters>> extends Map<string, infer V> ? V : never>();
-  try {
-    filters = await broker.getSymbolFilters(symbols.map((item) => item.symbol));
-    for (const [symbol, filter] of filters) {
+  const isWide = config.live.strategy === 'wide_portfolio_b';
+  const liveMode = config.mode === 'LIVE';
+  const wide = config.live.widePortfolio;
+
+  if (isWide) {
+    if (!wide) {
+      add('宽池配置', 'FAIL', 'strategy=wide_portfolio_b 但缺少 widePortfolio');
+    } else {
+      const equityPerSlot = config.live.accountEquityUsd / config.live.maxConcurrentPositions;
+      const configOk =
+        config.live.leverage === 1 && config.live.maxNotionalPct <= 0.95 && equityPerSlot >= 45;
       add(
-        `合约规则 ${symbol}`,
-        filter.status === 'TRADING' ? 'PASS' : 'FAIL',
-        `tick=${filter.tickSize} step=${filter.stepSize} minQty=${filter.minQty} minNotional=${filter.minNotional} status=${filter.status}`,
+        '宽池配置',
+        configOk ? 'PASS' : 'FAIL',
+        `leverage=${config.live.leverage}× maxNotional=${config.live.maxNotionalPct} slots=${config.live.maxConcurrentPositions} ` +
+          `equity/slot=${equityPerSlot.toFixed(2)}U topN=${wide.topN} stopProtocol=${wide.stopProtocol}`,
       );
     }
-  } catch (error) {
-    add('合约规则', 'FAIL', (error as Error).message);
+  }
+
+  let filters = new Map<string, Awaited<ReturnType<typeof broker.getSymbolFilters>> extends Map<string, infer V> ? V : never>();
+  if (isWide) {
+    if (!broker.getAllSymbolFilters) {
+      add('宽池合约池', 'FAIL', '当前 broker 缺少 getAllSymbolFilters 实现');
+    } else {
+      try {
+        filters = await broker.getAllSymbolFilters();
+        const eligible = [...filters.values()].filter(
+          (filter) =>
+            filter.status === 'TRADING' &&
+            (filter.contractType === undefined || filter.contractType === 'PERPETUAL') &&
+            (filter.quoteAsset === undefined ? filter.symbol.endsWith('USDT') : filter.quoteAsset === 'USDT'),
+        );
+        const expected = wide?.topN ?? 120;
+        add(
+          '宽池合约池',
+          eligible.length >= expected ? 'PASS' : 'FAIL',
+          `全市场=${filters.size} 可用 USDT 永续=${eligible.length} 期望 topN=${expected}`,
+        );
+      } catch (error) {
+        add('宽池合约池', 'FAIL', (error as Error).message);
+      }
+    }
+
+    if (!broker.get24hrTickers) {
+      add('宽池 24h 行情', 'FAIL', '当前 broker 缺少 get24hrTickers 实现');
+    } else {
+      try {
+        const tickers = await broker.get24hrTickers();
+        add('宽池 24h 行情', tickers.length > 0 ? 'PASS' : 'FAIL', `/fapi/v1/ticker/24hr 返回 ${tickers.length} 条`);
+      } catch (error) {
+        add('宽池 24h 行情', 'FAIL', (error as Error).message);
+      }
+    }
+
+    if (!broker.getOpenAlgoOrders) {
+      add('条件单端点', 'FAIL', '当前 broker 缺少 getOpenAlgoOrders 实现');
+    } else {
+      try {
+        const algoOrders = await broker.getOpenAlgoOrders();
+        add('条件单端点', 'PASS', `/fapi/v1/openAlgoOrders 可读，当前 ${algoOrders.length} 条`);
+      } catch (error) {
+        add('条件单端点', 'FAIL', `无法读取 /fapi/v1/openAlgoOrders: ${(error as Error).message}`);
+      }
+    }
+
+    // Cutover fail-closed 门禁：宽池冷启动前交易所必须零残仓、零挂单（含 Algo 单）
+    try {
+      const db = openDatabase({ filePath: config.dbPath });
+      migrate(db, { nowMs: Date.now() });
+      const ledger = new WidePortfolioLedger(db);
+      const portfolioId = config.live.configVersion;
+      const activeWide = ledger
+        .listPositions(portfolioId)
+        .filter((row) => row.status === 'OPEN' || row.status === 'CLOSING');
+      const positions = await broker.getPositions();
+      const orders = await broker.getOpenOrders();
+      if (activeWide.length > 0) {
+        add('宽池 Cutover 门禁', 'PASS', `已有 ${activeWide.length} 个宽池活跃仓位，非冷启动，跳过洁净门禁`);
+        const bySymbol = new Map(positions.map((item) => [item.symbol, item]));
+        for (const row of activeWide) {
+          const live = bySymbol.get(row.symbol);
+          if (!live || Math.abs(live.positionAmt) <= 0) {
+            add(`宽池持仓一致性 ${row.symbol}`, liveMode ? 'FAIL' : 'WARN', '本地 OPEN 但交易所无仓位');
+            continue;
+          }
+          const leverageOk = live.leverage === config.live.leverage;
+          const isolated = (live.marginType ?? '').toUpperCase() === 'ISOLATED';
+          add(
+            `宽池持仓一致性 ${row.symbol}`,
+            leverageOk && isolated ? 'PASS' : liveMode ? 'FAIL' : 'WARN',
+            `leverage=${live.leverage}× marginType=${live.marginType}`,
+          );
+        }
+      } else {
+        const check = assertWideCutoverClean({ positions, orders }, ledger, portfolioId);
+        add('宽池 Cutover 门禁', check.ok ? 'PASS' : 'FAIL', check.ok ? '交易所无残留仓位/挂单' : check.reason);
+      }
+      db.close();
+    } catch (error) {
+      add('宽池 Cutover 门禁', 'FAIL', (error as Error).message);
+    }
+  }
+  if (!isWide) {
+    try {
+      filters = await broker.getSymbolFilters(symbols.map((item) => item.symbol));
+      for (const [symbol, filter] of filters) {
+        add(
+          `合约规则 ${symbol}`,
+          filter.status === 'TRADING' ? 'PASS' : 'FAIL',
+          `tick=${filter.tickSize} step=${filter.stepSize} minQty=${filter.minQty} minNotional=${filter.minNotional} status=${filter.status}`,
+        );
+      }
+    } catch (error) {
+      add('合约规则', 'FAIL', (error as Error).message);
+    }
   }
 
   let equityUsd = 0;
@@ -166,7 +272,6 @@ async function main(): Promise<void> {
     add('账户余额', 'FAIL', (error as Error).message);
   }
 
-  const liveMode = config.mode === 'LIVE';
   try {
     const positions = await broker.getPositions();
     for (const item of symbols) {
@@ -221,12 +326,18 @@ async function main(): Promise<void> {
   // ── 提现权限 ───────────────────────────────────────────────────────
   const restrictions = await broker.getApiRestrictions();
   if (restrictions.available) {
-    const withdrawOk = restrictions.enableWithdrawals === false;
+    const withdrawals = restrictions.enableWithdrawals;
+    const withdrawOk = withdrawals === false;
+    const unknown = withdrawals === null || withdrawals === undefined;
     add(
       'API 提现权限',
-      withdrawOk ? 'PASS' : 'FAIL',
-      `enableWithdrawals=${String(restrictions.enableWithdrawals)} enableFutures=${String(restrictions.enableFutures)}` +
-        (withdrawOk ? '' : ' —— 必须关闭提现权限后才允许 LIVE'),
+      withdrawOk ? 'PASS' : unknown && !liveMode ? 'WARN' : 'FAIL',
+      `enableWithdrawals=${String(withdrawals)} enableFutures=${String(restrictions.enableFutures)}` +
+        (withdrawOk
+          ? ''
+          : unknown
+            ? ' —— 测试网未返回提现权限，PAPER 下仅告警；LIVE 前必须人工确认'
+            : ' —— 必须关闭提现权限后才允许 LIVE'),
     );
   } else {
     add(

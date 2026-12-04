@@ -50,9 +50,16 @@ import { isCounterHigherTrend } from './scanner/counter-trend.ts';
 import { BarScheduler, isCatchUpBar } from './scanner/scheduler.ts';
 import { KlineFeed } from './scanner/market-feed.ts';
 import { RiskLedger, evaluateGate, gateLimitsFrom, netRiskReward } from './risk/guard.ts';
+import { resolveBootStartEquity } from './risk/boot-equity.ts';
 import { sizePosition } from './risk/position-sizer.ts';
 import { ExecutionEngine, type ClosedEvent, type ExecutionTpMode } from './execution/engine.ts';
-import { Reconciler } from './execution/reconciler.ts';
+import { Reconciler, assertWideCutoverClean } from './execution/reconciler.ts';
+import { recoverPendingWideOrders } from './execution/wide-recovery.ts';
+import { NetRebalancer } from './execution/net-rebalancer.ts';
+import { WideEmergencyFlattener } from './execution/wide-emergency.ts';
+import { WidePortfolioRunner } from './execution/wide-runner.ts';
+import { WidePortfolioLedger } from './db/wide-ledger.ts';
+import { WideUniverseScanner } from './scanner/wide-universe.ts';
 import { applyProtectiveStopUpdate, ratchetTrailingStop } from './execution/trailing-stop.ts';
 import { evaluateDonchianTrendSignal, type DonchianSignalMatch } from './strategy/donchian-trend.ts';
 import {
@@ -402,8 +409,14 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     baseUrl: config.binance.baseUrl,
     mode: config.mode,
     timeoutMs: config.binance.timeoutMs,
-    rateLimitSoftWeightPerMin: config.live.executionGuard?.rateLimitSoftWeightPerMin,
-    rateLimitHardWeightPerMin: config.live.executionGuard?.rateLimitHardWeightPerMin,
+    // 测试网的 X-MBX-USED-WEIGHT-1M 常返回异常高值（实测 3411），会误触本地硬限流；
+    // 仅对测试网放宽本地预算，生产仍沿用配置/默认 2100。
+    rateLimitSoftWeightPerMin: config.binance.baseUrl.includes('testnet.binancefuture.com')
+      ? 5000
+      : config.live.executionGuard?.rateLimitSoftWeightPerMin,
+    rateLimitHardWeightPerMin: config.binance.baseUrl.includes('testnet.binancefuture.com')
+      ? 6000
+      : config.live.executionGuard?.rateLimitHardWeightPerMin,
     logger: log,
   });
 
@@ -587,6 +600,23 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     },
   });
 
+  const isWide = config.live.strategy === 'wide_portfolio_b';
+  const wideConfig = isWide ? config.live.widePortfolio! : null;
+  const widePortfolioId = config.live.configVersion || 'wide_portfolio_b';
+  const wideLedger = isWide ? new WidePortfolioLedger(db) : null;
+  const wideEmergency =
+    isWide && wideLedger
+      ? new WideEmergencyFlattener({
+          db,
+          broker,
+          wideLedger,
+          riskLedger,
+          portfolioId: widePortfolioId,
+          logger: log,
+          alert,
+        })
+      : null;
+
   const reconciler = new Reconciler({
     db,
     broker,
@@ -594,6 +624,14 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     logger: log,
     alert,
     nakedPositionMaxMs: config.live.protection.nakedPositionMaxMs,
+    wideMode:
+      isWide && wideConfig
+        ? {
+            enabled: true,
+            portfolioId: widePortfolioId,
+            catastrophicStopPct: wideConfig.catastrophicStopPct,
+          }
+        : undefined,
   });
 
   // ── 启动前置校验 ────────────────────────────────────────────────────
@@ -624,21 +662,39 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     const account = await broker.getAccount();
     const equityCapUsd = config.live.equityCapUsd;
     const wallet = Number(account.walletBalanceUsd);
-    const rawBootEquity = Number.isFinite(wallet) && wallet > 0 ? wallet : account.totalEquityUsd - account.unrealizedPnlUsd;
-    const bootEquity =
-      equityCapUsd !== null && equityCapUsd > 0 ? Math.min(rawBootEquity, equityCapUsd) : rawBootEquity;
+    const configRealizedDelta =
+      isWide && wideLedger ? wideLedger.getTotalRealizedDelta() : riskLedger.cumulativeRealizedPnlUsd();
+    const boot = resolveBootStartEquity({
+      equitySource: config.live.equitySource,
+      accountEquityUsd: config.live.accountEquityUsd,
+      equityCapUsd,
+      walletBalanceUsd: wallet,
+      totalEquityUsd: account.totalEquityUsd,
+      unrealizedPnlUsd: account.unrealizedPnlUsd,
+      configRealizedDeltaUsd: configRealizedDelta,
+    });
+    const bootEquity = boot.startEquityUsd;
     if (Number.isFinite(bootEquity) && bootEquity > 0) {
       const seeded = riskLedger.ensureDay(Date.now(), bootEquity);
-      lastKnownEquityUsd = riskLedger.effectiveEquityUsd(account.totalEquityUsd, account.unrealizedPnlUsd, equityCapUsd);
+      lastKnownEquityUsd =
+        config.live.equitySource === 'CONFIG'
+          ? bootEquity + account.unrealizedPnlUsd
+          : riskLedger.effectiveEquityUsd(account.totalEquityUsd, account.unrealizedPnlUsd, equityCapUsd);
       log(
         `[boot] 账户 wallet=${wallet.toFixed(2)} total=${account.totalEquityUsd.toFixed(2)} unrealized=${account.unrealizedPnlUsd.toFixed(4)} ` +
+          `equitySource=${boot.source}${boot.capped ? ' capped' : ''} ` +
           (equityCapUsd !== null && equityCapUsd > 0 ? `equityCap=${equityCapUsd.toFixed(2)} effective=${lastKnownEquityUsd.toFixed(2)} ` : '') +
           `当日 start_equity=${seeded.start_equity_usd.toFixed(2)} initial=${riskLedger.initialEquityUsd().toFixed(2)}`,
       );
     } else {
       lastKnownEquityUsd = account.totalEquityUsd;
     }
-    const baseline = riskLedger.assertBaseline(account, config.mode, { equityCapUsd });
+    const baseline = riskLedger.assertBaseline(account, config.mode, {
+      equityCapUsd,
+      // V-6：宽池只汇总本组合的 position_events，并将容差从 20% 收紧到 2%
+      portfolioId: isWide ? widePortfolioId : null,
+      tolerancePct: isWide ? 0.02 : undefined,
+    });
     log(`[boot] ${baseline.ok ? 'OK' : 'CRITICAL'} ${baseline.message}`);
     if (!baseline.ok && config.mode === 'LIVE') {
       ledger.updateHealth(
@@ -664,6 +720,9 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     let lastError: unknown;
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       try {
+        if (isWide && broker.getAllSymbolFilters) {
+          return await broker.getAllSymbolFilters();
+        }
         return await broker.getSymbolFilters(symbols.map((item) => item.symbol));
       } catch (error) {
         lastError = error;
@@ -673,31 +732,133 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     }
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
   })();
-  for (const [symbol, filter] of filters) {
-    log(
-      `[boot] ${symbol} tick=${filter.tickSize} step=${filter.stepSize} minQty=${filter.minQty} minNotional=${filter.minNotional} status=${filter.status}`,
-    );
+  if (isWide) {
+    log(`[boot] 宽池全市场合约过滤器已加载: ${filters.size} 个标的`);
+  } else {
+    for (const [symbol, filter] of filters) {
+      log(
+        `[boot] ${symbol} tick=${filter.tickSize} step=${filter.stepSize} minQty=${filter.minQty} minNotional=${filter.minNotional} status=${filter.status}`,
+      );
+    }
   }
   reconciler.seedFilters(filters);
   const positionMode = await broker.ensurePositionModeOneWay();
   log(`[boot] 持仓模式 ONE_WAY（changed=${positionMode.changed}）`);
-  for (const item of symbols) {
-    const margin = await broker.ensureIsolated(item.symbol);
-    const leverage = await broker.ensureLeverage(item.symbol, config.live.leverage);
-    if (leverage.leverage !== config.live.leverage) {
-      throw new Error(`[boot] LEVERAGE_MISMATCH: ${item.symbol} 期望 ${config.live.leverage}×，实际 ${leverage.leverage}×`);
+  if (!isWide) {
+    for (const item of symbols) {
+      const margin = await broker.ensureIsolated(item.symbol);
+      const leverage = await broker.ensureLeverage(item.symbol, config.live.leverage);
+      if (leverage.leverage !== config.live.leverage) {
+        throw new Error(`[boot] LEVERAGE_MISMATCH: ${item.symbol} 期望 ${config.live.leverage}×，实际 ${leverage.leverage}×`);
+      }
+      log(`[boot] ${item.symbol} 逐仓(changed=${margin.changed}) 杠杆=${leverage.leverage}×`);
     }
-    log(`[boot] ${item.symbol} 逐仓(changed=${margin.changed}) 杠杆=${leverage.leverage}×`);
+  } else {
+    log(`[boot] 宽池模式将在新入选标的下单前按需初始化逐仓 + ${config.live.leverage}× 杠杆`);
   }
 
-  // ── 启动自愈对账 ────────────────────────────────────────────────────
+  // ── 启动自愈对账（宽池首切执行 Cutover fail-closed 门禁） ───────────
   // 启动、定时与手工对账统一只读一次 account/positions/openOrders，同一份快照同时喂给对账与界面。
   const startupSnapshot = await state.captureExchange(broker);
+  if (isWide && wideLedger) {
+    const cutover = assertWideCutoverClean(startupSnapshot, wideLedger, widePortfolioId);
+    if (!cutover.ok) {
+      const msg = `[boot][CRITICAL] 宽池 Cutover fail-closed 拒绝启动: ${cutover.reason}`;
+      log(msg);
+      insertEngineEvent(db, {
+        atMs: Date.now(),
+        traceId: systemTraceId('WIDE_CUTOVER_BLOCKED', Date.now()),
+        kind: 'ERROR',
+        detail: {
+          reason: cutover.reason,
+          residualPositions: cutover.residualPositions.map((p) => ({ symbol: p.symbol, amt: p.positionAmt })),
+          residualOrders: cutover.residualOrders.map((o) => ({ symbol: o.symbol, id: o.clientOrderId, type: o.type })),
+        },
+      });
+      await alert('CRITICAL', '宽池 Cutover fail-closed 拒绝启动', cutover.reason);
+      throw new Error(msg);
+    }
+  }
+  // P0-C：启动时先向交易所实查所有非终结子单，写回真实终态，再交给对账收敛。
+  if (isWide && wideLedger) {
+    try {
+      const recovery = await recoverPendingWideOrders({
+        broker,
+        ledger: wideLedger,
+        portfolioId: widePortfolioId,
+        clock: () => Date.now(),
+        log: (line) => log(line),
+      });
+      if (recovery.checked > 0) {
+        log(
+          `[boot] 宽池在途子单恢复：checked=${recovery.checked} resolved=${recovery.resolved} ` +
+            `unknown=${recovery.unknown} failed=${recovery.failed}`,
+        );
+      }
+    } catch (error) {
+      log(`[boot][WARN] 宽池在途子单恢复失败: ${(error as Error).message}`);
+    }
+  }
   const startupReport = await reconciler.runStartup(startupSnapshot);
   log(`[boot] 启动对账 clean=${startupReport.clean} blocking=${startupReport.blocking} adopted=${startupReport.adoptedEntries} reattached=${startupReport.reattachedStops}`);
   state.recordReconcile(startupReport, 'startup');
+  // V-5：宽池下启动对账存在 blocking 项必须 fail-closed。
+  // 旧实现只打印 blocking 数字就继续 state.start()，账本与交易所不一致时照样接线交易。
+  if (isWide && startupReport.blocking > 0) {
+    const blockingKinds = [...new Set(startupReport.issues.filter((issue) => issue.blocking).map((issue) => issue.kind))];
+    const msg = `[boot][CRITICAL] 宽池启动对账存在 ${startupReport.blocking} 项阻断问题 (${blockingKinds.join(',')})，拒绝启动`;
+    log(msg);
+    await alert('CRITICAL', '宽池启动对账 DIRTY，拒绝启动', blockingKinds.join(','));
+    throw new Error(msg);
+  }
   state.start();
   state.markIdle();
+
+  const wideRunner =
+    isWide && wideConfig && wideLedger && wideEmergency
+      ? new WidePortfolioRunner({
+          db,
+          broker,
+          liveConfig: config.live,
+          wideConfig,
+          portfolioId: widePortfolioId,
+          wideLedger,
+          riskLedger,
+          universeScanner: new WideUniverseScanner({
+            broker,
+            config: wideConfig,
+            // V-3：契约要求 220 币预筛池；旧实现 poolSize 从未接线，恒等于 topN=120，
+            // 单日拉盘币抢走名额后又在策略核被剔除，实际合格池长期缩水。
+            poolSize: Math.max(wideConfig.topN, 220),
+            logger: log,
+          }),
+          rebalancer: new NetRebalancer({
+            broker,
+            ledger: wideLedger,
+            config: wideConfig,
+            portfolioId: widePortfolioId,
+            db,
+            maxConcurrentPositions: config.live.maxConcurrentPositions,
+            feeRateOneWayPct: config.live.estimatedRoundTripCostPct / 2,
+            logger: log,
+          }),
+          emergencyFlattener: wideEmergency,
+          logger: log,
+          alert,
+          onExchangeRefresh: async () => {
+            await state.refreshExchange(broker);
+          },
+        })
+      : null;
+
+  if (wideRunner) {
+    // 启动即回填一次资金费，避免重启期间漏记 FUNDING_FEE。
+    try {
+      await wideRunner.syncFunding(Date.now());
+    } catch (error) {
+      log(`[boot] 宽池资金费回填失败（不阻断启动）: ${(error as Error).message}`);
+    }
+  }
 
   // ── 行情新鲜度 ──────────────────────────────────────────────────────
   const guard = new StaleGuard(
@@ -711,14 +872,15 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     log,
   );
 
+  const probeSymbol = symbols[0]?.symbol ?? 'BTCUSDT';
   const schedulerInterval: '1h' | '4h' = config.live.scheduler.barIntervalMs === 14_400_000 ? '4h' : '1h';
   const probeInterval: '1h' | '4h' =
-    config.live.scheduler.barIntervalMs === 14_400_000 ? '4h' : symbols[0]!.timeframe;
+    config.live.scheduler.barIntervalMs === 14_400_000 ? '4h' : (symbols[0]?.timeframe ?? '4h');
 
   // 启动探针：连续 2 个健康周期才放行开新仓（契约：连续 2 周期恢复后解除）
   for (let probe = 0; probe < config.live.staleGuard.recoveryCycles; probe += 1) {
     try {
-      const probeKlines = await broker.getKlines(symbols[0]!.symbol, probeInterval, 3);
+      const probeKlines = await broker.getKlines(probeSymbol, probeInterval, 3);
       guard.recordSuccess(latestClosedBarMs(probeKlines), Date.now(), { skipDelayCheck: true });
       state.touchMarket();
     } catch (error) {
@@ -730,7 +892,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
 
   const feed = new KlineFeed({
     wsBaseUrl: config.binance.wsUrl,
-    symbols: symbols.map((item) => item.symbol),
+    symbols: symbols.length > 0 ? symbols.map((item) => item.symbol) : [probeSymbol],
     interval: schedulerInterval,
     stallMs: config.wsStallMs ?? undefined,
     mode: config.binance.wsMode,
@@ -1103,6 +1265,46 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   async function scanOnceInner(barOpenMs: number, trigger = 'scheduled'): Promise<ScanResult[]> {
     const scanStartedAtMs = Date.now();
     state.beginScan();
+    if (isWide && wideRunner) {
+      const runResult = await wideRunner.runBar(barOpenMs);
+      ledger.updateHealth(db, { lastScanMs: Date.now(), feedStatus: guard.state().status }, Date.now());
+      const mappedOutcome: ScanResult['outcome'] =
+        runResult.status === 'REBALANCED'
+          ? 'EXECUTED'
+          : runResult.status === 'SKIPPED_UNIVERSE_STALE'
+            ? 'SKIPPED_STALE'
+            : runResult.status === 'EMERGENCY_KILLED' || runResult.status === 'ABORTED'
+              ? 'EXEC_FAILED'
+              : 'GATE_HOLD';
+      recordScanAudit({
+        barOpenMs,
+        barCloseMs: runResult.barCloseMs,
+        timeframe: '4h',
+        trigger,
+        startedAtMs: scanStartedAtMs,
+        symbols: [
+          {
+            symbol: widePortfolioId,
+            outcome: mappedOutcome,
+            detail: runResult.detail,
+            archetype: null,
+            archetypeLabelZh: null,
+            strategies: [],
+          },
+        ],
+      });
+      state.setScanFinished(`${runResult.status}:${runResult.batchResult?.executedOrders ?? 0}`);
+      state.touchLoop();
+      return [
+        {
+          symbol: widePortfolioId,
+          outcome: mappedOutcome,
+          decisionId: null,
+          gateStatus: runResult.status,
+          detail: runResult.detail,
+        },
+      ];
+    }
     if (config.live.strategy === 'multi_strategy') {
       const multiResults = await scanMultiStrategyBar(
         {
@@ -3250,7 +3452,17 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   });
 
   const reconcileTimer = setInterval(() => {
-    void operationLock.run(async () => {
+    void (async () => {
+      // 宽池：先在锁外做 22% 熔断检测与 risk_generation 同步抢占，保证 +4min 错峰延迟或
+      // 批次执行期间也能立即作废在途普通调仓；真正全平仍在对账锁内串行执行。
+      if (isWide && wideRunner) {
+        try {
+          await wideRunner.evaluatePeriodicSafety(Date.now(), { processFlattenJobs: false });
+        } catch (error) {
+          log(`[reconcile] 锁外宽池熔断检测异常: ${(error as Error).message}`);
+        }
+      }
+      await operationLock.run(async () => {
       state.setPhase('RECONCILING');
       try {
         const feedState = feed.status();
@@ -3266,7 +3478,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
         } else {
           try {
             await broker.ping();
-            const probe = await broker.getKlines(symbols[0]!.symbol, probeInterval, 3);
+            const probe = await broker.getKlines(probeSymbol, probeInterval, 3);
             guard.recordSuccess(latestClosedBarMs(probe), Date.now());
             state.touchMarket();
           } catch (error) {
@@ -3274,6 +3486,9 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
           }
         }
         ledger.updateHealth(db, { feedStatus: guard.state().status }, Date.now());
+        if (isWide && wideRunner) {
+          await wideRunner.processPendingFlattenJobs(Date.now());
+        }
         const snapshot = await state.captureExchange(broker);
         const report = await reconciler.runCycle('periodic', snapshot);
         state.recordReconcile(report, 'periodic');
@@ -3284,7 +3499,8 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
         state.markIdle();
         state.touchLoop();
       }
-    });
+      });
+    })();
   }, config.live.reconcileIntervalMs);
 
   const counterfactualTimer = setInterval(() => {
@@ -3349,6 +3565,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     broker,
     riskLedger,
     lock: operationLock,
+    wideEmergency: wideEmergency ?? undefined,
     archetypeRegistry,
     logger: log,
   };
@@ -3424,8 +3641,19 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   if (scanOnStartMs > 0) {
     const targetBar = expectedLatestClosedBarOpenMs(Date.now(), config.live.scheduler.barIntervalMs);
     setTimeout(() => {
-      log(`[scan] 启动扫描触发 TRADE_ENGINE_SCAN_ON_START_MS=${scanOnStartMs} bar=${new Date(targetBar).toISOString()}`);
-      void scanOnce(targetBar, 'startup');
+      void (async () => {
+        // 混沌/验机专用：必须等行情源真正 HEALTHY 再扫描。
+        // 否则守护进程可能在 WS 就绪前扫描，行情被判 stale 而整轮跳过（SKIPPED_STALE），
+        // 导致 C1 这类「发包后强杀」用例间歇性拿不到入场单——这是测试启动时序抖动，不是引擎故障。
+        const deadline = Date.now() + 30_000;
+        while (Date.now() < deadline) {
+          const status = ledger.getHealth(db)?.feedStatus;
+          if (status === 'HEALTHY') break;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        log(`[scan] 启动扫描触发 TRADE_ENGINE_SCAN_ON_START_MS=${scanOnStartMs} bar=${new Date(targetBar).toISOString()}`);
+        await scanOnce(targetBar, 'startup');
+      })();
     }, scanOnStartMs);
   }
 

@@ -638,15 +638,51 @@ export class RiskLedger {
   assertBaseline(
     account: { walletBalanceUsd: number; totalEquityUsd: number; unrealizedPnlUsd: number },
     mode: 'PAPER' | 'LIVE',
-    options: { tolerancePct?: number; minToleranceUsd?: number; equityCapUsd?: number | null } = {},
+    options: {
+      tolerancePct?: number;
+      minToleranceUsd?: number;
+      equityCapUsd?: number | null;
+      /** V-6：只汇总该组合的 position_events，避免同库多组合/PAPER-LIVE 互相污染基线。 */
+      portfolioId?: string | null;
+    } = {},
   ): BaselineCheck {
     const initial = this.initialEquityUsd();
-    const realized = Number(
+    const legacyRealized = Number(
       this.db.get<{ v: number }>('SELECT COALESCE(SUM(realized_pnl_usd),0) AS v FROM trade_intents WHERE mode = ?', [mode])?.v ?? 0,
     );
-    const fee = Number(
+    const legacyFee = Number(
       this.db.get<{ v: number }>('SELECT COALESCE(SUM(realized_fee_usd),0) AS v FROM trade_intents WHERE mode = ?', [mode])?.v ?? 0,
     );
+    const hasPositionEvents = Boolean(
+      this.db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'position_events'"),
+    );
+    let wideNetRealized = 0;
+    let wideFee = 0;
+    if (hasPositionEvents) {
+      const portfolioFilter =
+        options.portfolioId !== undefined && options.portfolioId !== null
+          ? ' WHERE portfolio_id = ?'
+          : '';
+      const params: string[] =
+        options.portfolioId !== undefined && options.portfolioId !== null ? [options.portfolioId] : [];
+      const wideRow = this.db.get<{ pnl: number; fee: number; funding: number }>(
+        `SELECT
+           COALESCE(SUM(realized_pnl_usd), 0) AS pnl,
+           COALESCE(SUM(fee_usd), 0) AS fee,
+           COALESCE(SUM(funding_usd), 0) AS funding
+         FROM position_events` + portfolioFilter,
+        params,
+      );
+      const widePnl = Number(wideRow?.pnl ?? 0);
+      wideFee = Number(wideRow?.fee ?? 0);
+      const wideFunding = Number(wideRow?.funding ?? 0);
+      // trade_intents.realized_pnl_usd 已是净值（毛利 - fee - funding），
+      // position_events 存的是毛 realized_pnl_usd、正向 fee_usd 与带符号 funding_usd，
+      // 须按 net = realized_pnl_usd - fee_usd + funding_usd 折算后再与旧账汇总。
+      wideNetRealized = widePnl - wideFee + wideFunding;
+    }
+    const realized = legacyRealized + wideNetRealized;
+    const fee = legacyFee + wideFee;
     const wallet = Number(account.walletBalanceUsd);
     const actualUsd =
       Number.isFinite(wallet) && wallet > 0
@@ -858,6 +894,88 @@ export function describeBudget(equityUsd: number, riskPerTradePct: number, maxNo
     equityUsd,
     riskBudgetUsd: Number((equityUsd * riskPerTradePct * sizeMultiplier).toFixed(4)),
     notionalCapUsd: Number((equityUsd * maxNotionalPct).toFixed(4)),
+  };
+}
+
+export interface WidePortfolioRiskInput {
+  equityUsd: number;
+  peakEquityUsd: number;
+  initialEquityUsd: number;
+  dayStartEquityUsd: number;
+  maxDailyLossPct?: number;
+  emergencyKillDdPct?: number;
+  slippageAlertBps?: number;
+  recentBatchAvgSlippagesBps: number[];
+}
+
+export interface WidePortfolioRiskVerdict {
+  allowNewEntries: boolean;
+  emergencyKill: boolean;
+  dailyLossBlocked: boolean;
+  slippageAlert: boolean;
+  mtmDdPct: number;
+  dayLossPct: number;
+  reasons: string[];
+}
+
+/**
+ * 宽池组合风控纯评估器（F-01）：
+ *   - 明确不设 12% 黄灯砍半与 15% 红灯禁开新仓（杜绝空仓死锁），不启用传统单笔连亏冷却；
+ *   - 保留三道硬线：22% 组合级 MTM 终极熔断、5% 当日 MTM 亏损禁开新仓、连续 2 批均滑点 > 22bps 停开新仓。
+ */
+export function evaluateWidePortfolioRisk(input: WidePortfolioRiskInput): WidePortfolioRiskVerdict {
+  const maxDailyLossPct =
+    input.maxDailyLossPct !== undefined && Number.isFinite(input.maxDailyLossPct) && input.maxDailyLossPct > 0
+      ? input.maxDailyLossPct
+      : 0.05;
+  const emergencyKillDdPct =
+    input.emergencyKillDdPct !== undefined && Number.isFinite(input.emergencyKillDdPct) && input.emergencyKillDdPct > 0
+      ? input.emergencyKillDdPct
+      : 0.22;
+  const slippageAlertBps =
+    input.slippageAlertBps !== undefined && Number.isFinite(input.slippageAlertBps) && input.slippageAlertBps > 0
+      ? input.slippageAlertBps
+      : 22;
+
+  const equityUsd = Number.isFinite(input.equityUsd) ? input.equityUsd : 0;
+  const initialEquityUsd = Number.isFinite(input.initialEquityUsd) ? input.initialEquityUsd : 0;
+  const peakEquityUsd = Number.isFinite(input.peakEquityUsd) ? input.peakEquityUsd : 0;
+  const dayStartEquityUsd = Number.isFinite(input.dayStartEquityUsd) ? input.dayStartEquityUsd : 0;
+
+  const peakRef = Math.max(0, initialEquityUsd, peakEquityUsd, equityUsd);
+  const mtmDdPct = peakRef > 0 ? Math.max(0, (peakRef - equityUsd) / peakRef) : 0;
+  const emergencyKill = mtmDdPct >= emergencyKillDdPct;
+
+  const dayLossPct = dayStartEquityUsd > 0 ? Math.max(0, (dayStartEquityUsd - equityUsd) / dayStartEquityUsd) : 0;
+  const dailyLossBlocked = dayLossPct >= maxDailyLossPct;
+
+  const lastTwo = input.recentBatchAvgSlippagesBps.slice(-2);
+  const slippageAlert =
+    input.recentBatchAvgSlippagesBps.length >= 2 &&
+    lastTwo.every((value) => Number.isFinite(value) && value > slippageAlertBps);
+
+  const reasons: string[] = [];
+  if (emergencyKill) {
+    reasons.push(`EMERGENCY_KILL_DD:${(mtmDdPct * 100).toFixed(2)}%>=${(emergencyKillDdPct * 100).toFixed(2)}%`);
+  }
+  if (dailyLossBlocked) {
+    reasons.push(`DAILY_LOSS_LIMIT:${(dayLossPct * 100).toFixed(2)}%>=${(maxDailyLossPct * 100).toFixed(2)}%`);
+  }
+  if (slippageAlert) {
+    reasons.push(
+      `SLIPPAGE_ALERT:${lastTwo.map((value) => value.toFixed(1)).join(',')}>${slippageAlertBps}bps`,
+    );
+  }
+
+  const allowNewEntries = !emergencyKill && !dailyLossBlocked && !slippageAlert;
+  return {
+    allowNewEntries,
+    emergencyKill,
+    dailyLossBlocked,
+    slippageAlert,
+    mtmDdPct,
+    dayLossPct,
+    reasons,
   };
 }
 

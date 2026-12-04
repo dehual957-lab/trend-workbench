@@ -209,13 +209,69 @@ export const ExecutionGuardConfigSchema = z.object({
 
 export type ExecutionGuardConfig = z.infer<typeof ExecutionGuardConfigSchema>;
 
-export const LiveConfigFileSchema = z
+export const WidePortfolioConfigSchema = z
+  .object({
+    topN: z.number().int().min(20).max(200).default(120),
+    minDailyQuoteVolUsd: z.number().positive().default(10_000_000),
+    minAgeBars: z.number().int().min(180).default(360),
+    delistGuardDays: z.number().int().min(1).max(30).default(7),
+    freshnessMinRatio: z.number().min(0.8).max(1.0).default(0.95),
+    legAWeight: z.number().min(0).max(1).default(0.65),
+    legBWeight: z.number().min(0).max(1).default(0.35),
+    legAMaxPositions: z.number().int().min(1).max(36).default(15),
+    legAMaxGross: z.number().min(0.1).max(1.0).default(0.9),
+    legAMaxNet: z.number().min(0).max(1.0).default(0.45),
+    legAEntryThreshold: z.number().min(0).max(1).default(0.6),
+    legAExitThreshold: z.number().min(0).max(1).default(0.1),
+    legAExcludeVolTopPct: z.number().min(0).max(1).default(0.05),
+    legBKPerSide: z.number().int().min(0).max(20).default(5),
+    legBBufferRank: z.number().int().min(0).max(60).default(15),
+    legBMaxGross: z.number().min(0).max(1.0).default(0.8),
+    legBExcludeVolTopPct: z.number().min(0).max(1).default(0.1),
+    rebalanceHoursA: z.number().int().min(4).max(48).default(12),
+    rebalanceHoursB: z.number().int().min(12).max(168).default(48),
+    executionDelayMinutes: z.number().int().min(0).max(30).default(4),
+    executionJitterMaxSeconds: z.number().int().min(0).max(60).default(30),
+    postOnlyChaseSeconds: z.number().int().min(0).max(60).default(15),
+    postOnlyRepriceIntervalMs: z.number().int().min(500).max(10_000).default(3000),
+    maxSpreadBps: z.number().min(5).max(100).default(30),
+    driftBandPct: z.number().min(0.05).max(0.5).default(0.28),
+    minOrderNotionalFloorUsd: z.number().min(5).default(10),
+    excludeMinNotionalAboveUsd: z.number().min(5).default(100),
+    targetAnnVol: z.number().min(0.05).max(0.3).default(0.11),
+    volLookbackBars: z.number().int().min(60).max(240).default(120),
+    minVolScale: z.number().min(0.1).max(1.0).default(0.25),
+    catastrophicStopPct: z.number().min(0.1).max(0.4).default(0.25),
+    emergencyKillDdPct: z.number().min(0.15).max(0.3).default(0.22),
+    slippageAlertBps: z.number().min(10).max(50).default(22),
+    stopProtocol: z.enum(['CLOSE_POSITION', 'EXPLICIT_QTY']).default('EXPLICIT_QTY'),
+  })
+  .superRefine((cfg, ctx) => {
+    if (Math.abs(cfg.legAWeight + cfg.legBWeight - 1) > 1e-6) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['legBWeight'],
+        message: `legAWeight + legBWeight 必须等于 1（当前 ${cfg.legAWeight + cfg.legBWeight}）`,
+      });
+    }
+  });
+
+export type WidePortfolioConfig = z.infer<typeof WidePortfolioConfigSchema>;
+
+export const STRATEGY_IDS = [
+  'chan_forecast',
+  'donchian_trend_4h',
+  'chan_trend_c1_4h',
+  'multi_strategy',
+  'wide_portfolio_b',
+] as const;
+export type StrategyId = (typeof STRATEGY_IDS)[number];
+
+const LiveConfigFileSchemaInternal = z
   .object({
     configVersion: z.string().min(1),
     mode: z.enum(['PAPER', 'LIVE']).default('PAPER'),
-    strategy: z
-      .enum(['chan_forecast', 'donchian_trend_4h', 'chan_trend_c1_4h', 'multi_strategy'])
-      .default('chan_forecast'),
+    strategy: z.enum(STRATEGY_IDS).default('chan_forecast'),
     aiPolicy: z.enum(['LEGACY', 'OFF', 'GRAY_ZONE']).default('LEGACY'),
     /**
      * AI_VETO：AI 拥有最终否决权（默认，安全模式）。
@@ -229,7 +285,7 @@ export const LiveConfigFileSchema = z
     leverage: z.union([z.literal(1), z.literal(2)]).default(1),
     marginType: z.literal('ISOLATED'),
     positionMode: z.literal('ONE_WAY'),
-    maxConcurrentPositions: z.number().int().min(1).max(6),
+    maxConcurrentPositions: z.number().int().min(1).max(36),
     riskPerTradePct: z.number().gt(0).lt(0.5),
     /** 无论 1× 或 2×（保证金缓冲），组合总名义硬顶严锁 <= 1.00（1× <= 0.90，2× <= 1.00）。 */
     maxNotionalPct: z.number().gt(0).lte(1.0),
@@ -243,6 +299,8 @@ export const LiveConfigFileSchema = z
     degradeGuard: DegradeGuardConfigSchema.optional(),
     /** 可选：2× 保证金/强平/扫描限流保护配置。 */
     executionGuard: ExecutionGuardConfigSchema.optional(),
+    /** 宽池目标权重策略参数；strategy=wide_portfolio_b 时必填。 */
+    widePortfolio: WidePortfolioConfigSchema.optional(),
     estimatedRoundTripCostPct: z.number().gt(0).lt(0.1),
     maxDailyLossPct: z.number().gt(0).lt(1),
     maxTotalDrawdownPct: z.number().gt(0).lt(1),
@@ -315,7 +373,7 @@ export const LiveConfigFileSchema = z
       },
     }),
     minConfidence: z.number().min(0).max(1),
-    symbols: z.array(SymbolConfigSchema).min(1),
+    symbols: z.array(SymbolConfigSchema).default([]),
     analysisWindowBars: z.number().int().min(200),
     entryDelayMs: z.number().int().min(0),
     staleGuard: z.object({
@@ -353,14 +411,63 @@ export const LiveConfigFileSchema = z
     }),
   })
   .superRefine((cfg, ctx) => {
-    // 1. 1× 逐仓总名义 <= 0.90；2× 逐仓（纯保证金缓冲）总名义硬锁 <= 1.00
-    const maxAllowedNotional = cfg.leverage === 1 ? 0.9 : 1.0;
-    if (cfg.maxNotionalPct > maxAllowedNotional + 1e-9) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['maxNotionalPct'],
-        message: `${cfg.leverage}× 逐仓下 maxNotionalPct 不得超过 ${maxAllowedNotional}（当前 ${cfg.maxNotionalPct}）`,
-      });
+    const wide = cfg.strategy === 'wide_portfolio_b';
+
+    if (wide) {
+      if (!cfg.widePortfolio) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['widePortfolio'],
+          message: 'strategy=wide_portfolio_b 时必须配置 widePortfolio',
+        });
+      }
+      if (cfg.leverage !== 1) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['leverage'],
+          message: '宽池模式硬锁 leverage=1',
+        });
+      }
+      if (cfg.maxNotionalPct > 0.95 + 1e-9) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['maxNotionalPct'],
+          message: `宽池模式 maxNotionalPct 不得超过 0.95（当前 ${cfg.maxNotionalPct}）`,
+        });
+      }
+      if (cfg.accountEquityUsd / cfg.maxConcurrentPositions < 45 - 1e-9) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['accountEquityUsd'],
+          message:
+            `账户权益 / maxConcurrentPositions 必须 >= 45 USD，` +
+            `当前 ${cfg.accountEquityUsd} / ${cfg.maxConcurrentPositions} = ${(cfg.accountEquityUsd / cfg.maxConcurrentPositions).toFixed(2)}`,
+        });
+      }
+    } else {
+      // 旧策略保持原始硬约束：最多 6 槽、至少 1 个币、1× 总名义 <= 0.90。
+      if (cfg.maxConcurrentPositions > 6) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['maxConcurrentPositions'],
+          message: `旧策略 maxConcurrentPositions 必须 <= 6（当前 ${cfg.maxConcurrentPositions}）`,
+        });
+      }
+      if (cfg.symbols.length < 1) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['symbols'],
+          message: '旧策略 symbols 至少需要 1 个币种',
+        });
+      }
+      const maxAllowedNotional = cfg.leverage === 1 ? 0.9 : 1.0;
+      if (cfg.maxNotionalPct > maxAllowedNotional + 1e-9) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['maxNotionalPct'],
+          message: `${cfg.leverage}× 逐仓下 maxNotionalPct 不得超过 ${maxAllowedNotional}（当前 ${cfg.maxNotionalPct}）`,
+        });
+      }
     }
 
     // 2. 单槽名义上限不得大于组合总名义
@@ -507,8 +614,21 @@ export const LiveConfigFileSchema = z
     }
   });
 
-export type LiveConfigFile = z.infer<typeof LiveConfigFileSchema>;
+export type ParsedLiveConfigFile = z.infer<typeof LiveConfigFileSchemaInternal>;
+export type LiveConfigFile = ParsedLiveConfigFile;
+export const LiveConfigFileSchema = LiveConfigFileSchemaInternal;
 export type SymbolConfig = z.infer<typeof SymbolConfigSchema>;
+export type WidePortfolioLiveConfig = Omit<LiveConfigFile, 'strategy'> & {
+  strategy: 'wide_portfolio_b';
+  widePortfolio: WidePortfolioConfig;
+};
+
+export function isWidePortfolioConfig(
+  live: unknown,
+): live is WidePortfolioLiveConfig {
+  const candidate = live as { strategy?: string; widePortfolio?: WidePortfolioConfig };
+  return candidate.strategy === 'wide_portfolio_b' && candidate.widePortfolio !== undefined;
+}
 
 export const EnvSchema = z.object({
   TRADE_ENGINE_MODE: z.enum(['PAPER', 'LIVE']).optional(),
@@ -693,7 +813,7 @@ export function loadConfig(options: LoadConfigOptions = {}): RuntimeConfig {
   if (!parsed.success) {
     throw new ConfigError('INVALID_CONFIG_SHAPE', formatIssues(parsed.error), parsed.error.issues);
   }
-  const live = parsed.data;
+  const live = parsed.data as LiveConfigFile;
 
   if (live.leverage !== 1 && live.leverage !== 2) {
     throw new ConfigError('LEVERAGE_NOT_ONE', `逐仓杠杆硬锁仅允许 1× 或 2×（保证金缓冲），配置为 ${live.leverage}×`);

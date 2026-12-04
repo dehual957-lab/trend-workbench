@@ -12,7 +12,7 @@
  */
 import type { Db } from './client.ts';
 
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 export const CORE_TABLES = [
   'ai_decisions',
@@ -24,6 +24,12 @@ export const CORE_TABLES = [
   'pending_plans',
   'runtime_strategy_overrides',
   'archetype_daily_reviews',
+  'portfolio_positions',
+  'position_events',
+  'rebalance_batches',
+  'execution_orders',
+  'emergency_flatten_jobs',
+  'portfolio_vol_state',
 ] as const;
 
 export const AUDIT_TABLES = [
@@ -450,6 +456,129 @@ CREATE TABLE IF NOT EXISTS risk_runtime_state (
 );
 `;
 
+/**
+ * v11: 宽池独立聚合账本。旧 trade_intents 保持只读兼容，宽池调仓、订单和
+ * 急停任务全部写入独立对象；risk_generation 用于 22% 熔断时抢占在途批次。
+ */
+export const SCHEMA_V11_SQL = `
+CREATE TABLE IF NOT EXISTS portfolio_positions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  portfolio_id TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  direction TEXT NOT NULL CHECK (direction IN ('LONG','SHORT')),
+  qty REAL NOT NULL DEFAULT 0,
+  avg_entry_price REAL,
+  status TEXT NOT NULL CHECK (status IN ('OPEN','CLOSING','CLOSED')),
+  active_stop_algo_id TEXT,
+  active_stop_client_id TEXT,
+  superseded_stop_algo_id TEXT,
+  superseded_stop_client_id TEXT,
+  stop_price REAL,
+  stop_state TEXT NOT NULL DEFAULT 'NONE'
+    CHECK (stop_state IN ('NONE','ACTIVE','SUPERSEDED_PENDING_CANCEL')),
+  realized_pnl_usd REAL NOT NULL DEFAULT 0,
+  realized_fee_usd REAL NOT NULL DEFAULT 0,
+  realized_funding_usd REAL NOT NULL DEFAULT 0,
+  opened_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  closed_at_ms INTEGER,
+  UNIQUE (portfolio_id, symbol, direction)
+);
+
+CREATE TABLE IF NOT EXISTS position_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  portfolio_id TEXT NOT NULL,
+  batch_id TEXT,
+  symbol TEXT NOT NULL,
+  direction TEXT NOT NULL CHECK (direction IN ('LONG','SHORT')),
+  event_type TEXT NOT NULL CHECK (event_type IN (
+    'OPEN','ADD','TRIM','CLOSE','CAT_STOP','EMERGENCY_FLATTEN','FUNDING'
+  )),
+  qty_delta REAL NOT NULL DEFAULT 0,
+  price REAL,
+  notional_usd REAL NOT NULL DEFAULT 0,
+  realized_pnl_usd REAL NOT NULL DEFAULT 0,
+  fee_usd REAL NOT NULL DEFAULT 0,
+  funding_usd REAL NOT NULL DEFAULT 0,
+  client_order_id TEXT,
+  exchange_order_id TEXT,
+  slippage_bps REAL,
+  created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rebalance_batches (
+  batch_id TEXT PRIMARY KEY,
+  portfolio_id TEXT NOT NULL,
+  risk_generation INTEGER NOT NULL,
+  bar_close_ms INTEGER NOT NULL,
+  phase TEXT NOT NULL CHECK (phase IN ('PLAN','CLOSING','TRIMMING','OPENING','DONE','ABORTED')),
+  universe_count INTEGER NOT NULL DEFAULT 0,
+  freshness_ratio REAL NOT NULL DEFAULT 0,
+  planned_orders INTEGER NOT NULL DEFAULT 0,
+  executed_orders INTEGER NOT NULL DEFAULT 0,
+  skipped_min_notional INTEGER NOT NULL DEFAULT 0,
+  avg_slippage_bps REAL NOT NULL DEFAULT 0,
+  abort_reason TEXT,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS execution_orders (
+  client_order_id TEXT PRIMARY KEY,
+  batch_id TEXT NOT NULL,
+  portfolio_id TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  side TEXT NOT NULL CHECK (side IN ('BUY','SELL')),
+  reduce_only INTEGER NOT NULL DEFAULT 0,
+  order_type TEXT NOT NULL,
+  target_qty REAL NOT NULL,
+  filled_qty REAL NOT NULL DEFAULT 0,
+  avg_price REAL,
+  status TEXT NOT NULL,
+  exchange_order_id TEXT,
+  error_code TEXT,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS emergency_flatten_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  risk_generation INTEGER NOT NULL,
+  symbol TEXT NOT NULL,
+  direction TEXT NOT NULL CHECK (direction IN ('LONG','SHORT')),
+  status TEXT NOT NULL CHECK (status IN ('PENDING','RETRYING','DONE','FAILED')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS portfolio_vol_state (
+  bar_close_ms INTEGER PRIMARY KEY,
+  portfolio_id TEXT NOT NULL,
+  equity_usd REAL NOT NULL,
+  bar_ret REAL NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_portfolio_positions_status
+  ON portfolio_positions (portfolio_id, status);
+CREATE INDEX IF NOT EXISTS idx_position_events_portfolio_time
+  ON position_events (portfolio_id, created_at_ms, id);
+CREATE INDEX IF NOT EXISTS idx_position_events_batch
+  ON position_events (batch_id, id);
+CREATE INDEX IF NOT EXISTS idx_rebalance_batches_portfolio_bar
+  ON rebalance_batches (portfolio_id, bar_close_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_execution_orders_batch
+  ON execution_orders (batch_id, status);
+CREATE INDEX IF NOT EXISTS idx_emergency_flatten_status
+  ON emergency_flatten_jobs (status, risk_generation, id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_emergency_flatten_unique
+  ON emergency_flatten_jobs (risk_generation, symbol, direction);
+CREATE INDEX IF NOT EXISTS idx_portfolio_vol_state_recent
+  ON portfolio_vol_state (portfolio_id, bar_close_ms DESC);
+`;
+
 function hasColumn(db: Db, table: string, column: string): boolean {
   return db.all<{ name: string }>(`PRAGMA table_info(${table})`).some((row) => row.name === column);
 }
@@ -475,11 +604,12 @@ export function migrate(db: Db, options: { nowMs?: number } = {}): MigrationRepo
       db.exec(SCHEMA_SQL);
       db.exec('PRAGMA user_version = 1;');
     }
-    // v2~v10 全部对象均为 IF NOT EXISTS / 列检查，放进同一事务保证原子与幂等，可修复半截迁移。
+    // v2~v11 全部对象均为 IF NOT EXISTS / 列检查，放进同一事务保证原子与幂等，可修复半截迁移。
     db.exec(SCHEMA_V2_SQL);
     db.exec(SCHEMA_V3_SQL);
     db.exec(SCHEMA_V9_SQL);
     db.exec(SCHEMA_V10_SQL);
+    db.exec(SCHEMA_V11_SQL);
     addColumnIfMissing(db, 'ai_decisions', 'trace_id', 'trace_id TEXT');
     addColumnIfMissing(db, 'ai_decisions', 'plan_id', 'plan_id INTEGER');
     addColumnIfMissing(db, 'ai_decisions', 'plan_anchor_key', 'plan_anchor_key TEXT');
@@ -508,6 +638,7 @@ export function migrate(db: Db, options: { nowMs?: number } = {}): MigrationRepo
     addColumnIfMissing(db, 'order_logs', 'mtm_dd_pct', 'mtm_dd_pct REAL');
     addColumnIfMissing(db, 'order_logs', 'exit_degrade_tier', 'exit_degrade_tier TEXT');
     addColumnIfMissing(db, 'order_logs', 'exit_mtm_dd_pct', 'exit_mtm_dd_pct REAL');
+    addColumnIfMissing(db, 'risk_runtime_state', 'risk_generation', 'risk_generation INTEGER NOT NULL DEFAULT 0');
 
     db.exec('CREATE INDEX IF NOT EXISTS idx_ai_decisions_plan ON ai_decisions (plan_id);');
     db.exec('CREATE INDEX IF NOT EXISTS idx_trade_intents_plan ON trade_intents (plan_id);');

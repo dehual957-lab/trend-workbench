@@ -30,6 +30,9 @@ function utcClock(ms: number): string {
 }
 
 export function strategyDisplay(strategy: StrategyView | null | undefined, t: StrategyTranslator): string {
+  if (strategy === 'wide_portfolio_b') {
+    return t('宽池动态组合 (PORT_B)', 'Wide dynamic portfolio (PORT_B)');
+  }
   if (strategy === 'multi_strategy') {
     return t('多策略分型并行 (C1+P1+C4+F1)', 'Multi-strategy archetype hub');
   }
@@ -46,6 +49,7 @@ export function strategyDisplay(strategy: StrategyView | null | undefined, t: St
 }
 
 export function stopDriverDisplay(driver: string | null | undefined, t: StrategyTranslator): string {
+  if (driver === 'CATASTROPHIC_25PCT') return t('25% 灾难止损', '25% Catastrophic SL');
   if (driver === 'CENTER_PROTECT') return t('新笔中枢垫高', 'New stroke center');
   if (driver === 'SHORT_TRAIL_2_8') return t('空头 2.8×ATR', 'Short 2.8×ATR');
   if (driver === 'POST_TRIM_TRAIL_1_8') return t('锁利后 1.8×ATR', 'Post-trim 1.8×ATR');

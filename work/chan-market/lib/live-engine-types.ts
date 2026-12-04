@@ -5,7 +5,12 @@ export type FeedStatus = 'HEALTHY' | 'HALT_NEW_ENTRIES';
 export type ReconcileStatus = 'CLEAN' | 'DIRTY';
 export type StaleReason = 'BLOCKED_EVENT_LOOP' | 'STALE_TRADING_LOOP' | 'STALE_MARKET' | null;
 export type SnapshotSource = 'live' | 'db-snapshot' | 'last-known';
-export type StrategyView = 'chan_forecast' | 'donchian_trend_4h' | 'chan_trend_c1_4h' | 'multi_strategy';
+export type StrategyView =
+  | 'chan_forecast'
+  | 'donchian_trend_4h'
+  | 'chan_trend_c1_4h'
+  | 'multi_strategy'
+  | 'wide_portfolio_b';
 export type MultiStrategyIdView = 'chan_trend_c1_4h' | 'chan_pullback_p1_4h' | 'chan_mtf_c4_1h' | 'impulse_f1_1h';
 export type StrategyPresetIdView = 'M3_QUAD' | 'M2_TRIPLE' | 'M1_4H_DUAL';
 export type StrategyRoutingModeView = 'ARCHETYPE_AUTO' | 'MANUAL_MATRIX';
@@ -262,6 +267,32 @@ export interface ScanEventView {
   symbols: ScanSymbolAuditView[];
 }
 
+export interface WidePortfolioBatchSummary {
+  batchId: string;
+  riskGeneration: number;
+  barCloseMs: number;
+  phase: string;
+  universeCount: number;
+  freshnessRatio: number;
+  plannedOrders: number;
+  executedOrders: number;
+  skippedMinNotional: number;
+  avgSlippageBps: number;
+  abortReason: string | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface WidePortfolioView {
+  portfolioId: string;
+  riskGeneration: number;
+  openPositionsCount: number;
+  grossNotionalUsd: number;
+  netNotionalUsd: number;
+  pendingFlattenJobs: number;
+  latestBatch: WidePortfolioBatchSummary | null;
+}
+
 export interface EngineSnapshot {
   source: SnapshotSource;
   stale: boolean;
@@ -277,6 +308,7 @@ export interface EngineSnapshot {
   positions: PositionView[];
   orphanCount: number;
   risk: RiskView | null;
+  widePortfolio?: WidePortfolioView;
   lastReconcile: ReconcileReportView | null;
   recentDecisions: DecisionSummary[];
   recentScans: ScanEventView[];

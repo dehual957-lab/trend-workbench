@@ -18,7 +18,7 @@ const ROLE_SUFFIX: Record<ChildRole, string> = {
 const PROTECTION_SUFFIX = /_(?:SL|SLR\d+|T1|T2|EM)$/;
 
 export function isProtectionClientOrderId(clientOrderId: string): boolean {
-  return PROTECTION_SUFFIX.test(clientOrderId);
+  return PROTECTION_SUFFIX.test(clientOrderId) || clientOrderId.startsWith('tw_ws_');
 }
 
 export function baseOfClientOrderId(clientOrderId: string): string {

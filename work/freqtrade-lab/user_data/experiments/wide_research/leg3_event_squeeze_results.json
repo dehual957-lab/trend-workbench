@@ -1,0 +1,743 @@
+{
+  "EV_SQZ_BI_1.0_2.5_H72_15bps": {
+    "config": {
+      "name": "EV_SQZ_BI_1.0_2.5_H72_15bps",
+      "mode": "SQZ_BI",
+      "neg_fr_bps": -1.0,
+      "pos_fr_bps": 2.5,
+      "vol_surge_min": 2.0,
+      "sl_atr": 2.0,
+      "trail_atr": 2.5,
+      "max_hold_bars": 18,
+      "cost_bps": 15.0
+    },
+    "metrics": {
+      "DEV": {
+        "days": 1064.8,
+        "total_ret_pct": -0.7,
+        "cagr_pct": -0.24,
+        "mtm_max_dd_pct": 4.7,
+        "mtm_sharpe": -0.136,
+        "mtm_sortino": -0.084,
+        "calmar": -0.051,
+        "trades": 73,
+        "trades_per_day": 0.07,
+        "unique_symbols_traded": 25,
+        "win_rate_pct": 43.8,
+        "pf": 0.944,
+        "median_hold_h": 32.0,
+        "top10_profit_share_pct": 999.0,
+        "ex_top10_ret_pct": -7.75,
+        "monthly_pos_ratio": "6/34",
+        "fees_pct": 1.55,
+        "funding_pct": 0.69,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2023": 2.47,
+          "2024": -1.64,
+          "2025": -1.48
+        }
+      },
+      "BLIND_1Y": {
+        "days": 364.8,
+        "total_ret_pct": -1.94,
+        "cagr_pct": -1.94,
+        "mtm_max_dd_pct": 2.83,
+        "mtm_sharpe": -0.89,
+        "mtm_sortino": -0.81,
+        "calmar": -0.687,
+        "trades": 39,
+        "trades_per_day": 0.11,
+        "unique_symbols_traded": 22,
+        "win_rate_pct": 33.3,
+        "pf": 0.715,
+        "median_hold_h": 36.0,
+        "top10_profit_share_pct": 999.0,
+        "ex_top10_ret_pct": -6.59,
+        "monthly_pos_ratio": "5/11",
+        "fees_pct": 0.73,
+        "funding_pct": 0.16,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2025": -1.08,
+          "2026": -0.87
+        }
+      },
+      "FULL_4Y": {
+        "days": 1429.8,
+        "total_ret_pct": -2.62,
+        "cagr_pct": -0.68,
+        "mtm_max_dd_pct": 6.63,
+        "mtm_sharpe": -0.299,
+        "mtm_sortino": -0.208,
+        "calmar": -0.102,
+        "trades": 112,
+        "trades_per_day": 0.08,
+        "unique_symbols_traded": 34,
+        "win_rate_pct": 40.2,
+        "pf": 0.863,
+        "median_hold_h": 32.0,
+        "top10_profit_share_pct": 999.0,
+        "ex_top10_ret_pct": -10.19,
+        "monthly_pos_ratio": "11/46",
+        "fees_pct": 2.28,
+        "funding_pct": 0.85,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2023": 2.47,
+          "2024": -1.64,
+          "2025": -2.54,
+          "2026": -0.87
+        }
+      }
+    }
+  },
+  "EV_SQZ_BI_0.5_2.0_TR3_NOH_15bps": {
+    "config": {
+      "name": "EV_SQZ_BI_0.5_2.0_TR3_NOH_15bps",
+      "mode": "SQZ_BI",
+      "neg_fr_bps": -0.5,
+      "pos_fr_bps": 2.0,
+      "vol_surge_min": 1.8,
+      "sl_atr": 2.0,
+      "trail_atr": 3.0,
+      "max_hold_bars": 0,
+      "cost_bps": 15.0
+    },
+    "metrics": {
+      "DEV": {
+        "days": 1064.8,
+        "total_ret_pct": 11.06,
+        "cagr_pct": 3.67,
+        "mtm_max_dd_pct": 6.05,
+        "mtm_sharpe": 0.698,
+        "mtm_sortino": 0.772,
+        "calmar": 0.606,
+        "trades": 107,
+        "trades_per_day": 0.1,
+        "unique_symbols_traded": 28,
+        "win_rate_pct": 42.1,
+        "pf": 1.533,
+        "median_hold_h": 56.0,
+        "top10_profit_share_pct": 184.8,
+        "ex_top10_ret_pct": -9.38,
+        "monthly_pos_ratio": "13/34",
+        "fees_pct": 2.59,
+        "funding_pct": 1.16,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2023": 13.22,
+          "2024": -2.51,
+          "2025": 0.62
+        }
+      },
+      "BLIND_1Y": {
+        "days": 364.8,
+        "total_ret_pct": -3.82,
+        "cagr_pct": -3.82,
+        "mtm_max_dd_pct": 4.73,
+        "mtm_sharpe": -0.765,
+        "mtm_sortino": -0.953,
+        "calmar": -0.807,
+        "trades": 71,
+        "trades_per_day": 0.19,
+        "unique_symbols_traded": 28,
+        "win_rate_pct": 28.2,
+        "pf": 0.751,
+        "median_hold_h": 36.0,
+        "top10_profit_share_pct": 999.0,
+        "ex_top10_ret_pct": -13.48,
+        "monthly_pos_ratio": "4/11",
+        "fees_pct": 1.55,
+        "funding_pct": 0.32,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2025": -1.95,
+          "2026": -1.91
+        }
+      },
+      "FULL_4Y": {
+        "days": 1429.8,
+        "total_ret_pct": 6.83,
+        "cagr_pct": 1.7,
+        "mtm_max_dd_pct": 6.46,
+        "mtm_sharpe": 0.334,
+        "mtm_sortino": 0.389,
+        "calmar": 0.263,
+        "trades": 178,
+        "trades_per_day": 0.12,
+        "unique_symbols_traded": 37,
+        "win_rate_pct": 36.5,
+        "pf": 1.181,
+        "median_hold_h": 48.0,
+        "top10_profit_share_pct": 360.3,
+        "ex_top10_ret_pct": -17.77,
+        "monthly_pos_ratio": "17/46",
+        "fees_pct": 4.32,
+        "funding_pct": 1.52,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2023": 13.22,
+          "2024": -2.51,
+          "2025": -1.34,
+          "2026": -1.91
+        }
+      }
+    }
+  },
+  "EV_SQZ_SHORTONLY_1.0_NOH_15bps": {
+    "config": {
+      "name": "EV_SQZ_SHORTONLY_1.0_NOH_15bps",
+      "mode": "SQZ_SHORT_ONLY",
+      "neg_fr_bps": -1.0,
+      "vol_surge_min": 1.8,
+      "sl_atr": 2.0,
+      "trail_atr": 3.0,
+      "max_hold_bars": 0,
+      "cost_bps": 15.0
+    },
+    "metrics": {
+      "DEV": {
+        "days": 1064.8,
+        "total_ret_pct": 12.93,
+        "cagr_pct": 4.26,
+        "mtm_max_dd_pct": 2.01,
+        "mtm_sharpe": 1.248,
+        "mtm_sortino": 1.328,
+        "calmar": 2.119,
+        "trades": 31,
+        "trades_per_day": 0.03,
+        "unique_symbols_traded": 11,
+        "win_rate_pct": 48.4,
+        "pf": 3.167,
+        "median_hold_h": 56.0,
+        "top10_profit_share_pct": 135.0,
+        "ex_top10_ret_pct": -4.53,
+        "monthly_pos_ratio": "7/34",
+        "fees_pct": 1.0,
+        "funding_pct": 0.38,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2023": 11.43,
+          "2024": -0.34,
+          "2025": 1.69
+        }
+      },
+      "BLIND_1Y": {
+        "days": 364.8,
+        "total_ret_pct": -1.84,
+        "cagr_pct": -1.84,
+        "mtm_max_dd_pct": 3.58,
+        "mtm_sharpe": -0.751,
+        "mtm_sortino": -0.571,
+        "calmar": -0.514,
+        "trades": 25,
+        "trades_per_day": 0.07,
+        "unique_symbols_traded": 16,
+        "win_rate_pct": 24.0,
+        "pf": 0.669,
+        "median_hold_h": 28.0,
+        "top10_profit_share_pct": 999.0,
+        "ex_top10_ret_pct": -5.35,
+        "monthly_pos_ratio": "6/11",
+        "fees_pct": 0.58,
+        "funding_pct": 0.12,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2025": -1.22,
+          "2026": -0.63
+        }
+      },
+      "FULL_4Y": {
+        "days": 1429.8,
+        "total_ret_pct": 10.86,
+        "cagr_pct": 2.67,
+        "mtm_max_dd_pct": 4.35,
+        "mtm_sharpe": 0.834,
+        "mtm_sortino": 0.823,
+        "calmar": 0.613,
+        "trades": 56,
+        "trades_per_day": 0.04,
+        "unique_symbols_traded": 21,
+        "win_rate_pct": 37.5,
+        "pf": 1.887,
+        "median_hold_h": 36.0,
+        "top10_profit_share_pct": 178.8,
+        "ex_top10_ret_pct": -8.56,
+        "monthly_pos_ratio": "13/46",
+        "fees_pct": 1.66,
+        "funding_pct": 0.52,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2023": 11.43,
+          "2024": -0.34,
+          "2025": 0.45,
+          "2026": -0.63
+        }
+      }
+    }
+  },
+  "EV_SQZ_SHORTONLY_0.5_H72_15bps": {
+    "config": {
+      "name": "EV_SQZ_SHORTONLY_0.5_H72_15bps",
+      "mode": "SQZ_SHORT_ONLY",
+      "neg_fr_bps": -0.5,
+      "vol_surge_min": 1.8,
+      "sl_atr": 2.0,
+      "trail_atr": 2.5,
+      "max_hold_bars": 18,
+      "cost_bps": 15.0
+    },
+    "metrics": {
+      "DEV": {
+        "days": 1064.8,
+        "total_ret_pct": -0.78,
+        "cagr_pct": -0.27,
+        "mtm_max_dd_pct": 5.27,
+        "mtm_sharpe": -0.235,
+        "mtm_sortino": -0.135,
+        "calmar": -0.051,
+        "trades": 43,
+        "trades_per_day": 0.04,
+        "unique_symbols_traded": 16,
+        "win_rate_pct": 37.2,
+        "pf": 0.901,
+        "median_hold_h": 28.0,
+        "top10_profit_share_pct": 999.0,
+        "ex_top10_ret_pct": -6.99,
+        "monthly_pos_ratio": "5/34",
+        "fees_pct": 1.34,
+        "funding_pct": 0.3,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2023": 4.42,
+          "2024": -1.22,
+          "2025": -3.81
+        }
+      },
+      "BLIND_1Y": {
+        "days": 364.8,
+        "total_ret_pct": -5.45,
+        "cagr_pct": -5.45,
+        "mtm_max_dd_pct": 7.03,
+        "mtm_sharpe": -1.493,
+        "mtm_sortino": -1.462,
+        "calmar": -0.776,
+        "trades": 52,
+        "trades_per_day": 0.14,
+        "unique_symbols_traded": 22,
+        "win_rate_pct": 26.9,
+        "pf": 0.503,
+        "median_hold_h": 20.0,
+        "top10_profit_share_pct": 999.0,
+        "ex_top10_ret_pct": -10.58,
+        "monthly_pos_ratio": "3/11",
+        "fees_pct": 1.3,
+        "funding_pct": 0.05,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2025": -0.92,
+          "2026": -4.57
+        }
+      },
+      "FULL_4Y": {
+        "days": 1429.8,
+        "total_ret_pct": -6.19,
+        "cagr_pct": -1.62,
+        "mtm_max_dd_pct": 10.38,
+        "mtm_sharpe": -0.713,
+        "mtm_sortino": -0.491,
+        "calmar": -0.156,
+        "trades": 95,
+        "trades_per_day": 0.07,
+        "unique_symbols_traded": 27,
+        "win_rate_pct": 31.6,
+        "pf": 0.67,
+        "median_hold_h": 24.0,
+        "top10_profit_share_pct": 999.0,
+        "ex_top10_ret_pct": -13.78,
+        "monthly_pos_ratio": "8/46",
+        "fees_pct": 2.63,
+        "funding_pct": 0.36,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2023": 4.42,
+          "2024": -1.22,
+          "2025": -4.69,
+          "2026": -4.57
+        }
+      }
+    }
+  },
+  "EV_CARRY_REVERT_72h_NOH_15bps": {
+    "config": {
+      "name": "EV_CARRY_REVERT_72h_NOH_15bps",
+      "mode": "SQZ_CARRY_REVERT",
+      "neg_fr_bps": -0.5,
+      "pos_fr_bps": 2.0,
+      "sl_atr": 2.0,
+      "trail_atr": 3.0,
+      "max_hold_bars": 0,
+      "cost_bps": 15.0
+    },
+    "metrics": {
+      "DEV": {
+        "days": 1064.8,
+        "total_ret_pct": 11.36,
+        "cagr_pct": 3.76,
+        "mtm_max_dd_pct": 10.29,
+        "mtm_sharpe": 0.446,
+        "mtm_sortino": 0.68,
+        "calmar": 0.365,
+        "trades": 289,
+        "trades_per_day": 0.27,
+        "unique_symbols_traded": 33,
+        "win_rate_pct": 34.6,
+        "pf": 1.173,
+        "median_hold_h": 48.0,
+        "top10_profit_share_pct": 266.6,
+        "ex_top10_ret_pct": -18.78,
+        "monthly_pos_ratio": "16/34",
+        "fees_pct": 7.42,
+        "funding_pct": 2.41,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2023": 10.3,
+          "2024": -1.09,
+          "2025": 2.07
+        }
+      },
+      "BLIND_1Y": {
+        "days": 364.8,
+        "total_ret_pct": 0.42,
+        "cagr_pct": 0.42,
+        "mtm_max_dd_pct": 8.56,
+        "mtm_sharpe": 0.166,
+        "mtm_sortino": 0.272,
+        "calmar": 0.049,
+        "trades": 169,
+        "trades_per_day": 0.46,
+        "unique_symbols_traded": 30,
+        "win_rate_pct": 36.7,
+        "pf": 1.028,
+        "median_hold_h": 48.0,
+        "top10_profit_share_pct": 1670.3,
+        "ex_top10_ret_pct": -14.45,
+        "monthly_pos_ratio": "6/11",
+        "fees_pct": 3.71,
+        "funding_pct": 1.27,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2025": -1.42,
+          "2026": 1.87
+        }
+      },
+      "FULL_4Y": {
+        "days": 1429.8,
+        "total_ret_pct": 12.3,
+        "cagr_pct": 3.01,
+        "mtm_max_dd_pct": 10.29,
+        "mtm_sharpe": 0.365,
+        "mtm_sortino": 0.568,
+        "calmar": 0.292,
+        "trades": 458,
+        "trades_per_day": 0.32,
+        "unique_symbols_traded": 39,
+        "win_rate_pct": 35.4,
+        "pf": 1.121,
+        "median_hold_h": 48.0,
+        "top10_profit_share_pct": 262.6,
+        "ex_top10_ret_pct": -20.0,
+        "monthly_pos_ratio": "22/46",
+        "fees_pct": 11.57,
+        "funding_pct": 3.82,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2023": 10.3,
+          "2024": -1.09,
+          "2025": 1.04,
+          "2026": 1.87
+        }
+      }
+    }
+  },
+  "EV_BBW_BREAK_V1.8_TR3_15bps": {
+    "config": {
+      "name": "EV_BBW_BREAK_V1.8_TR3_15bps",
+      "mode": "BBW_BREAK",
+      "vol_surge_min": 1.8,
+      "sl_atr": 2.0,
+      "trail_atr": 3.0,
+      "max_hold_bars": 0,
+      "max_slots": 10,
+      "max_same_dir": 5,
+      "cost_bps": 15.0
+    },
+    "metrics": {
+      "DEV": {
+        "days": 1064.8,
+        "total_ret_pct": 22.15,
+        "cagr_pct": 7.1,
+        "mtm_max_dd_pct": 11.28,
+        "mtm_sharpe": 0.554,
+        "mtm_sortino": 0.917,
+        "calmar": 0.63,
+        "trades": 809,
+        "trades_per_day": 0.76,
+        "unique_symbols_traded": 196,
+        "win_rate_pct": 37.1,
+        "pf": 1.123,
+        "median_hold_h": 48.0,
+        "top10_profit_share_pct": 151.0,
+        "ex_top10_ret_pct": -10.35,
+        "monthly_pos_ratio": "20/34",
+        "fees_pct": 21.86,
+        "funding_pct": -0.53,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2023": -0.84,
+          "2024": 12.04,
+          "2025": 9.95
+        }
+      },
+      "BLIND_1Y": {
+        "days": 364.8,
+        "total_ret_pct": -0.98,
+        "cagr_pct": -0.98,
+        "mtm_max_dd_pct": 18.72,
+        "mtm_sharpe": 0.047,
+        "mtm_sortino": 0.093,
+        "calmar": -0.052,
+        "trades": 464,
+        "trades_per_day": 1.27,
+        "unique_symbols_traded": 158,
+        "win_rate_pct": 32.3,
+        "pf": 1.016,
+        "median_hold_h": 40.0,
+        "top10_profit_share_pct": 2189.9,
+        "ex_top10_ret_pct": -33.31,
+        "monthly_pos_ratio": "7/11",
+        "fees_pct": 10.81,
+        "funding_pct": -0.35,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2025": -1.0,
+          "2026": 0.02
+        }
+      },
+      "FULL_4Y": {
+        "days": 1429.8,
+        "total_ret_pct": 22.56,
+        "cagr_pct": 5.33,
+        "mtm_max_dd_pct": 18.72,
+        "mtm_sharpe": 0.414,
+        "mtm_sortino": 0.723,
+        "calmar": 0.285,
+        "trades": 1273,
+        "trades_per_day": 0.89,
+        "unique_symbols_traded": 261,
+        "win_rate_pct": 35.3,
+        "pf": 1.077,
+        "median_hold_h": 44.0,
+        "top10_profit_share_pct": 219.7,
+        "ex_top10_ret_pct": -26.64,
+        "monthly_pos_ratio": "28/46",
+        "fees_pct": 35.24,
+        "funding_pct": -0.96,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2023": -0.84,
+          "2024": 12.04,
+          "2025": 10.3,
+          "2026": 0.02
+        }
+      }
+    }
+  },
+  "EV_BBW_BREAK_V1.5_TR3_15bps": {
+    "config": {
+      "name": "EV_BBW_BREAK_V1.5_TR3_15bps",
+      "mode": "BBW_BREAK",
+      "vol_surge_min": 1.5,
+      "sl_atr": 2.0,
+      "trail_atr": 3.0,
+      "max_hold_bars": 0,
+      "max_slots": 10,
+      "max_same_dir": 5,
+      "cost_bps": 15.0
+    },
+    "metrics": {
+      "DEV": {
+        "days": 1064.8,
+        "total_ret_pct": 26.84,
+        "cagr_pct": 8.5,
+        "mtm_max_dd_pct": 17.07,
+        "mtm_sharpe": 0.601,
+        "mtm_sortino": 1.063,
+        "calmar": 0.498,
+        "trades": 951,
+        "trades_per_day": 0.89,
+        "unique_symbols_traded": 208,
+        "win_rate_pct": 36.1,
+        "pf": 1.122,
+        "median_hold_h": 44.0,
+        "top10_profit_share_pct": 152.3,
+        "ex_top10_ret_pct": -13.26,
+        "monthly_pos_ratio": "17/34",
+        "fees_pct": 26.01,
+        "funding_pct": -0.75,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2023": -0.02,
+          "2024": 14.46,
+          "2025": 10.83
+        }
+      },
+      "BLIND_1Y": {
+        "days": 364.8,
+        "total_ret_pct": 0.41,
+        "cagr_pct": 0.41,
+        "mtm_max_dd_pct": 15.62,
+        "mtm_sharpe": 0.127,
+        "mtm_sortino": 0.252,
+        "calmar": 0.026,
+        "trades": 515,
+        "trades_per_day": 1.41,
+        "unique_symbols_traded": 169,
+        "win_rate_pct": 33.2,
+        "pf": 1.023,
+        "median_hold_h": 44.0,
+        "top10_profit_share_pct": 1282.6,
+        "ex_top10_ret_pct": -30.45,
+        "monthly_pos_ratio": "6/11",
+        "fees_pct": 12.12,
+        "funding_pct": -0.56,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2025": 0.75,
+          "2026": -0.34
+        }
+      },
+      "FULL_4Y": {
+        "days": 1429.8,
+        "total_ret_pct": 29.06,
+        "cagr_pct": 6.73,
+        "mtm_max_dd_pct": 17.07,
+        "mtm_sharpe": 0.477,
+        "mtm_sortino": 0.871,
+        "calmar": 0.394,
+        "trades": 1466,
+        "trades_per_day": 1.03,
+        "unique_symbols_traded": 273,
+        "win_rate_pct": 35.1,
+        "pf": 1.082,
+        "median_hold_h": 44.0,
+        "top10_profit_share_pct": 186.8,
+        "ex_top10_ret_pct": -24.91,
+        "monthly_pos_ratio": "24/46",
+        "fees_pct": 41.58,
+        "funding_pct": -1.46,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2023": -0.02,
+          "2024": 14.46,
+          "2025": 13.16,
+          "2026": -0.34
+        }
+      }
+    }
+  },
+  "EV_BBW_BREAK_V1.5_H72_15bps": {
+    "config": {
+      "name": "EV_BBW_BREAK_V1.5_H72_15bps",
+      "mode": "BBW_BREAK",
+      "vol_surge_min": 1.5,
+      "sl_atr": 2.0,
+      "trail_atr": 2.5,
+      "max_hold_bars": 18,
+      "max_slots": 10,
+      "max_same_dir": 5,
+      "cost_bps": 15.0
+    },
+    "metrics": {
+      "DEV": {
+        "days": 1064.8,
+        "total_ret_pct": -3.99,
+        "cagr_pct": -1.39,
+        "mtm_max_dd_pct": 16.09,
+        "mtm_sharpe": -0.043,
+        "mtm_sortino": -0.066,
+        "calmar": -0.086,
+        "trades": 1102,
+        "trades_per_day": 1.03,
+        "unique_symbols_traded": 214,
+        "win_rate_pct": 37.6,
+        "pf": 0.974,
+        "median_hold_h": 36.0,
+        "top10_profit_share_pct": 999.0,
+        "ex_top10_ret_pct": -22.02,
+        "monthly_pos_ratio": "17/34",
+        "fees_pct": 26.67,
+        "funding_pct": -0.46,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2023": -8.79,
+          "2024": 2.01,
+          "2025": 3.18
+        }
+      },
+      "BLIND_1Y": {
+        "days": 364.8,
+        "total_ret_pct": -14.67,
+        "cagr_pct": -14.69,
+        "mtm_max_dd_pct": 23.67,
+        "mtm_sharpe": -0.915,
+        "mtm_sortino": -1.569,
+        "calmar": -0.621,
+        "trades": 624,
+        "trades_per_day": 1.71,
+        "unique_symbols_traded": 173,
+        "win_rate_pct": 35.6,
+        "pf": 0.893,
+        "median_hold_h": 32.0,
+        "top10_profit_share_pct": 999.0,
+        "ex_top10_ret_pct": -32.16,
+        "monthly_pos_ratio": "7/11",
+        "fees_pct": 14.01,
+        "funding_pct": -0.52,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2025": -1.07,
+          "2026": -13.75
+        }
+      },
+      "FULL_4Y": {
+        "days": 1429.8,
+        "total_ret_pct": -16.67,
+        "cagr_pct": -4.55,
+        "mtm_max_dd_pct": 26.99,
+        "mtm_sharpe": -0.262,
+        "mtm_sortino": -0.418,
+        "calmar": -0.169,
+        "trades": 1726,
+        "trades_per_day": 1.21,
+        "unique_symbols_traded": 277,
+        "win_rate_pct": 36.8,
+        "pf": 0.945,
+        "median_hold_h": 32.0,
+        "top10_profit_share_pct": 999.0,
+        "ex_top10_ret_pct": -38.34,
+        "monthly_pos_ratio": "25/46",
+        "fees_pct": 40.35,
+        "funding_pct": -0.97,
+        "delist_exits": 0,
+        "annual_rets_pct": {
+          "2023": -8.79,
+          "2024": 2.01,
+          "2025": 3.83,
+          "2026": -13.75
+        }
+      }
+    }
+  }
+}

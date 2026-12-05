@@ -402,3 +402,30 @@ test('空头簇 > 70% 触发告警', () => {
   assert.ok(m.verdict.warnings.some((w) => w.startsWith('short_cluster=')));
   db.close();
 });
+
+test('组合 ID 对不上必须 FAIL：空结果不得伪装成「空仓、无盈亏」', () => {
+  const db = freshDb();
+  insertBatch(db, 'b_done', 'DONE', 4, 4, 0.99);
+  insertCleanReconcile(db);
+  insertSlippage(db, 30, 3);
+  insertPosition(db, 'AAAUSDT', 'LONG', 'ACTIVE', 'stop_1');
+
+  // 正确 ID：权益/敞口都有数据，判 PASS。
+  const right = computeWideStage1Metrics(db, { nowMs: NOW, windowHours: 72, portfolioId: PORTFOLIO });
+  assert.equal(right.verdict.pass, true, right.verdict.failures.join(';'));
+  assert.equal(right.exposure.openPositions, 1);
+  assert.ok(
+    !right.verdict.failures.some((item) => item.startsWith('portfolio_id_mismatch(')),
+    '正确 ID 不得误报不匹配',
+  );
+
+  // 典型误用：手动运行漏了 TRADE_ENGINE_CONFIG，读到默认 ai-live.json 的 "v1"。
+  const wrong = computeWideStage1Metrics(db, { nowMs: NOW, windowHours: 72, portfolioId: 'v1' });
+  assert.equal(wrong.exposure.openPositions, 0, '错 ID 确实查不到持仓（这正是静默失败的来源）');
+  assert.equal(wrong.verdict.pass, false);
+  const mismatch = wrong.verdict.failures.find((item) => item.startsWith('portfolio_id_mismatch('));
+  assert.ok(mismatch, wrong.verdict.failures.join(';'));
+  assert.ok(mismatch.includes('configured=v1'), mismatch);
+  assert.ok(mismatch.includes(`in_db=${PORTFOLIO}`), mismatch);
+  db.close();
+});

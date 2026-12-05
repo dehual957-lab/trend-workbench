@@ -422,6 +422,34 @@ export function computeWideStage1Metrics(
   const applicable = tables.wideLedger;
   if (!applicable) failures.push('wide_ledger_not_present');
 
+  // 组合 ID 对不上时 fail-closed。
+  // 典型触发：手动跑 `--metrics` 忘了 TRADE_ENGINE_CONFIG，loadConfig 读到默认
+  // config/ai-live.json（configVersion="v1"），而实盘组合是 "v1-wide-tsmom-1000-16s"。
+  // 此时 equity/exposure 会按空结果静默算出 0，输出看着像「空仓、无盈亏」的正常数据，
+  // 极易被当成真实状态。只有「库里有别的组合、却没有被查询的这个」才判错，
+  // 库真的为空时不误报（那是另一条 no_done_rebalance_batches 的路径）。
+  if (tables.wideLedger) {
+    const knownPortfolioIds = [
+      ...new Set([
+        ...(hasTable(db, 'portfolio_positions')
+          ? db.all<{ portfolio_id: string }>('SELECT DISTINCT portfolio_id FROM portfolio_positions').map(
+              (row) => row.portfolio_id,
+            )
+          : []),
+        ...(hasTable(db, 'position_events')
+          ? db.all<{ portfolio_id: string }>('SELECT DISTINCT portfolio_id FROM position_events').map(
+              (row) => row.portfolio_id,
+            )
+          : []),
+      ]),
+    ];
+    if (options.portfolioId && knownPortfolioIds.length > 0 && !knownPortfolioIds.includes(options.portfolioId)) {
+      failures.push(
+        `portfolio_id_mismatch(configured=${options.portfolioId}, in_db=${knownPortfolioIds.join('|')})`,
+      );
+    }
+  }
+
   // —— 权益口径：复刻 wide-runner 的 MTM / sizing 分离 ——
   const inferredPortfolioId =
     options.portfolioId ??

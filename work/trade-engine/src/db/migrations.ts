@@ -12,7 +12,7 @@
  */
 import type { Db } from './client.ts';
 
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 export const CORE_TABLES = [
   'ai_decisions',
@@ -558,6 +558,7 @@ CREATE TABLE IF NOT EXISTS portfolio_vol_state (
   portfolio_id TEXT NOT NULL,
   equity_usd REAL NOT NULL,
   bar_ret REAL NOT NULL,
+  applied_vol_scale REAL NOT NULL DEFAULT 1.0,
   created_at_ms INTEGER NOT NULL
 );
 
@@ -618,6 +619,14 @@ export function migrate(db: Db, options: { nowMs?: number } = {}): MigrationRepo
     addColumnIfMissing(db, 'ai_decisions', 'pool_id', 'pool_id TEXT');
     addColumnIfMissing(db, 'ai_decisions', 'degrade_tier', 'degrade_tier TEXT');
     addColumnIfMissing(db, 'ai_decisions', 'mtm_dd_pct', 'mtm_dd_pct REAL');
+    // v12：记录每根 bar 实际生效的波动率缩放，供 vol 控制器还原无缩放收益
+    // （修复 √k 不动点：实际波动 = √(目标 × 真实波动)）。
+    addColumnIfMissing(
+      db,
+      'portfolio_vol_state',
+      'applied_vol_scale',
+      'applied_vol_scale REAL NOT NULL DEFAULT 1.0',
+    );
 
     addColumnIfMissing(db, 'trade_intents', 'plan_id', 'plan_id INTEGER');
     addColumnIfMissing(db, 'trade_intents', 'exit_reason', 'exit_reason TEXT');

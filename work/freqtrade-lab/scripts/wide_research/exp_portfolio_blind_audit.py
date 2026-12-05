@@ -226,6 +226,10 @@ def simulate_unified_portfolio(
     pos_cnt_hist: list[int] = []
     bar_rets: list[float] = []
     prev_eq = initial_equity
+    # √k 修复（2026-12-06）：bar_rets 只存「无缩放」收益。每次调仓算出 scale 后记为
+    # applied_scale，逐根 bar 用把已缩放收益还原再入库，控制器才能收敛到目标波动，
+    # 而不是 实际波动 = √(目标 × 真实波动) 的不动点。
+    applied_scale = 1.0
     min_not_skips = 0
     order_executions = 0
 
@@ -248,6 +252,7 @@ def simulate_unified_portfolio(
                 rv = float(np.std(bar_rets[-120:])) * np.sqrt(6.0 * 365.0)
                 if rv > 1e-6:
                     scale = float(np.clip(target_ann_vol / rv, 0.25, 1.0))
+            applied_scale = scale
 
             scaled_w = pending_w * scale
             # Cap gross notional <= max_gross_cap
@@ -386,7 +391,8 @@ def simulate_unified_portfolio(
         net_hist.append(n_not / max(eq_now, 1.0))
         pos_cnt_hist.append(len(positions))
         if prev_eq > 0:
-            bar_rets.append(eq_now / prev_eq - 1.0)
+            raw_ret = eq_now / prev_eq - 1.0
+            bar_rets.append(raw_ret / applied_scale if applied_scale > 0 else raw_ret)
         prev_eq = eq_now
 
         if t + 1 < n_t and (t - start_idx) % rebal_every_bars == 0:

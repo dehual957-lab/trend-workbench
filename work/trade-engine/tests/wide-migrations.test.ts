@@ -19,7 +19,7 @@ function freshDb() {
   return db;
 }
 
-test('v11 建出 6 张宽池表并全部加入 CORE_TABLES', () => {
+test('v12 建出 6 张宽池表并全部加入 CORE_TABLES', () => {
   const db = freshDb();
   const expected = [
     'portfolio_positions',
@@ -29,12 +29,17 @@ test('v11 建出 6 张宽池表并全部加入 CORE_TABLES', () => {
     'emergency_flatten_jobs',
     'portfolio_vol_state',
   ];
-  assert.equal(currentVersion(db), 11);
-  assert.equal(SCHEMA_VERSION, 11);
+  assert.equal(currentVersion(db), SCHEMA_VERSION);
+  assert.equal(SCHEMA_VERSION, 12);
   for (const table of expected) {
     assert.ok((CORE_TABLES as readonly string[]).includes(table), `${table} 未加入 CORE_TABLES`);
     assert.ok(tableExists(db, table), `缺少 ${table}`);
   }
+  const volColumns = db.all<{ name: string }>('PRAGMA table_info(portfolio_vol_state)');
+  assert.ok(
+    volColumns.some((column) => column.name === 'applied_vol_scale'),
+    'portfolio_vol_state 缺少 applied_vol_scale（√k 修复）',
+  );
   const riskColumns = db.all<{ name: string }>('PRAGMA table_info(risk_runtime_state)');
   assert.ok(riskColumns.some((column) => column.name === 'risk_generation'));
   const second = migrate(db, { nowMs: NOW + 1 });

@@ -118,7 +118,10 @@ export interface PortfolioVolStateRow {
   bar_close_ms: number;
   portfolio_id: string;
   equity_usd: number;
+  /** 无缩放收益：已按当期生效的 applied_vol_scale 还原。 */
   bar_ret: number;
+  /** 该根 bar 实际生效的波动率缩放（供审计与还原）。 */
+  applied_vol_scale: number;
   created_at_ms: number;
 }
 
@@ -742,17 +745,19 @@ export class WidePortfolioLedger {
     equityUsd: number,
     barRet: number,
     nowMs = Date.now(),
+    appliedVolScale = 1,
   ): void {
     this.db.run(
       `INSERT INTO portfolio_vol_state
-        (bar_close_ms, portfolio_id, equity_usd, bar_ret, created_at_ms)
-       VALUES (?,?,?,?,?)
+        (bar_close_ms, portfolio_id, equity_usd, bar_ret, applied_vol_scale, created_at_ms)
+       VALUES (?,?,?,?,?,?)
        ON CONFLICT(bar_close_ms) DO UPDATE SET
          portfolio_id = excluded.portfolio_id,
          equity_usd = excluded.equity_usd,
          bar_ret = excluded.bar_ret,
+         applied_vol_scale = excluded.applied_vol_scale,
          created_at_ms = excluded.created_at_ms`,
-      [barCloseMs, portfolioId, equityUsd, barRet, nowMs],
+      [barCloseMs, portfolioId, equityUsd, barRet, appliedVolScale, nowMs],
     );
   }
 

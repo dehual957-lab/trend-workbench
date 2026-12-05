@@ -73,6 +73,36 @@ export function computeVolBarReturn(params: {
   return { barRet: rawRet, reason: 'OK' };
 }
 
+export interface VolBarUnscaleResult {
+  /** 本根 bar 实际生效的缩放（由历史无缩放收益推出）。 */
+  appliedScale: number;
+  /** 还原后的无缩放收益。 */
+  unscaledBarRet: number;
+}
+
+/**
+ * √k 标定修复：把「已缩放的组合收益」还原成无缩放收益。
+ *
+ * 旧实现直接拿已缩放收益算 rv，控制器不动点为「实际波动 = √(目标 × 真实波动)」。
+ * 先按历史无缩放收益求出本根生效的缩放 S，再用 S 还原本根收益，控制器即可收敛到目标波动。
+ */
+export function unscaleVolBarReturn(params: {
+  priorUnscaledRets: readonly number[];
+  rawBarRet: number;
+  targetAnnVol: number;
+  minVolScale: number;
+  lookbackBars?: number;
+}): VolBarUnscaleResult {
+  const appliedScale = computeCausalVolScale(
+    params.priorUnscaledRets,
+    params.targetAnnVol,
+    params.minVolScale,
+    params.lookbackBars ?? 120,
+  );
+  const unscaledBarRet = appliedScale > 0 ? params.rawBarRet / appliedScale : params.rawBarRet;
+  return { appliedScale, unscaledBarRet };
+}
+
 export interface WideRunnerDeps {
   db: Db;
   broker: BrokerAdapter;
@@ -485,7 +515,24 @@ export class WidePortfolioRunner {
     } else if (volBar.reason === 'NON_MTM_FLOW') {
       this.log('[wide-runner][WARN] vol_state 疑似出入金/规格变更，单根收益超阈值，本根按 0 计入');
     }
-    this.deps.wideLedger.recordVolReturn(barCloseMs, this.deps.portfolioId, equityUsd, volBar.barRet, nowMs);
+    // √k 标定修复（2026-12-06）：先用「无缩放」历史收益算出本根 bar 生效的缩放，
+    // 再用它把本根的已缩放收益还原后入库。控制器始终吃无缩放收益，避免
+    // 「实际波动 = √(目标 × 真实波动)」的不动点。
+    const { appliedScale, unscaledBarRet } = unscaleVolBarReturn({
+      priorUnscaledRets: recentVolRows.map((row) => row.bar_ret),
+      rawBarRet: volBar.barRet,
+      targetAnnVol: this.deps.wideConfig.targetAnnVol,
+      minVolScale: this.deps.wideConfig.minVolScale,
+      lookbackBars: this.deps.wideConfig.volLookbackBars,
+    });
+    this.deps.wideLedger.recordVolReturn(
+      barCloseMs,
+      this.deps.portfolioId,
+      equityUsd,
+      unscaledBarRet,
+      nowMs,
+      appliedScale,
+    );
 
     const updatedVolRows = this.deps.wideLedger.getRecentVolReturns(
       this.deps.wideConfig.volLookbackBars,

@@ -30,7 +30,7 @@ test('v12 建出 6 张宽池表并全部加入 CORE_TABLES', () => {
     'portfolio_vol_state',
   ];
   assert.equal(currentVersion(db), SCHEMA_VERSION);
-  assert.equal(SCHEMA_VERSION, 12);
+  assert.equal(SCHEMA_VERSION, 13);
   for (const table of expected) {
     assert.ok((CORE_TABLES as readonly string[]).includes(table), `${table} 未加入 CORE_TABLES`);
     assert.ok(tableExists(db, table), `缺少 ${table}`);
@@ -39,6 +39,10 @@ test('v12 建出 6 张宽池表并全部加入 CORE_TABLES', () => {
   assert.ok(
     volColumns.some((column) => column.name === 'applied_vol_scale'),
     'portfolio_vol_state 缺少 applied_vol_scale（√k 修复）',
+  );
+  assert.ok(
+    volColumns.some((column) => column.name === 'vol_scale_known'),
+    'portfolio_vol_state 缺少 vol_scale_known（旧行隔离）',
   );
   const riskColumns = db.all<{ name: string }>('PRAGMA table_info(risk_runtime_state)');
   assert.ok(riskColumns.some((column) => column.name === 'risk_generation'));

@@ -12,7 +12,7 @@
  */
 import type { Db } from './client.ts';
 
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 
 export const CORE_TABLES = [
   'ai_decisions',
@@ -559,6 +559,7 @@ CREATE TABLE IF NOT EXISTS portfolio_vol_state (
   equity_usd REAL NOT NULL,
   bar_ret REAL NOT NULL,
   applied_vol_scale REAL NOT NULL DEFAULT 1.0,
+  vol_scale_known INTEGER NOT NULL DEFAULT 0,
   created_at_ms INTEGER NOT NULL
 );
 
@@ -626,6 +627,14 @@ export function migrate(db: Db, options: { nowMs?: number } = {}): MigrationRepo
       'portfolio_vol_state',
       'applied_vol_scale',
       'applied_vol_scale REAL NOT NULL DEFAULT 1.0',
+    );
+    // v13：显式标记「该行是否记录了真实生效缩放」。旧行 default 0 = 未知，
+    // vol 控制器必须排除它们，不能把已缩放收益当无缩放收益（安全审查 HIGH）。
+    addColumnIfMissing(
+      db,
+      'portfolio_vol_state',
+      'vol_scale_known',
+      'vol_scale_known INTEGER NOT NULL DEFAULT 0',
     );
 
     addColumnIfMissing(db, 'trade_intents', 'plan_id', 'plan_id INTEGER');

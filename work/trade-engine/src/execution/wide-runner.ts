@@ -74,33 +74,34 @@ export function computeVolBarReturn(params: {
 }
 
 export interface VolBarUnscaleResult {
-  /** 本根 bar 实际生效的缩放（由历史无缩放收益推出）。 */
-  appliedScale: number;
-  /** 还原后的无缩放收益。 */
+  /** 还原后的无缩放收益；非有限或超限时置 0。 */
   unscaledBarRet: number;
+  /** 是否因非有限或超过单根上限被拒（按 0 计入）。 */
+  rejected: boolean;
 }
 
 /**
- * √k 标定修复：把「已缩放的组合收益」还原成无缩放收益。
+ * √k 标定修复：用「该根 bar 实际生效的缩放」把已缩放组合收益还原。
  *
- * 旧实现直接拿已缩放收益算 rv，控制器不动点为「实际波动 = √(目标 × 真实波动)」。
- * 先按历史无缩放收益求出本根生效的缩放 S，再用 S 还原本根收益，控制器即可收敛到目标波动。
+ * 关键：appliedScale 必须来自上一根 bar 持久化的真实生效值（vol_scale_known=1），
+ * 不能现场重算——调度 stall 造成 bar 缺口、或触到 0.25 地板时，重算值会与真实值分叉，
+ * 形成风险控制绕过。校验上限作用在「入库值」上，避免还原后的极端值污染 rv。
  */
 export function unscaleVolBarReturn(params: {
-  priorUnscaledRets: readonly number[];
+  appliedScale: number;
   rawBarRet: number;
-  targetAnnVol: number;
-  minVolScale: number;
-  lookbackBars?: number;
+  maxAbsReturn?: number;
 }): VolBarUnscaleResult {
-  const appliedScale = computeCausalVolScale(
-    params.priorUnscaledRets,
-    params.targetAnnVol,
-    params.minVolScale,
-    params.lookbackBars ?? 120,
-  );
-  const unscaledBarRet = appliedScale > 0 ? params.rawBarRet / appliedScale : params.rawBarRet;
-  return { appliedScale, unscaledBarRet };
+  const maxAbs = params.maxAbsReturn ?? MAX_SINGLE_BAR_RETURN;
+  const scale = params.appliedScale;
+  if (!Number.isFinite(scale) || scale <= 0 || !Number.isFinite(params.rawBarRet)) {
+    return { unscaledBarRet: 0, rejected: true };
+  }
+  const unscaled = params.rawBarRet / scale;
+  if (!Number.isFinite(unscaled) || Math.abs(unscaled) > maxAbs) {
+    return { unscaledBarRet: 0, rejected: true };
+  }
+  return { unscaledBarRet: unscaled, rejected: false };
 }
 
 export interface WideRunnerDeps {
@@ -515,35 +516,45 @@ export class WidePortfolioRunner {
     } else if (volBar.reason === 'NON_MTM_FLOW') {
       this.log('[wide-runner][WARN] vol_state 疑似出入金/规格变更，单根收益超阈值，本根按 0 计入');
     }
-    // √k 标定修复（2026-12-06）：先用「无缩放」历史收益算出本根 bar 生效的缩放，
-    // 再用它把本根的已缩放收益还原后入库。控制器始终吃无缩放收益，避免
+    // √k 标定修复（2026-12-06）：用「上一根真实生效的缩放」还原本根已缩放收益，
+    // 而不是现场重算（缺口/地板时会分叉）。控制器只吃无缩放收益，避免
     // 「实际波动 = √(目标 × 真实波动)」的不动点。
-    const { appliedScale, unscaledBarRet } = unscaleVolBarReturn({
-      priorUnscaledRets: recentVolRows.map((row) => row.bar_ret),
+    const knownVolRows = recentVolRows.filter((row) => row.vol_scale_known === 1);
+    const appliedScale =
+      knownVolRows.length > 0 ? knownVolRows[knownVolRows.length - 1]!.applied_vol_scale : 1;
+    const unscaled = unscaleVolBarReturn({
+      appliedScale,
       rawBarRet: volBar.barRet,
-      targetAnnVol: this.deps.wideConfig.targetAnnVol,
-      minVolScale: this.deps.wideConfig.minVolScale,
-      lookbackBars: this.deps.wideConfig.volLookbackBars,
+      maxAbsReturn: MAX_SINGLE_BAR_RETURN,
     });
+    if (unscaled.rejected && volBar.reason === 'OK') {
+      this.log('[wide-runner][WARN] vol_state 还原后收益非有限或超过单根上限，本根按 0 计入');
+    }
     this.deps.wideLedger.recordVolReturn(
       barCloseMs,
       this.deps.portfolioId,
       equityUsd,
-      unscaledBarRet,
+      unscaled.unscaledBarRet,
       nowMs,
-      appliedScale,
     );
 
     const updatedVolRows = this.deps.wideLedger.getRecentVolReturns(
       this.deps.wideConfig.volLookbackBars,
       this.deps.portfolioId,
     );
+    // 只喂「已知真实缩放」的历史行 + 刚写入的当前行。旧行（vol_scale_known=0）的
+    // bar_ret 是已缩放收益，混入会污染 rv；宁可让控制器在样本不足时返回 1（fail-closed）。
+    const rvInputs = updatedVolRows
+      .filter((row) => row.vol_scale_known === 1 || row.bar_close_ms === barCloseMs)
+      .map((row) => row.bar_ret);
     const volScale = computeCausalVolScale(
-      updatedVolRows.map((row) => row.bar_ret),
+      rvInputs,
       this.deps.wideConfig.targetAnnVol,
       this.deps.wideConfig.minVolScale,
       this.deps.wideConfig.volLookbackBars,
     );
+    // 记录本根计算出的、将用于下一根 bar 的缩放（S_t），并标记为已知。
+    this.deps.wideLedger.recordVolScale(barCloseMs, this.deps.portfolioId, volScale);
 
     // 3. 三道宽池风控红线评估
     const dayRow = this.deps.riskLedger.ensureDay(nowMs, equityUsd);

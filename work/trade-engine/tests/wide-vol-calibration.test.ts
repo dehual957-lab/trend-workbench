@@ -1,9 +1,9 @@
 /**
- * 2026-12-06 √k 标定修复回归。
+ * 2026-12-06 √k 标定修复回归（v13：读回真实生效缩放 + 入库值上限 + 旧行隔离）。
  *
  * 旧实现拿「已缩放」的组合收益再算 targetVol / realizedVol，不动点为
- * `实际波动 = √(目标 × 真实波动)`（0.11/0.33 → 0.19）。修复后先把收益还原成
- * 无缩放收益，控制器应收敛到 `实际波动 ≈ 目标`。
+ * `实际波动 = √(目标 × 真实波动)`（0.11/0.33 → 0.19）。修复后按上一根真实生效的
+ * 缩放还原本根收益，控制器收敛到 `实际波动 ≈ 目标`。
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -12,50 +12,75 @@ import { openDatabase } from '../src/db/client.ts';
 import { migrate } from '../src/db/migrations.ts';
 import { WidePortfolioLedger } from '../src/db/wide-ledger.ts';
 import { unscaleVolBarReturn } from '../src/execution/wide-runner.ts';
+import { computeCausalVolScale } from '../src/strategy/wide-portfolio-b.ts';
 
+const NOW = 1_796_500_000_000;
 const BARS_PER_YEAR = 6 * 365;
+const TARGET = 0.11;
+const MIN_SCALE = 0.25;
+const TRUE_VOL = 0.33;
+const BAR_VOL = TRUE_VOL / Math.sqrt(BARS_PER_YEAR);
+const FOUR_HOURS_MS = 14_400_000;
 
-test('√k 修复：还原无缩放收益后控制器收敛到目标波动', () => {
-  const target = 0.11;
-  const minScale = 0.25;
-  const trueAnnVol = 0.33;
-  const barVol = trueAnnVol / Math.sqrt(BARS_PER_YEAR);
-  // 确定性方波，保证标准差稳定 = barVol
-  const truth = Array.from({ length: 600 }, (_, i) => (i % 2 === 0 ? barVol : -barVol));
+test('√k 修复：按持久化的真实生效缩放还原，控制器收敛到目标波动', () => {
+  const db = openDatabase({ filePath: ':memory:' });
+  migrate(db, { nowMs: NOW });
+  const ledger = new WidePortfolioLedger(db);
+  const pid = 'P1';
+  const truth = Array.from({ length: 600 }, (_, i) => (i % 2 === 0 ? BAR_VOL : -BAR_VOL));
 
-  const stored: number[] = [];
-  let applied = 1;
+  let t = NOW;
   for (const r of truth) {
-    // 账户实际拿到的是「真实收益 × 上一根生效的缩放」
-    const rawScaled = r * applied;
-    const step = unscaleVolBarReturn({
-      priorUnscaledRets: stored,
-      rawBarRet: rawScaled,
-      targetAnnVol: target,
-      minVolScale: minScale,
-    });
-    stored.push(step.unscaledBarRet);
-    applied = step.appliedScale;
+    const known = ledger.getRecentVolReturns(120, pid).filter((row) => row.vol_scale_known === 1);
+    const applied = known.length > 0 ? known[known.length - 1]!.applied_vol_scale : 1;
+    const raw = r * applied; // 账户拿到的是「真实收益 × 上一根生效缩放」
+    const { unscaledBarRet } = unscaleVolBarReturn({ appliedScale: applied, rawBarRet: raw });
+    ledger.recordVolReturn(t, pid, 1000, unscaledBarRet, t);
+    const inputs = ledger
+      .getRecentVolReturns(120, pid)
+      .filter((row) => row.vol_scale_known === 1 || row.bar_close_ms === t)
+      .map((row) => row.bar_ret);
+    const scale = computeCausalVolScale(inputs, TARGET, MIN_SCALE, 120);
+    ledger.recordVolScale(t, pid, scale);
+    t += FOUR_HOURS_MS;
   }
 
-  // 收敛值应 ≈ target / trueAnnVol = 0.3333
-  assert.ok(Math.abs(applied - target / trueAnnVol) < 0.01, `scale=${applied}`);
-  // 实现波动应回到目标附近，而不是 √(0.11×0.33)=0.19
-  const realized = trueAnnVol * applied;
-  assert.ok(Math.abs(realized - target) < 0.005, `realized=${realized}`);
-  assert.ok(Math.abs(applied - Math.sqrt(target * trueAnnVol)) > 0.1, '不应停在 √k 不动点');
+  const rows = ledger.getRecentVolReturns(120, pid);
+  const last = rows[rows.length - 1]!;
+  assert.equal(last.vol_scale_known, 1);
+  // 收敛值 ≈ target / trueVol = 0.3333
+  assert.ok(Math.abs(last.applied_vol_scale - TARGET / TRUE_VOL) < 0.01, `scale=${last.applied_vol_scale}`);
+  assert.ok(Math.abs(TRUE_VOL * last.applied_vol_scale - TARGET) < 0.005);
+  assert.ok(Math.abs(last.applied_vol_scale - Math.sqrt(TARGET * TRUE_VOL)) > 0.1, '不应停在 √k 不动点');
+  db.close();
 });
 
-test('recordVolReturn 持久化 applied_vol_scale 与无缩放 bar_ret', () => {
+test('上限校验作用在入库值上：还原后超限按 0 计入', () => {
+  const ok = unscaleVolBarReturn({ appliedScale: 0.5, rawBarRet: 0.1 });
+  assert.equal(ok.rejected, false);
+  assert.ok(Math.abs(ok.unscaledBarRet - 0.2) < 1e-12);
+  // 0.35 / 0.25 = 1.4 > MAX_SINGLE_BAR_RETURN(0.35) → 拒绝
+  const bad = unscaleVolBarReturn({ appliedScale: 0.25, rawBarRet: 0.35 });
+  assert.equal(bad.rejected, true);
+  assert.equal(bad.unscaledBarRet, 0);
+  // 非法缩放同样拒绝（fail-closed）
+  assert.equal(unscaleVolBarReturn({ appliedScale: 0, rawBarRet: 0.1 }).rejected, true);
+});
+
+test('旧行 vol_scale_known=0 被控制器排除，不污染 rv', () => {
   const db = openDatabase({ filePath: ':memory:' });
-  migrate(db, { nowMs: 1_796_500_000_000 });
+  migrate(db, { nowMs: NOW });
   const ledger = new WidePortfolioLedger(db);
-  ledger.recordVolReturn(1_796_500_000_000, 'P1', 1000, 0.02, 1_796_500_000_000, 0.5);
-  ledger.recordVolReturn(1_796_514_400_000, 'P1', 1010, -0.01, 1_796_514_400_000, 0.5);
+  // 模拟 v12 前旧行：直接插入，vol_scale_known 走默认 0
+  db.run(
+    `INSERT INTO portfolio_vol_state (bar_close_ms, portfolio_id, equity_usd, bar_ret, created_at_ms)
+     VALUES (?,?,?,?,?)`,
+    [NOW, 'P1', 1000, 0.02, NOW],
+  );
   const rows = ledger.getRecentVolReturns(10, 'P1');
-  assert.equal(rows.length, 2);
-  assert.equal(rows[0]!.bar_ret, 0.02);
-  assert.equal(rows[0]!.applied_vol_scale, 0.5);
-  assert.equal(rows[1]!.bar_ret, -0.01);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.vol_scale_known, 0);
+  const inputs = rows.filter((row) => row.vol_scale_known === 1).map((row) => row.bar_ret);
+  assert.equal(computeCausalVolScale(inputs, TARGET, MIN_SCALE, 120), 1);
   db.close();
 });

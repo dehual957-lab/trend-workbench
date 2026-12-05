@@ -120,8 +120,10 @@ export interface PortfolioVolStateRow {
   equity_usd: number;
   /** 无缩放收益：已按当期生效的 applied_vol_scale 还原。 */
   bar_ret: number;
-  /** 该根 bar 实际生效的波动率缩放（供审计与还原）。 */
+  /** 该根 bar 计算出的、将用于下一根 bar 的波动率缩放（v12+）。 */
   applied_vol_scale: number;
+  /** 1 表示 applied_vol_scale 是该行真实记录的值；0 表示旧行未知，控制器必须排除。 */
+  vol_scale_known: number;
   created_at_ms: number;
 }
 
@@ -745,19 +747,32 @@ export class WidePortfolioLedger {
     equityUsd: number,
     barRet: number,
     nowMs = Date.now(),
-    appliedVolScale = 1,
   ): void {
     this.db.run(
       `INSERT INTO portfolio_vol_state
-        (bar_close_ms, portfolio_id, equity_usd, bar_ret, applied_vol_scale, created_at_ms)
-       VALUES (?,?,?,?,?,?)
+        (bar_close_ms, portfolio_id, equity_usd, bar_ret, vol_scale_known, created_at_ms)
+       VALUES (?,?,?,?,0,?)
        ON CONFLICT(bar_close_ms) DO UPDATE SET
          portfolio_id = excluded.portfolio_id,
          equity_usd = excluded.equity_usd,
          bar_ret = excluded.bar_ret,
-         applied_vol_scale = excluded.applied_vol_scale,
          created_at_ms = excluded.created_at_ms`,
-      [barCloseMs, portfolioId, equityUsd, barRet, appliedVolScale, nowMs],
+      [barCloseMs, portfolioId, equityUsd, barRet, nowMs],
+    );
+  }
+
+  /**
+   * 记录本根 bar 计算出的、将用于下一根 bar 的缩放（S_t）。
+   * 只有写入成功才把该行标记为 vol_scale_known=1；进程在两步之间崩溃时该行保持未知，
+   * 控制器会排除它（fail-closed），绝不把默认值当成真实生效值。
+   */
+  recordVolScale(barCloseMs: number, portfolioId: string, appliedVolScale: number): void {
+    if (!Number.isFinite(appliedVolScale) || appliedVolScale <= 0) return;
+    this.db.run(
+      `UPDATE portfolio_vol_state
+          SET applied_vol_scale = ?, vol_scale_known = 1
+        WHERE bar_close_ms = ? AND portfolio_id = ?`,
+      [appliedVolScale, barCloseMs, portfolioId],
     );
   }
 

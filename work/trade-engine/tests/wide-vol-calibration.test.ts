@@ -35,13 +35,13 @@ test('√k 修复：按持久化的真实生效缩放还原，控制器收敛到
     const applied = known.length > 0 ? known[known.length - 1]!.applied_vol_scale : 1;
     const raw = r * applied; // 账户拿到的是「真实收益 × 上一根生效缩放」
     const { unscaledBarRet } = unscaleVolBarReturn({ appliedScale: applied, rawBarRet: raw });
-    ledger.recordVolReturn(t, pid, 1000, unscaledBarRet, t);
-    const inputs = ledger
-      .getRecentVolReturns(120, pid)
-      .filter((row) => row.vol_scale_known === 1 || row.bar_close_ms === t)
-      .map((row) => row.bar_ret);
-    const scale = computeCausalVolScale(inputs, TARGET, MIN_SCALE, 120);
-    ledger.recordVolScale(t, pid, scale);
+    const scale = computeCausalVolScale(
+      [...known.map((row) => row.bar_ret), unscaledBarRet],
+      TARGET,
+      MIN_SCALE,
+      120,
+    );
+    ledger.recordVolBar(t, pid, 1000, unscaledBarRet, scale, t);
     t += FOUR_HOURS_MS;
   }
 
@@ -55,7 +55,7 @@ test('√k 修复：按持久化的真实生效缩放还原，控制器收敛到
   db.close();
 });
 
-test('上限校验作用在入库值上：还原后超限按 0 计入', () => {
+test('上限校验作用在入库值上：超限标记 rejected（调用方整根跳过，不写 0）', () => {
   const ok = unscaleVolBarReturn({ appliedScale: 0.5, rawBarRet: 0.1 });
   assert.equal(ok.rejected, false);
   assert.ok(Math.abs(ok.unscaledBarRet - 0.2) < 1e-12);

@@ -741,38 +741,38 @@ export class WidePortfolioLedger {
     return result.changes > 0;
   }
 
-  recordVolReturn(
+  /**
+ * 单次原子写入一根 bar 的无缩放收益 + 「下一根生效的缩放」。
+ *
+ * 为什么必须一次写：若拆成「先写收益(known=0) → 再写缩放(known=1)」两步，
+ * 同一根 bar 被重跑时 upsert 会保留上一轮的 known=1 与过期缩放；崩在两步之间也会
+ * 留下「已知但过期」的行，构成 fails-open 状态漂移（安全审查 MEDIUM）。
+ * 这里把收益与缩放放进同一条 INSERT，重写时同时覆盖 applied_vol_scale 与 vol_scale_known。
+ *
+ * 崩溃前未写入 => 该行不存在；由于 vol 写入发生在同一根 bar 的调仓之前，
+ * 未写入意味着本根未调仓，上一根已知缩放仍真实生效，缺口回退到它是正确的。
+ */
+recordVolBar(
     barCloseMs: number,
     portfolioId: string,
     equityUsd: number,
     barRet: number,
+    appliedVolScale: number,
     nowMs = Date.now(),
   ): void {
+    if (!Number.isFinite(appliedVolScale) || appliedVolScale <= 0) return;
     this.db.run(
       `INSERT INTO portfolio_vol_state
-        (bar_close_ms, portfolio_id, equity_usd, bar_ret, vol_scale_known, created_at_ms)
-       VALUES (?,?,?,?,0,?)
+        (bar_close_ms, portfolio_id, equity_usd, bar_ret, applied_vol_scale, vol_scale_known, created_at_ms)
+       VALUES (?,?,?,?,?,1,?)
        ON CONFLICT(bar_close_ms) DO UPDATE SET
          portfolio_id = excluded.portfolio_id,
          equity_usd = excluded.equity_usd,
          bar_ret = excluded.bar_ret,
+         applied_vol_scale = excluded.applied_vol_scale,
+         vol_scale_known = 1,
          created_at_ms = excluded.created_at_ms`,
-      [barCloseMs, portfolioId, equityUsd, barRet, nowMs],
-    );
-  }
-
-  /**
-   * 记录本根 bar 计算出的、将用于下一根 bar 的缩放（S_t）。
-   * 只有写入成功才把该行标记为 vol_scale_known=1；进程在两步之间崩溃时该行保持未知，
-   * 控制器会排除它（fail-closed），绝不把默认值当成真实生效值。
-   */
-  recordVolScale(barCloseMs: number, portfolioId: string, appliedVolScale: number): void {
-    if (!Number.isFinite(appliedVolScale) || appliedVolScale <= 0) return;
-    this.db.run(
-      `UPDATE portfolio_vol_state
-          SET applied_vol_scale = ?, vol_scale_known = 1
-        WHERE bar_close_ms = ? AND portfolio_id = ?`,
-      [appliedVolScale, barCloseMs, portfolioId],
+      [barCloseMs, portfolioId, equityUsd, barRet, appliedVolScale, nowMs],
     );
   }
 

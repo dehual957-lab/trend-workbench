@@ -177,13 +177,14 @@ test('risk_generation、flatten jobs、vol returns、batch/order 幂等读写', 
   assert.equal(ledger.markFlattenJobDone(jobs[0]!.id, NOW + 3), true);
   assert.equal(ledger.listPendingFlattenJobs(2).length, 1);
 
-  ledger.recordVolReturn(NOW + 10, 'P', 2000, 0.01, NOW + 10);
-  ledger.recordVolReturn(NOW + 20, 'P', 2020, -0.005, NOW + 20);
-  ledger.recordVolReturn(NOW + 30, 'P', 2010, 0.003, NOW + 30);
+  ledger.recordVolBar(NOW + 10, 'P', 2000, 0.01, 1, NOW + 10);
+  ledger.recordVolBar(NOW + 20, 'P', 2020, -0.005, 1, NOW + 20);
+  ledger.recordVolBar(NOW + 30, 'P', 2010, 0.003, 1, NOW + 30);
   assert.deepEqual(
     ledger.getRecentVolReturns(2, 'P').map((row) => row.bar_close_ms),
     [NOW + 20, NOW + 30],
   );
+  assert.ok(ledger.getRecentVolReturns(2, 'P').every((row) => row.vol_scale_known === 1));
 
   ledger.upsertRebalanceBatch({
     batchId: 'b1',

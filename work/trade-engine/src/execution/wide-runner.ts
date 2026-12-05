@@ -520,41 +520,60 @@ export class WidePortfolioRunner {
     // 而不是现场重算（缺口/地板时会分叉）。控制器只吃无缩放收益，避免
     // 「实际波动 = √(目标 × 真实波动)」的不动点。
     const knownVolRows = recentVolRows.filter((row) => row.vol_scale_known === 1);
-    const appliedScale =
-      knownVolRows.length > 0 ? knownVolRows[knownVolRows.length - 1]!.applied_vol_scale : 1;
-    const unscaled = unscaleVolBarReturn({
-      appliedScale,
-      rawBarRet: volBar.barRet,
-      maxAbsReturn: MAX_SINGLE_BAR_RETURN,
-    });
-    if (unscaled.rejected && volBar.reason === 'OK') {
-      this.log('[wide-runner][WARN] vol_state 还原后收益非有限或超过单根上限，本根按 0 计入');
+    const lastKnownScale =
+      knownVolRows.length > 0 ? knownVolRows[knownVolRows.length - 1]!.applied_vol_scale : null;
+    // 本根 bar 真实生效的缩放必须取「紧邻上一根」的已确认值：
+    // - 上一根行存在且 known=1 → 用它的 applied_vol_scale；
+    // - 上一根行不存在 → 本根之前没有 runBar，缩放未变，最近已知值仍真实生效（有据，不是猜测）；
+    // - 上一根行存在但 known=0（旧行/异常）→ 缩放未知，不猜，跳过本根样本并持有上次已知缩放。
+    const prevBarRow = recentVolRows.find((row) => row.bar_close_ms === barCloseMs - FOUR_HOURS_MS);
+    let appliedScale: number | null;
+    if (prevBarRow) {
+      appliedScale = prevBarRow.vol_scale_known === 1 ? prevBarRow.applied_vol_scale : null;
+    } else if (lastKnownScale !== null) {
+      appliedScale = lastKnownScale;
+    } else {
+      // 冷启动：尚无任何已知缩放，初始仓位按 1 建立（有据可依，不是静默兜底）。
+      appliedScale = 1;
     }
-    this.deps.wideLedger.recordVolReturn(
-      barCloseMs,
-      this.deps.portfolioId,
-      equityUsd,
-      unscaled.unscaledBarRet,
-      nowMs,
-    );
 
-    const updatedVolRows = this.deps.wideLedger.getRecentVolReturns(
-      this.deps.wideConfig.volLookbackBars,
-      this.deps.portfolioId,
-    );
-    // 只喂「已知真实缩放」的历史行 + 刚写入的当前行。旧行（vol_scale_known=0）的
-    // bar_ret 是已缩放收益，混入会污染 rv；宁可让控制器在样本不足时返回 1（fail-closed）。
-    const rvInputs = updatedVolRows
-      .filter((row) => row.vol_scale_known === 1 || row.bar_close_ms === barCloseMs)
-      .map((row) => row.bar_ret);
-    const volScale = computeCausalVolScale(
-      rvInputs,
-      this.deps.wideConfig.targetAnnVol,
-      this.deps.wideConfig.minVolScale,
-      this.deps.wideConfig.volLookbackBars,
-    );
-    // 记录本根计算出的、将用于下一根 bar 的缩放（S_t），并标记为已知。
-    this.deps.wideLedger.recordVolScale(barCloseMs, this.deps.portfolioId, volScale);
+    let volScale: number;
+    if (appliedScale === null || !(appliedScale > 0)) {
+      volScale = lastKnownScale !== null && lastKnownScale > 0 ? lastKnownScale : 1;
+      if (volBar.reason === 'OK') {
+        this.log('[wide-runner][WARN] 紧邻上一根 vol 缩放未知，跳过本根 vol 样本（fail-closed）');
+      }
+    } else {
+      const unscaled = unscaleVolBarReturn({
+        appliedScale,
+        rawBarRet: volBar.barRet,
+        maxAbsReturn: MAX_SINGLE_BAR_RETURN,
+      });
+      if (unscaled.rejected) {
+        // 不能把 0 写进 rv：那会低估波动、反向放大敞口。整根跳过，持有上次已知缩放。
+        volScale = lastKnownScale !== null && lastKnownScale > 0 ? lastKnownScale : 1;
+        if (volBar.reason === 'OK') {
+          this.log('[wide-runner][WARN] vol_state 还原后收益非有限或超限，跳过本根样本（不写 0）');
+        }
+      } else {
+        // 用「上一根真实生效缩放」还原本根收益，再把它与下一根生效缩放一次原子写入。
+        // 只喂已知缩放的历史行 + 当前行；旧行（vol_scale_known=0）的 bar_ret 已缩放，不得混入。
+        volScale = computeCausalVolScale(
+          [...knownVolRows.map((row) => row.bar_ret), unscaled.unscaledBarRet],
+          this.deps.wideConfig.targetAnnVol,
+          this.deps.wideConfig.minVolScale,
+          this.deps.wideConfig.volLookbackBars,
+        );
+        this.deps.wideLedger.recordVolBar(
+          barCloseMs,
+          this.deps.portfolioId,
+          equityUsd,
+          unscaled.unscaledBarRet,
+          volScale,
+          nowMs,
+        );
+      }
+    }
 
     // 3. 三道宽池风控红线评估
     const dayRow = this.deps.riskLedger.ensureDay(nowMs, equityUsd);

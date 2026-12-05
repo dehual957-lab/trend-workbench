@@ -58,6 +58,7 @@ import { recoverPendingWideOrders } from './execution/wide-recovery.ts';
 import { NetRebalancer } from './execution/net-rebalancer.ts';
 import { WideEmergencyFlattener } from './execution/wide-emergency.ts';
 import { WidePortfolioRunner } from './execution/wide-runner.ts';
+import { PeriodicGuard } from './execution/periodic-guard.ts';
 import { WidePortfolioLedger } from './db/wide-ledger.ts';
 import { WideUniverseScanner } from './scanner/wide-universe.ts';
 import { applyProtectiveStopUpdate, ratchetTrailingStop } from './execution/trailing-stop.ts';
@@ -3455,17 +3456,26 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     roundTripCostBps: config.live.counterfactual.roundTripCostBps,
   });
 
+  // 2026-12-05 实盘故障修复：两个 60s 周期任务都必须单飞。
+  // 链路抖动时一次对账可因 10s 超时 × 重试远超 60s，setInterval 会把下一轮叠上来形成雪崩；
+  // 熔断巡检与对账也会互相抢带宽。重叠轮次直接跳过，不做排队。
+  const riskTickGuard = new PeriodicGuard('宽池熔断巡检', log);
+  const reconcileTickGuard = new PeriodicGuard('周期对账', log);
+
   const reconcileTimer = setInterval(() => {
     void (async () => {
       // 宽池：先在锁外做 22% 熔断检测与 risk_generation 同步抢占，保证 +4min 错峰延迟或
       // 批次执行期间也能立即作废在途普通调仓；真正全平仍在对账锁内串行执行。
       if (isWide && wideRunner) {
-        try {
-          await wideRunner.evaluatePeriodicSafety(Date.now(), { processFlattenJobs: false });
-        } catch (error) {
-          log(`[reconcile] 锁外宽池熔断检测异常: ${(error as Error).message}`);
-        }
+        await riskTickGuard.run(async () => {
+          try {
+            await wideRunner.evaluatePeriodicSafety(Date.now(), { processFlattenJobs: false });
+          } catch (error) {
+            log(`[reconcile] 锁外宽池熔断检测异常: ${(error as Error).message}`);
+          }
+        });
       }
+      await reconcileTickGuard.run(async () => {
       await operationLock.run(async () => {
       state.setPhase('RECONCILING');
       try {
@@ -3503,6 +3513,7 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
         state.markIdle();
         state.touchLoop();
       }
+      });
       });
     })();
   }, config.live.reconcileIntervalMs);

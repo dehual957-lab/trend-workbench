@@ -36,6 +36,13 @@ const CONFIGURED_SYMBOL_TTL_MS = 6 * 3_600_000;
 const MAX_SINGLE_BAR_RETURN = 0.35;
 
 /**
+ * 22% 熔断巡检连续读账户失败达到该次数时升级告警。
+ * 2026-12-05 实盘：链路间歇 stall 期间该巡检连续失败 23 次，此前只打日志，
+ * 导致「熔断与日亏闸门实际未评估」这件事无人知晓。到阈值告警一次，恢复时记录。
+ */
+export const RISK_READ_FAILURE_ALERT_THRESHOLD = 3;
+
+/**
  * P0-F：计算单根 4h 组合收益率。
  *
  * 只有「紧邻上一根」且「未超出入金/规格变更阈值」时才返回真实收益；
@@ -163,6 +170,8 @@ export class WidePortfolioRunner {
   private readonly funding: WideFundingSynchronizer;
   private previousLegAWeights: Record<string, number> = {};
   private previousLegBWeights: Record<string, number> = {};
+  /** 22% 熔断巡检连续读账户失败计数（成功即清零）。 */
+  private consecutiveRiskReadFailures = 0;
 
   constructor(deps: WideRunnerDeps) {
     this.deps = deps;
@@ -343,6 +352,7 @@ export class WidePortfolioRunner {
 
     try {
       const account = await this.deps.broker.getAccount();
+      this.noteRiskReadRecovered();
       const equityUsd = this.resolveMtmEquityUsd(account);
       const dayRow = this.deps.riskLedger.ensureDay(nowMs, equityUsd);
       const verdict = evaluateWidePortfolioRisk({
@@ -379,10 +389,38 @@ export class WidePortfolioRunner {
         };
       }
     } catch (error) {
-      this.log(`[wide-runner] 周期 MTM 熔断检查读取账户失败: ${(error as Error).message}`);
+      await this.noteRiskReadFailure(error as Error);
     }
 
     return { emergencyTriggered: false, flattenProcessed: 0, flattenRetrying: 0 };
+  }
+
+  /** 读账户成功后清零连续失败；此前越过告警阈值时补一条恢复日志。 */
+  private noteRiskReadRecovered(): void {
+    if (this.consecutiveRiskReadFailures >= RISK_READ_FAILURE_ALERT_THRESHOLD) {
+      this.log(
+        `[wide-runner] 22% 熔断巡检恢复：连续 ${this.consecutiveRiskReadFailures} 次读账户失败后已恢复`,
+      );
+    }
+    this.consecutiveRiskReadFailures = 0;
+  }
+
+  /** 读账户失败累加；首次达到阈值发一次 CRITICAL，避免巡检失明被静默吞掉。 */
+  private async noteRiskReadFailure(error: Error): Promise<void> {
+    this.consecutiveRiskReadFailures += 1;
+    const streak = this.consecutiveRiskReadFailures;
+    this.log(`[wide-runner] 周期 MTM 熔断检查读取账户失败（连续 ${streak} 次）: ${error.message}`);
+    if (streak !== RISK_READ_FAILURE_ALERT_THRESHOLD) return;
+    try {
+      await this.alert(
+        'CRITICAL',
+        '宽池 22% 熔断巡检连续读账户失败',
+        `连续 ${streak} 次读取账户失败，期间 22% 硬熔断与 5% 日亏闸门均未评估；` +
+          `交易所侧 25% STOP_MARKET 仍在保护。最近错误: ${error.message}`,
+      );
+    } catch (alertError) {
+      this.log(`[wide-runner] 熔断巡检告警发送失败: ${(alertError as Error).message}`);
+    }
   }
 
   /** 在对账锁内推进持久化全平队列（锁外只做抢占，真正平仓必须串行执行）。 */

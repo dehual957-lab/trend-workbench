@@ -285,6 +285,11 @@ test('C2-full 混沌：真实 60s WS 断流长跑（1 次，默认阈值不打�
   const dir = workdir('c2-full');
   const dbPath = path.join(dir, 'ledger.sqlite');
   const configPath = singleSymbolConfig(dir);
+  // 2026-12-05：对账从 1000ms 提到 3000ms。1s 节拍下每个周期都要打
+  // openOrders(weight 40) + openAlgoOrders(40)，约 26s 就会把本地权重限流 2100 打满，
+  // guard 会先进 REST-HALT，导致「WS 断流」这一跳的 HEALTHY→HALT 日志不再产生，
+  // 测试变成依赖时序的偶发失败。3s 节拍（≈1820/分钟）仍远低于硬顶，且不影响本用例
+  // 要验证的东西：默认 60s 阈值、且检测不早于 55s。
   const env = daemonEnv({
     configPath,
     baseUrl: mock.baseUrl,
@@ -293,7 +298,7 @@ test('C2-full 混沌：真实 60s WS 断流长跑（1 次，默认阈值不打�
     logDir: path.join(dir, 'logs'),
     scanOnStartMs: 65_000,
     httpTimeoutMs: 5000,
-    extra: { TRADE_ENGINE_RECONCILE_MS: '1000' },
+    extra: { TRADE_ENGINE_RECONCILE_MS: '3000' },
   });
   ws.startFrames(500, () => klineFrame('ETHUSDT', Date.now() - 3_600_000, false));
   const daemon = spawnDaemon({ engineRoot: ENGINE_ROOT, env });

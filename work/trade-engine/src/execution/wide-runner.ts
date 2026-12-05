@@ -803,6 +803,24 @@ export class WidePortfolioRunner {
       this.persistLegWeights(barCloseMs, this.clock());
     }
 
+    // 10. 决策依据落库：无论本轮是否被执行，都记录当时的分数与理由。
+    // 这是审计能力而非交易逻辑 —— 失败只告警，绝不阻断调仓。
+    try {
+      const written = this.deps.wideLedger.recordSignalSnapshot(
+        barCloseMs,
+        this.deps.portfolioId,
+        stepResult.signalSnapshot,
+        { nowMs: this.clock() },
+      );
+      if (written > 0) {
+        this.log(
+          `[wide-runner] 信号快照 ${written} 条已落库 bar=${new Date(barCloseMs).toISOString()}`,
+        );
+      }
+    } catch (error) {
+      this.log(`[wide-runner][WARN] 信号快照落库失败（不影响交易）: ${String(error)}`);
+    }
+
     await this.deps.onExchangeRefresh?.();
 
     const detail =

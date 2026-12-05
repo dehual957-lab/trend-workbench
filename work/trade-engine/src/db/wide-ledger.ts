@@ -127,6 +127,39 @@ export interface PortfolioVolStateRow {
   created_at_ms: number;
 }
 
+/** 信号快照保留根数（12h 一根 → 540 根 ≈ 270 天）。 */
+export const SIGNAL_SNAPSHOT_RETENTION_BARS = 540;
+
+/** 写入一轮信号快照的最小字段集；`WideSignalSnapshotRow` 结构上与之兼容。 */
+export interface SignalSnapshotInput {
+  symbol: string;
+  score: number | null;
+  tstat: number | null;
+  emaCross: number | null;
+  donchPos: number | null;
+  side: number;
+  eligible: boolean;
+  selected: boolean;
+  weight: number;
+  reason: string;
+}
+
+export interface SignalSnapshotDbRow {
+  portfolio_id: string;
+  bar_close_ms: number;
+  symbol: string;
+  score: number | null;
+  tstat: number | null;
+  ema_cross: number | null;
+  donch_pos: number | null;
+  side: number;
+  eligible: number;
+  selected: number;
+  weight: number;
+  reason: string;
+  created_at_ms: number;
+}
+
 export interface ApplyFillEventInput {
   portfolioId: string;
   batchId?: string | null;
@@ -773,6 +806,102 @@ recordVolBar(
          vol_scale_known = 1,
          created_at_ms = excluded.created_at_ms`,
       [barCloseMs, portfolioId, equityUsd, barRet, appliedVolScale, nowMs],
+    );
+  }
+
+  /**
+   * 落盘一轮调仓的完整信号快照（v15）。
+   *
+   * 与 recordVolBar 一样按 (portfolio_id, bar_close_ms) 幂等覆盖：同一根 bar
+   * 若因熔断抢占而重跑，后来的结果覆盖先前，不会留下两套互相矛盾的依据。
+   * 保留策略按「最近 N 根调仓 bar」裁剪，避免无限增长。
+   */
+  recordSignalSnapshot(
+    barCloseMs: number,
+    portfolioId: string,
+    rows: readonly SignalSnapshotInput[],
+    options: { nowMs?: number; retentionBars?: number } = {},
+  ): number {
+    if (!Number.isFinite(barCloseMs) || rows.length === 0) return 0;
+    const nowMs = options.nowMs ?? Date.now();
+    const retentionBars = Math.max(1, Math.trunc(options.retentionBars ?? SIGNAL_SNAPSHOT_RETENTION_BARS));
+    let written = 0;
+    this.db.transaction(() => {
+      for (const row of rows) {
+        this.db.run(
+          `INSERT INTO wide_signal_snapshots
+            (portfolio_id, bar_close_ms, symbol, score, tstat, ema_cross, donch_pos,
+             side, eligible, selected, weight, reason, created_at_ms)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(portfolio_id, bar_close_ms, symbol) DO UPDATE SET
+             score = excluded.score,
+             tstat = excluded.tstat,
+             ema_cross = excluded.ema_cross,
+             donch_pos = excluded.donch_pos,
+             side = excluded.side,
+             eligible = excluded.eligible,
+             selected = excluded.selected,
+             weight = excluded.weight,
+             reason = excluded.reason,
+             created_at_ms = excluded.created_at_ms`,
+          [
+            portfolioId,
+            barCloseMs,
+            row.symbol,
+            row.score,
+            row.tstat,
+            row.emaCross,
+            row.donchPos,
+            row.side,
+            row.eligible ? 1 : 0,
+            row.selected ? 1 : 0,
+            row.weight,
+            row.reason,
+            nowMs,
+          ],
+        );
+        written += 1;
+      }
+      this.db.run(
+        `DELETE FROM wide_signal_snapshots
+          WHERE portfolio_id = ?
+            AND bar_close_ms < (
+              SELECT MIN(bar_close_ms) FROM (
+                SELECT DISTINCT bar_close_ms FROM wide_signal_snapshots
+                 WHERE portfolio_id = ?
+                 ORDER BY bar_close_ms DESC
+                 LIMIT ?
+              )
+            )`,
+        [portfolioId, portfolioId, retentionBars],
+      );
+    });
+    return written;
+  }
+
+  /** 最近若干轮的 bar 时间戳（新→旧），供审计工具定位。 */
+  listRecentSignalBars(portfolioId: string, limit = 5): number[] {
+    const bounded = Math.max(1, Math.trunc(limit));
+    return this.db
+      .all<{ bar_close_ms: number }>(
+        `SELECT DISTINCT bar_close_ms FROM wide_signal_snapshots
+          WHERE portfolio_id = ?
+          ORDER BY bar_close_ms DESC
+          LIMIT ?`,
+        [portfolioId, bounded],
+      )
+      .map((row) => row.bar_close_ms);
+  }
+
+  /** 某一轮的全部信号明细，按「入选优先、|score| 降序」排序。 */
+  listSignalSnapshot(portfolioId: string, barCloseMs: number): SignalSnapshotDbRow[] {
+    return this.db.all<SignalSnapshotDbRow>(
+      `SELECT portfolio_id, bar_close_ms, symbol, score, tstat, ema_cross, donch_pos,
+              side, eligible, selected, weight, reason, created_at_ms
+         FROM wide_signal_snapshots
+        WHERE portfolio_id = ? AND bar_close_ms = ?
+        ORDER BY selected DESC, ABS(COALESCE(score, 0)) DESC, symbol ASC`,
+      [portfolioId, barCloseMs],
     );
   }
 

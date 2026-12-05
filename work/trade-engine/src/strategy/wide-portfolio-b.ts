@@ -88,6 +88,41 @@ export interface WidePortfolioStepResult {
   rebalanceLegB: boolean;
   eligibleCountA: number;
   eligibleCountB: number;
+  /** 本轮决策依据逐币明细；非 LegA 调仓轮为空数组。 */
+  signalSnapshot: WideSignalSnapshotRow[];
+}
+
+/** 决策原因：区分「信号不够」「信号够但被槽位挤掉」「被波动率剔除」。 */
+export type WideSignalReason =
+  | 'no_score'
+  | 'not_eligible'
+  | 'vol_excluded'
+  | 'held'
+  | 'held_slot_limit'
+  | 'flip'
+  | 'exit_decay'
+  | 'entry'
+  | 'entry_slot_limit'
+  | 'below_threshold';
+
+export interface WideSignalSnapshotRow {
+  symbol: string;
+  score: number | null;
+  tstat: number | null;
+  emaCross: number | null;
+  donchPos: number | null;
+  /** 决策方向：+1 多 / -1 空 / 0 无方向。 */
+  side: 1 | -1 | 0;
+  /** 通过基础资格（成交量/上市时长/排名）。 */
+  eligible: boolean;
+  /** 最终目标组合是否包含它。 */
+  selected: boolean;
+  /**
+   * 策略原始目标权重，**未经** volScale、总敞口缩放与退市剔除。
+   * 想知道实际下单量请看 position_events / execution_orders；这里回答的是「策略想要多少」。
+   */
+  weight: number;
+  reason: WideSignalReason;
 }
 
 export interface CurrentNetPosition {
@@ -660,6 +695,81 @@ function combineWeights(
   return out;
 }
 
+/**
+ * 把本轮决策依据展开成逐币明细，供落库审计。
+ *
+ * side 与 selected 刻意分开：
+ *   - side=0, selected=false            → 信号没到位（below_threshold）
+ *   - side=±1, selected=false, slot_limit → 信号够，但被 16 槽挤掉
+ *   - side=±1, selected=true            → 真正进了目标组合
+ * 三者混在一起就无法解释「为什么池子里有它却没开」。
+ */
+function buildSignalSnapshot(
+  symbols: readonly string[],
+  derived: ReadonlyMap<string, DerivedSymbolSeries>,
+  index: number,
+  baseEligibility: readonly boolean[],
+  eligibilityA: readonly boolean[],
+  previousWeights: Readonly<Record<string, number>>,
+  legAWeights: Readonly<Record<string, number>>,
+  params: WidePortfolioParams,
+): WideSignalSnapshotRow[] {
+  const rows: WideSignalSnapshotRow[] = [];
+  for (let i = 0; i < symbols.length; i += 1) {
+    const symbol = symbols[i]!;
+    const item = derived.get(symbol)!;
+    const tstat = finite(item.tstat[index]!);
+    const emaCross = finite(item.emaCross[index]!);
+    const donchPos = finite(item.donchPos[index]!);
+    const score = tstat !== null && emaCross !== null && donchPos !== null ? (tstat + emaCross + donchPos) / 3 : null;
+
+    const weight = finite(legAWeights[symbol]) ?? 0;
+    const selected = Math.abs(weight) > EPSILON;
+    const prevWeight = finite(previousWeights[symbol]) ?? 0;
+    const prevSide: 1 | -1 | 0 = Math.abs(prevWeight) > EPSILON ? (prevWeight > 0 ? 1 : -1) : 0;
+
+    let side: 1 | -1 | 0 = 0;
+    if (score !== null) {
+      if (selected) side = weight > 0 ? 1 : -1;
+      else if (score >= params.legAEntryThreshold) side = 1;
+      else if (score <= -params.legAEntryThreshold) side = -1;
+    }
+
+    let reason: WideSignalReason;
+    if (score === null) {
+      reason = 'no_score';
+    } else if (baseEligibility[i] !== true) {
+      reason = 'not_eligible';
+    } else if (eligibilityA[i] !== true) {
+      reason = 'vol_excluded';
+    } else if (prevSide !== 0 && prevSide * score >= params.legAExitThreshold) {
+      reason = selected ? 'held' : 'held_slot_limit';
+    } else if (prevSide !== 0 && side !== 0 && side !== prevSide) {
+      reason = 'flip';
+    } else if (prevSide !== 0) {
+      reason = 'exit_decay';
+    } else if (Math.abs(score) >= params.legAEntryThreshold) {
+      reason = selected ? 'entry' : 'entry_slot_limit';
+    } else {
+      reason = 'below_threshold';
+    }
+
+    rows.push({
+      symbol,
+      score,
+      tstat,
+      emaCross,
+      donchPos,
+      side,
+      eligible: eligibilityA[i] === true,
+      selected,
+      weight,
+      reason,
+    });
+  }
+  return rows;
+}
+
 export function computeWidePortfolioStep(input: WidePortfolioStepInput): WidePortfolioStepResult {
   const params: WidePortfolioParams = { ...DEFAULT_WIDE_PORTFOLIO_PARAMS, ...input.params };
   const series = resolveSeries(input);
@@ -735,6 +845,18 @@ export function computeWidePortfolioStep(input: WidePortfolioStepInput): WidePor
     rebalanceLegB,
     eligibleCountA: eligibilityA.filter(Boolean).length,
     eligibleCountB: eligibilityB.filter(Boolean).length,
+    signalSnapshot: rebalanceLegA
+      ? buildSignalSnapshot(
+          symbols,
+          derived,
+          index,
+          baseEligibility,
+          eligibilityA,
+          input.previousLegAWeights ?? {},
+          legAWeights,
+          params,
+        )
+      : [],
   };
 }
 

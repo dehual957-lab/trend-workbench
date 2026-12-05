@@ -185,3 +185,103 @@ test('computeNetRebalanceDeltas 保留平仓、过滤小额漂移并识别反向
   assert.equal(deltas[1]?.action, 'FLIP');
   assert.equal(deltas[1]?.targetQty, 0.5);
 });
+test('信号快照与目标权重严格一致：入选集合 = legA 权重键，方向 = 权重符号', () => {
+  let checkedSteps = 0;
+  let sawEntry = false;
+  let sawReject = false;
+  let sawSlotLimit = false;
+
+  for (const segment of fixture.segments) {
+    let previousLegAWeights: Record<string, number> = { ...segment.initialLegAWeights };
+    let previousLegBWeights: Record<string, number> = { ...segment.initialLegBWeights };
+    const params =
+      segment.legBKPerSide && segment.legBKPerSide !== 5
+        ? { legBKPerSide: segment.legBKPerSide, legBBufferRank: segment.legBKPerSide * 3 }
+        : undefined;
+
+    for (const step of segment.steps) {
+      const result = computeWidePortfolioStep({
+        symbols: segment.symbols,
+        barIndex: step.barIndex,
+        close: segment.close,
+        high: segment.high,
+        low: segment.low,
+        qv30d: segment.qv30d,
+        isLast: segment.isLast,
+        ageBars: segment.ageBars,
+        volRank: segment.volRank,
+        previousLegAWeights,
+        previousLegBWeights,
+        rebalanceLegA: true,
+        rebalanceLegB: step.rebalanceLegB,
+        params,
+      });
+
+      const snapshot = result.signalSnapshot;
+      assert.equal(
+        snapshot.length,
+        segment.symbols.length,
+        `${segment.name} bar ${step.barIndex}：每个候选币都必须有一条决策记录`,
+      );
+
+      // 入选集合必须与 legA 目标权重完全一致 —— 否则快照就是假的审计证据
+      const selectedFromSnapshot = snapshot
+        .filter((row) => row.selected)
+        .map((row) => row.symbol)
+        .sort();
+      assert.deepEqual(
+        selectedFromSnapshot,
+        Object.keys(result.legAWeights).sort(),
+        `${segment.name} bar ${step.barIndex}：快照入选集合与权重键不一致`,
+      );
+
+      for (const row of snapshot) {
+        if (row.selected) {
+          assert.ok(Math.abs(row.weight) > 0, `${row.symbol} 标为入选但权重为 0`);
+          assert.equal(
+            row.side,
+            row.weight > 0 ? 1 : -1,
+            `${row.symbol} 方向与权重符号不一致（side=${row.side}, weight=${row.weight}）`,
+          );
+        } else {
+          assert.equal(row.weight, 0, `${row.symbol} 未入选却带有权重 ${row.weight}`);
+        }
+        if (row.reason === 'entry') sawEntry = true;
+        if (row.reason === 'entry_slot_limit') sawSlotLimit = true;
+        if (row.reason === 'below_threshold' || row.reason === 'not_eligible' || row.reason === 'vol_excluded') {
+          sawReject = true;
+        }
+      }
+
+      previousLegAWeights = result.legAWeights;
+      previousLegBWeights = result.legBWeights;
+      checkedSteps += 1;
+    }
+  }
+
+  assert.ok(checkedSteps >= 30, `夹具步数不足：${checkedSteps}`);
+  assert.ok(sawEntry, '夹具必须覆盖至少一笔真实入场');
+  assert.ok(sawReject, '夹具必须覆盖至少一次未达标拒绝');
+  // >24 槽溢出那段应出现「信号够但被挤掉」，否则 side/selected 分离无意义
+  assert.ok(sawSlotLimit, '缺少 entry_slot_limit 样本');
+});
+
+test('非 LegA 调仓轮不产出信号快照', () => {
+  const segment = fixture.segments[0]!;
+  const result = computeWidePortfolioStep({
+    symbols: segment.symbols,
+    barIndex: segment.steps[0]!.barIndex,
+    close: segment.close,
+    high: segment.high,
+    low: segment.low,
+    qv30d: segment.qv30d,
+    isLast: segment.isLast,
+    ageBars: segment.ageBars,
+    volRank: segment.volRank,
+    previousLegAWeights: segment.initialLegAWeights,
+    previousLegBWeights: segment.initialLegBWeights,
+    rebalanceLegA: false,
+    rebalanceLegB: false,
+  });
+  assert.deepEqual(result.signalSnapshot, []);
+});

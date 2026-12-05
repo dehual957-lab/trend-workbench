@@ -4,6 +4,8 @@
  * 子命令：
  *   --metrics [--hours 72] [--json]   读取本地账本，验收四项硬指标
  *                                     （裸仓 >5s=0 / 未处理 -4120·-2019=0 / 滑点中位数 ≤12bps / 有完成批次）
+ *   --signals [--bars 1] [--top 30]   打印最近若干轮调仓的信号快照（v15）：
+ *                                     每个币的 score、三子信号、方向、是否入选以及原因
  *   --universe [--top 120]            只读拉取全市场合约与 24h 行情，打印动态候选池规模
  *   --algo-drill [--symbol ETHUSDT] [--yes]
  *                                     测试网真实参数矩阵探针：
@@ -15,6 +17,7 @@
 import { loadConfig, PRODUCTION_HOST } from '../src/config.ts';
 import { openDatabase } from '../src/db/client.ts';
 import { migrate } from '../src/db/migrations.ts';
+import { WidePortfolioLedger } from '../src/db/wide-ledger.ts';
 import { BinanceFuturesBroker } from '../src/brokers/binance-futures.ts';
 import { computeWideStage1Metrics } from '../src/acceptance/wide-stage1-metrics.ts';
 import { probeWideAlgoProtocol } from '../src/acceptance/wide-algo-probe.ts';
@@ -22,9 +25,10 @@ import { probeWideAlgoProtocol } from '../src/acceptance/wide-algo-probe.ts';
 const log = (line: string) => console.log(`${new Date().toISOString()} ${line}`);
 
 interface Args {
-  command: 'metrics' | 'universe' | 'algo-drill';
+  command: 'metrics' | 'universe' | 'signals' | 'algo-drill';
   hours: number;
   top: number;
+  bars: number;
   symbol: string;
   json: boolean;
   yes: boolean;
@@ -34,7 +38,8 @@ function parseArgs(argv: string[]): Args {
   const args: Args = {
     command: 'metrics',
     hours: 72,
-    top: 120,
+    top: 30,
+    bars: 1,
     symbol: 'ETHUSDT',
     json: false,
     yes: false,
@@ -42,12 +47,15 @@ function parseArgs(argv: string[]): Args {
   const first = argv.find((token) => token.startsWith('--'));
   if (first) {
     const name = first.replace(/^--/, '');
-    if (name === 'metrics' || name === 'universe' || name === 'algo-drill') args.command = name;
+    if (name === 'metrics' || name === 'universe' || name === 'signals' || name === 'algo-drill') {
+      args.command = name;
+    }
   }
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index]!;
     if (token === '--hours') args.hours = Number(argv[++index] ?? '72');
-    else if (token === '--top') args.top = Number(argv[++index] ?? '120');
+    else if (token === '--top') args.top = Number(argv[++index] ?? '30');
+    else if (token === '--bars') args.bars = Number(argv[++index] ?? '1');
     else if (token === '--symbol') args.symbol = (argv[++index] ?? 'ETHUSDT').toUpperCase();
     else if (token === '--json') args.json = true;
     else if (token === '--yes') args.yes = true;
@@ -147,6 +155,54 @@ async function runMetrics(args: Args): Promise<number> {
   return 0;
 }
 
+async function runSignals(args: Args): Promise<number> {
+  // 纯本地账本读取，不需要交易所连接或 API Key。
+  const config = loadConfig();
+  const portfolioId = config.live.configVersion;
+  const db = openDatabase({ filePath: config.dbPath });
+  migrate(db, { nowMs: Date.now() });
+  const ledger = new WidePortfolioLedger(db);
+  const bars = ledger.listRecentSignalBars(portfolioId, Math.max(1, args.bars));
+  if (bars.length === 0) {
+    db.close();
+    console.error(`[signals] 组合 ${portfolioId} 尚无信号快照（v15 起才会记录）。`);
+    return 1;
+  }
+
+  const fmt = (value: number | null, digits = 2) =>
+    value === null || !Number.isFinite(value) ? '-' : value.toFixed(digits);
+
+  for (const barCloseMs of bars) {
+    const rows = ledger.listSignalSnapshot(portfolioId, barCloseMs);
+    const selected = rows.filter((row) => row.selected === 1);
+    const longs = selected.filter((row) => row.side > 0).length;
+    const shorts = selected.filter((row) => row.side < 0).length;
+    const reasons = new Map<string, number>();
+    for (const row of rows) reasons.set(row.reason, (reasons.get(row.reason) ?? 0) + 1);
+    const reasonText = [...reasons.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([reason, count]) => `${reason}=${count}`)
+      .join(' ');
+
+    console.log(`\n===== 信号快照 ${new Date(barCloseMs).toISOString()} =====`);
+    console.log(`组合: ${portfolioId}  评估 ${rows.length} 币  入选 ${selected.length}（多 ${longs} / 空 ${shorts}）`);
+    console.log(`原因: ${reasonText}`);
+    console.log('');
+    console.log('  #  SYMBOL        SCORE  TSTAT   EMA   DONCH  SIDE SEL  WEIGHT   REASON');
+    for (const [index, row] of rows.slice(0, Math.max(1, args.top)).entries()) {
+      const side = row.side > 0 ? '+1' : row.side < 0 ? '-1' : ' 0';
+      console.log(
+        `  ${String(index + 1).padStart(2)}  ${row.symbol.padEnd(12)} ` +
+          `${fmt(row.score).padStart(6)} ${fmt(row.tstat, 1).padStart(6)} ${fmt(row.ema_cross, 1).padStart(5)} ` +
+          `${fmt(row.donch_pos, 1).padStart(6)}  ${side.padStart(3)}  ${row.selected ? ' Y' : ' n'}  ` +
+          `${row.weight.toFixed(4).padStart(6)}   ${row.reason}`,
+      );
+    }
+  }
+  db.close();
+  return 0;
+}
+
 async function runUniverse(args: Args): Promise<number> {
   const { broker } = setupBroker();
   if (!broker.getAllSymbolFilters || !broker.get24hrTickers) {
@@ -210,6 +266,7 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   let code = 1;
   if (args.command === 'metrics') code = await runMetrics(args);
+  else if (args.command === 'signals') code = await runSignals(args);
   else if (args.command === 'universe') code = await runUniverse(args);
   else code = await runAlgoDrill(args);
   process.exitCode = code;

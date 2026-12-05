@@ -12,7 +12,7 @@
  */
 import type { Db } from './client.ts';
 
-export const SCHEMA_VERSION = 14;
+export const SCHEMA_VERSION = 15;
 
 export const CORE_TABLES = [
   'ai_decisions',
@@ -30,6 +30,7 @@ export const CORE_TABLES = [
   'execution_orders',
   'emergency_flatten_jobs',
   'portfolio_vol_state',
+  'wide_signal_snapshots',
 ] as const;
 
 export const AUDIT_TABLES = [
@@ -581,6 +582,43 @@ CREATE INDEX IF NOT EXISTS idx_portfolio_vol_state_recent
   ON portfolio_vol_state (portfolio_id, bar_close_ms DESC);
 `;
 
+/**
+ * v15：每轮调仓的完整信号快照。
+ *
+ * 在此之前，`score` 只存在于内存里，算完就丢 —— 事后无法回答「这单为什么开」，
+ * 只能重跑整条信号链，而历史 bar 未必还原得一样。该表把决策依据固化下来：
+ *
+ * - side：决策方向（+1 多 / -1 空 / 0 无方向）
+ * - selected：本轮的最终目标组合是否包含它
+ * - reason：为什么是这个结论（entry / held / exit_decay / vol_excluded / slot_limit ...）
+ *
+ * side 与 selected 分离是关键：能区分「信号不够」（side=0）和
+ * 「信号够但被 16 槽挤掉」（side=±1, selected=0, reason=entry_slot_limit）。
+ */
+export const SCHEMA_V15_SQL = `
+CREATE TABLE IF NOT EXISTS wide_signal_snapshots (
+  portfolio_id TEXT NOT NULL,
+  bar_close_ms INTEGER NOT NULL,
+  symbol TEXT NOT NULL,
+  score REAL,
+  tstat REAL,
+  ema_cross REAL,
+  donch_pos REAL,
+  side INTEGER NOT NULL DEFAULT 0,
+  eligible INTEGER NOT NULL DEFAULT 0,
+  selected INTEGER NOT NULL DEFAULT 0,
+  weight REAL NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (portfolio_id, bar_close_ms, symbol)
+);
+
+CREATE INDEX IF NOT EXISTS idx_wide_signal_snapshots_bar
+  ON wide_signal_snapshots (portfolio_id, bar_close_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_wide_signal_snapshots_symbol
+  ON wide_signal_snapshots (symbol, bar_close_ms DESC);
+`;
+
 function hasColumn(db: Db, table: string, column: string): boolean {
   return db.all<{ name: string }>(`PRAGMA table_info(${table})`).some((row) => row.name === column);
 }
@@ -648,6 +686,8 @@ export function migrate(db: Db, options: { nowMs?: number } = {}): MigrationRepo
     db.exec(SCHEMA_V9_SQL);
     db.exec(SCHEMA_V10_SQL);
     db.exec(SCHEMA_V11_SQL);
+    // v15：信号快照表（IF NOT EXISTS，对老库幂等补齐）
+    db.exec(SCHEMA_V15_SQL);
     addColumnIfMissing(db, 'ai_decisions', 'trace_id', 'trace_id TEXT');
     addColumnIfMissing(db, 'ai_decisions', 'plan_id', 'plan_id INTEGER');
     addColumnIfMissing(db, 'ai_decisions', 'plan_anchor_key', 'plan_anchor_key TEXT');

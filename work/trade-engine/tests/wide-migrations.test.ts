@@ -28,9 +28,10 @@ test('v12 建出 6 张宽池表并全部加入 CORE_TABLES', () => {
     'execution_orders',
     'emergency_flatten_jobs',
     'portfolio_vol_state',
+    'wide_signal_snapshots',
   ];
   assert.equal(currentVersion(db), SCHEMA_VERSION);
-  assert.equal(SCHEMA_VERSION, 14);
+  assert.equal(SCHEMA_VERSION, 15);
   for (const table of expected) {
     assert.ok((CORE_TABLES as readonly string[]).includes(table), `${table} 未加入 CORE_TABLES`);
     assert.ok(tableExists(db, table), `缺少 ${table}`);

@@ -217,7 +217,25 @@ export class WidePortfolioRunner {
     });
   }
 
-  private resolveEquityUsd(account: { totalEquityUsd: number; unrealizedPnlUsd: number }): number {
+  /**
+   * 真实 MTM 策略净值（严禁被 equityCapUsd 截顶）。
+   * 专供 rv_20d 波动率估算、峰值记录与 22% 硬熔断评估，杜绝盈利期削平正收益波动或锁死峰值导致熔断失明。
+   */
+  private resolveMtmEquityUsd(account: { totalEquityUsd: number; unrealizedPnlUsd: number }): number {
+    if (this.deps.liveConfig.equitySource === 'EXCHANGE') {
+      return account.totalEquityUsd;
+    }
+    const wideDelta = this.deps.wideLedger.getTotalRealizedDelta(this.deps.portfolioId);
+    return this.deps.liveConfig.accountEquityUsd + wideDelta + account.unrealizedPnlUsd;
+  }
+
+  /**
+   * 下单名义预算（受 equityCapUsd 硬封顶约束，仅用于目标仓位名义金额计算）。
+   */
+  private resolveSizingEquityUsd(
+    account: { totalEquityUsd: number; unrealizedPnlUsd: number },
+    mtmEquityUsd: number,
+  ): number {
     if (this.deps.liveConfig.equitySource === 'EXCHANGE') {
       return this.deps.riskLedger.effectiveEquityUsd(
         account.totalEquityUsd,
@@ -225,10 +243,8 @@ export class WidePortfolioRunner {
         this.deps.liveConfig.equityCapUsd,
       );
     }
-    const wideDelta = this.deps.wideLedger.getTotalRealizedDelta();
-    const raw = this.deps.liveConfig.accountEquityUsd + wideDelta + account.unrealizedPnlUsd;
     const cap = this.deps.liveConfig.equityCapUsd;
-    return cap !== null && cap > 0 ? Math.min(raw, cap) : raw;
+    return cap !== null && cap > 0 ? Math.min(mtmEquityUsd, cap) : mtmEquityUsd;
   }
 
   /**
@@ -327,7 +343,7 @@ export class WidePortfolioRunner {
 
     try {
       const account = await this.deps.broker.getAccount();
-      const equityUsd = this.resolveEquityUsd(account);
+      const equityUsd = this.resolveMtmEquityUsd(account);
       const dayRow = this.deps.riskLedger.ensureDay(nowMs, equityUsd);
       const verdict = evaluateWidePortfolioRisk({
         equityUsd,
@@ -405,9 +421,11 @@ export class WidePortfolioRunner {
 
     // 2. 拉取实时权益并记录 4h MTM 收益率（续算 rv_20d）
     // 每根 4h K 线先回填资金费，保证净值和 assertBaseline 含真实 funding。
+    // MTM 净值永不被 equityCapUsd 截顶，仅下单预算 sizingEquityUsd 受 cap 约束。
     await this.syncFunding(nowMs);
     const account = await this.deps.broker.getAccount();
-    const equityUsd = this.resolveEquityUsd(account);
+    const equityUsd = this.resolveMtmEquityUsd(account);
+    const sizingEquityUsd = this.resolveSizingEquityUsd(account, equityUsd);
     const recentVolRows = this.deps.wideLedger.getRecentVolReturns(
       this.deps.wideConfig.volLookbackBars,
       this.deps.portfolioId,
@@ -504,16 +522,18 @@ export class WidePortfolioRunner {
         detail: `manual_pause=${health.pause_reason ?? 'PAUSED'}`,
       };
     }
-    if (health.reconcileStatus !== 'CLEAN') {
-      return {
-        status: 'HALTED_DIRTY',
-        barOpenMs,
-        barCloseMs,
-        equityUsd,
-        volScale,
-        riskVerdict,
-        detail: 'reconcileStatus=DIRTY，禁止调仓',
-      };
+    // P0 修复（对账死锁的第二道闸）：DIRTY 不再硬停整个组合。
+    // 旧实现见非 CLEAN 直接 return HALTED_DIRTY，连减仓/平仓都不执行 ——
+    // 一次 dust 残差或外部改仓就能让 12 个仓位带着 25% 止损永久冻结。
+    // 现在降级为「只减仓/平仓」：禁止任何 OPEN / ADD / FLIP 开新腿，风险仍可下降。
+    const reconcileDirty = health.reconcileStatus !== 'CLEAN';
+    if (reconcileDirty) {
+      this.log('[wide-runner][WARN] reconcileStatus=DIRTY：本轮降级为只减仓/平仓，禁止新开仓与加仓');
+      await this.alert(
+        'WARN',
+        '宽池对账 DIRTY，降级为只减仓',
+        'reconcileStatus!=CLEAN，本轮仅允许 CLOSE / TRIM / FLIP 平旧腿，禁止开新腿',
+      );
     }
 
     // 4. 判定是否到 LegA 或 LegB 调仓整点
@@ -624,19 +644,21 @@ export class WidePortfolioRunner {
       batchId,
       barCloseMs,
       targetWeights: executableWeights,
-      equityUsd,
+      equityUsd: sizingEquityUsd,
       prices: snapshot.prices,
       filters: snapshot.filters,
       universeCount: snapshot.universeCount,
       freshnessRatio: snapshot.freshnessRatio,
-      allowNewEntries: riskVerdict.allowNewEntries,
+      allowNewEntries: riskVerdict.allowNewEntries && !reconcileDirty,
       skipDelay: options.skipDelay,
       maxConcurrentPositions: this.deps.liveConfig.maxConcurrentPositions,
       blockedAddSymbols,
     });
 
     // 9. 更新并持久化双腿权重快照（若被熔断抢占中止则不推进状态）
-    if (!batchResult.aborted) {
+    // DIRTY 降级轮只执行了减仓/平仓，并未真正到达目标权重，绝不能推进权重状态，
+    // 否则下一轮会误以为已在目标位而不再补齐。
+    if (!batchResult.aborted && !reconcileDirty) {
       this.previousLegAWeights = stepResult.legAWeights;
       this.previousLegBWeights = stepResult.legBWeights;
       this.persistLegWeights(barCloseMs, this.clock());
@@ -648,7 +670,8 @@ export class WidePortfolioRunner {
       `batch=${batchId} phase=${batchResult.phase} volScale=${volScale.toFixed(3)} ` +
       `planned=${batchResult.plannedOrders} executed=${batchResult.executedOrders} ` +
       `skipMin=${batchResult.skippedMinNotional} skipSpread=${batchResult.skippedSpread} ` +
-      `avgSlip=${batchResult.avgSlippageBps.toFixed(1)}bps`;
+      `avgSlip=${batchResult.avgSlippageBps.toFixed(1)}bps` +
+      (reconcileDirty ? ' mode=DIRTY_REDUCE_ONLY' : '');
     this.log(`[wide-runner] ${detail}`);
 
     return {

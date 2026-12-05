@@ -662,8 +662,9 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
     const account = await broker.getAccount();
     const equityCapUsd = config.live.equityCapUsd;
     const wallet = Number(account.walletBalanceUsd);
+    const widePortfolioId = config.live.configVersion ?? config.live.strategy;
     const configRealizedDelta =
-      isWide && wideLedger ? wideLedger.getTotalRealizedDelta() : riskLedger.cumulativeRealizedPnlUsd();
+      isWide && wideLedger ? wideLedger.getTotalRealizedDelta(widePortfolioId) : riskLedger.cumulativeRealizedPnlUsd();
     const boot = resolveBootStartEquity({
       equitySource: config.live.equitySource,
       accountEquityUsd: config.live.accountEquityUsd,

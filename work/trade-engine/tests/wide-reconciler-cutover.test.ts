@@ -540,7 +540,7 @@ test('F-09 LiveState 宽池看板快照：输出 widePortfolio 摘要与 25% 灾
 // V-2 / V-1：宽池对账必须核对「数量与止损覆盖」，并盯住 1× ISOLATED 不变量
 // ─────────────────────────────────────────────────────────────────────────────
 
-test('V-2 对账数量核对：有存活止损也不能跳过本地/交易所数量比对（半裸仓必须暴露）', async () => {
+test('V-2 对账数量核对：有存活止损也不能跳过数量比对，且必须就地收敛（不得永久 DIRTY）', async () => {
   const broker = makeStubBroker();
   const { db, wideLedger, reconciler } = setupWideReconciler(broker);
   try {
@@ -556,14 +556,58 @@ test('V-2 对账数量核对：有存活止损也不能跳过本地/交易所数
     wideLedger.markStopActive(PORTFOLIO_ID, 'SOLUSDT', 'LONG', 'algo-a', 'tw_ws_SOLUSDT_a', 75, NOW);
 
     const report = await reconciler.runCycle('periodic', {
-      positions: [makePos({ positionAmt: 8 })], // ADD 后本地 10、交易所仅 8
+      positions: [makePos({ positionAmt: 8 })], // 外部减仓：本地 10、交易所仅 8
       orders: [makeOrder({ clientOrderId: 'tw_ws_SOLUSDT_a', exchangeOrderId: 'algo-a', status: 'NEW', origQty: 10 })],
     });
 
-    assert.equal(report.clean, false, '数量不一致必须阻断 CLEAN');
+    const mismatch = report.issues.find((issue) => issue.kind === 'WIDE_QTY_MISMATCH');
+    assert.ok(mismatch, `应报告 WIDE_QTY_MISMATCH，实际 ${JSON.stringify(report.issues)}`);
+    // P0：必须真的收敛，而不是只标 blocking 然后永远 DIRTY
+    assert.equal(mismatch!.blocking, false, '已收敛的数量差异不得继续阻断');
+    assert.equal(wideLedger.getPosition(PORTFOLIO_ID, 'SOLUSDT', 'LONG')?.qty, 8, '本地必须收敛到交易所实盘 8');
+    const trimmed = wideLedger
+      .listPositionEvents(PORTFOLIO_ID)
+      .filter((event) => event.event_type === 'TRIM');
+    assert.equal(trimmed.length, 1, '差额必须落账为 TRIM');
+    assert.ok(Math.abs(trimmed[0]!.qty_delta - -2) < 1e-9);
+
+    // 下一轮同样快照必须 CLEAN —— 证明死锁已解除
+    const next = await reconciler.runCycle('periodic', {
+      positions: [makePos({ positionAmt: 8 })],
+      orders: [makeOrder({ clientOrderId: 'tw_ws_SOLUSDT_a', exchangeOrderId: 'algo-a', status: 'NEW', origQty: 10 })],
+    });
+    assert.equal(next.clean, true, `收敛后必须恢复 CLEAN，实际 ${JSON.stringify(next.issues)}`);
+  } finally {
+    db.close();
+  }
+});
+
+test('P0 对账收敛：交易所仓位多于本地（未知成交/外部加仓）必须补记 ADD 并恢复 CLEAN', async () => {
+  const broker = makeStubBroker();
+  const { db, wideLedger, reconciler } = setupWideReconciler(broker);
+  try {
+    wideLedger.applyFillEvent({
+      portfolioId: PORTFOLIO_ID,
+      symbol: 'SOLUSDT',
+      direction: 'LONG',
+      eventType: 'OPEN',
+      qtyDelta: 10,
+      price: 100,
+      createdAtMs: NOW,
+    });
+    wideLedger.markStopActive(PORTFOLIO_ID, 'SOLUSDT', 'LONG', 'algo-a', 'tw_ws_SOLUSDT_a', 75, NOW);
+
+    const report = await reconciler.runCycle('periodic', {
+      positions: [makePos({ positionAmt: 12 })],
+      orders: [makeOrder({ clientOrderId: 'tw_ws_SOLUSDT_a', exchangeOrderId: 'algo-a', status: 'NEW', origQty: 12 })],
+    });
+    const mismatch = report.issues.find((issue) => issue.kind === 'WIDE_QTY_MISMATCH');
+    assert.ok(mismatch);
+    assert.equal(mismatch!.blocking, false);
+    assert.equal(wideLedger.getPosition(PORTFOLIO_ID, 'SOLUSDT', 'LONG')?.qty, 12);
     assert.ok(
-      report.issues.some((issue) => issue.kind === 'WIDE_QTY_MISMATCH' && issue.blocking),
-      `应报告 WIDE_QTY_MISMATCH，实际 ${JSON.stringify(report.issues)}`,
+      wideLedger.listPositionEvents(PORTFOLIO_ID).some((event) => event.event_type === 'ADD'),
+      '多出的数量必须落账为 ADD',
     );
   } finally {
     db.close();

@@ -141,7 +141,8 @@ npm run stage1:wide -- --algo-drill --symbol ETHUSDT --yes  # 测试网参数矩
 - 日志：`journalctl -u tw-stage1-wide`
 - 自动验收：
   - `+6h`（2026-12-04 16:54 JST）：`data/stage1-snapshot-6h.json`
-  - `+72h`（2026-12-07 10:54 JST）：`data/stage1-report-72h.json`（`--metrics --hours 72 --json`）
+  - `+24h`（2026-12-05 10:54 JST / 北京时间 09:54，2026-12-04 用户拍板新增 24h 快速放行检查点）：`data/stage1-report-24h.json`（`--metrics --hours 24 --json`），配合本机 `12-05 10:00` 自动巡检；5 项硬指标全绿即可拍板进入阶段 2，任一项未达标自动续跑至 48h/72h
+  - `+72h`（2026-12-07 10:54 JST，保留兜底）：`data/stage1-report-72h.json`（`--metrics --hours 72 --json`）
 - 启动后重启验证：7 个持仓全部恢复、启动对账 `clean=true`、权益基线一致（initial=4999.98 / wallet=4999.48）。
 
 ### E. 实网踩到的三个问题与修复

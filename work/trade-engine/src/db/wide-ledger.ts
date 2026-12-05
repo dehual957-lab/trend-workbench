@@ -634,18 +634,30 @@ export class WidePortfolioLedger {
     });
   }
 
-  getTotalRealizedComponents(): RealizedDeltaComponents {
-    const row = this.db.get<{
-      realized_pnl_usd: number;
-      realized_fee_usd: number;
-      realized_funding_usd: number;
-    }>(
-      `SELECT
-         COALESCE(SUM(realized_pnl_usd), 0) AS realized_pnl_usd,
-         COALESCE(SUM(fee_usd), 0) AS realized_fee_usd,
-         COALESCE(SUM(funding_usd), 0) AS realized_funding_usd
-       FROM position_events`,
-    );
+  getTotalRealizedComponents(portfolioId?: string): RealizedDeltaComponents {
+    const sql = portfolioId
+      ? `SELECT
+           COALESCE(SUM(realized_pnl_usd), 0) AS realized_pnl_usd,
+           COALESCE(SUM(fee_usd), 0) AS realized_fee_usd,
+           COALESCE(SUM(funding_usd), 0) AS realized_funding_usd
+         FROM position_events
+         WHERE portfolio_id = ?`
+      : `SELECT
+           COALESCE(SUM(realized_pnl_usd), 0) AS realized_pnl_usd,
+           COALESCE(SUM(fee_usd), 0) AS realized_fee_usd,
+           COALESCE(SUM(funding_usd), 0) AS realized_funding_usd
+         FROM position_events`;
+    const row = portfolioId
+      ? this.db.get<{
+          realized_pnl_usd: number;
+          realized_fee_usd: number;
+          realized_funding_usd: number;
+        }>(sql, [portfolioId])
+      : this.db.get<{
+          realized_pnl_usd: number;
+          realized_fee_usd: number;
+          realized_funding_usd: number;
+        }>(sql);
     const realizedPnlUsd = Number(row?.realized_pnl_usd ?? 0);
     const realizedFeeUsd = Number(row?.realized_fee_usd ?? 0);
     const realizedFundingUsd = Number(row?.realized_funding_usd ?? 0);
@@ -657,8 +669,8 @@ export class WidePortfolioLedger {
     };
   }
 
-  getTotalRealizedDelta(): number {
-    return this.getTotalRealizedComponents().netUsd;
+  getTotalRealizedDelta(portfolioId?: string): number {
+    return this.getTotalRealizedComponents(portfolioId).netUsd;
   }
 
   enqueueFlattenJobs(jobs: readonly FlattenJobInput[], nowMs: number): number {

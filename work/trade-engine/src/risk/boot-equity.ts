@@ -33,7 +33,9 @@ export function resolveBootStartEquity(input: BootEquityInput): BootEquityResult
   const configRaw = Number(input.accountEquityUsd) + (input.configRealizedDeltaUsd ?? 0);
   const rawUsd = input.equitySource === 'CONFIG' ? configRaw : walletRaw;
   const cap = input.equityCapUsd;
-  const capped = cap !== null && cap !== undefined && cap > 0 && rawUsd > cap;
+  // CONFIG 口径已由 accountEquityUsd 隔离大钱包，绝不可再用 equityCapUsd 截顶已实现盈利，
+  // 否则盈利重启后峰值被拍扁回预算上限，导致 22% 组合硬熔断失明；EXCHANGE 口径仍保留现金垫封顶语义。
+  const capped = input.equitySource === 'EXCHANGE' && cap !== null && cap !== undefined && cap > 0 && rawUsd > cap;
   return {
     startEquityUsd: capped ? cap : rawUsd,
     rawUsd,

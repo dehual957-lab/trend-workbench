@@ -713,6 +713,37 @@ export class Reconciler {
       // 旧实现只要发现「有存活止损单」就 continue，永远不会发现 ADD 后新止损失败、
       // 未知成交、外部加仓造成的半裸仓——对账依然报 CLEAN。
       if (!hasInflight && Math.abs(exQty - localQty) > qtyTolerance) {
+        // P0 修复（对账永久死锁）：旧实现只 push blocking  issue、resolution 写「按交易所收敛」，
+        // 但全仓没有任何收敛实现 → 每一轮都复现同一 mismatch → reconcileStatus 永远 DIRTY，
+        // 而 wide-runner 见 DIRTY 连减仓都禁 → 12 仓带着 25% 止损被永久冻结到人工介入。
+        // 现在以交易所实盘为真源就地收敛本地账本：交易所少 → TRIM，交易所多 → ADD。
+        const qtyGap = exQty - localQty;
+        const convergePrice =
+          exPos.markPrice > 0 ? exPos.markPrice : (pos.avg_entry_price ?? exPos.entryPrice);
+        let converged = false;
+        let convergeError: string | null = null;
+        if (convergePrice > 0) {
+          try {
+            this.wideLedger.applyFillEvent({
+              portfolioId: pos.portfolio_id,
+              symbol: pos.symbol,
+              direction: pos.direction,
+              eventType: qtyGap > 0 ? 'ADD' : 'TRIM',
+              qtyDelta: qtyGap,
+              price: convergePrice,
+              notionalUsd: Math.abs(qtyGap) * convergePrice,
+              createdAtMs: this.clock(),
+            });
+            // 下游（止损覆盖 / 裸仓 CAT_STOP）必须用收敛后的数量与均价，不能用陈旧快照。
+            const refreshed = this.wideLedger.getPosition(pos.portfolio_id, pos.symbol, pos.direction);
+            if (refreshed) Object.assign(pos, refreshed);
+            converged = true;
+          } catch (error) {
+            convergeError = describeError(error);
+          }
+        } else {
+          convergeError = '无有效参考价（markPrice/均价/entryPrice 均不可用）';
+        }
         issues.push({
           kind: 'WIDE_QTY_MISMATCH',
           symbol: pos.symbol,
@@ -720,8 +751,10 @@ export class Reconciler {
           detail:
             `宽池持仓 ${pos.symbol} ${pos.direction} 本地 qty=${localQty} 与交易所 positionAmt=${exQty} 不一致` +
             `（容差 ${qtyTolerance}）`,
-          resolution: '按交易所实盘收敛本地账本，并复核止损覆盖量',
-          blocking: true,
+          resolution: converged
+            ? `已按交易所实盘收敛本地账本：${qtyGap > 0 ? 'ADD' : 'TRIM'} ${Math.abs(qtyGap)} @ ${convergePrice}，并复核止损覆盖量`
+            : `收敛失败（${convergeError}），保持 DIRTY 需人工介入`,
+          blocking: !converged,
         });
       }
 

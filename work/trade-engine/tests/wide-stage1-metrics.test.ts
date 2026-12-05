@@ -312,3 +312,56 @@ test('P0-D 对账 DIRTY 或对账样本为空必须 FAIL', () => {
   assert.ok(emptyMetrics.verdict.failures.includes('reconcile_reports_empty'));
   empty.close();
 });
+
+test('权益口径：MTM 不吃 cap，sizing 受 cap 封顶且可观测', () => {
+  const db = freshDb();
+  insertBatch(db, 'b_ok', 'DONE', 4, 4, 0.99);
+  insertSlippage(db, 30, 3);
+  insertPosition(db, 'AAAUSDT', 'LONG', 'ACTIVE', 'stop_1');
+  // 已实现净额 = +50 - 5 + (-2) = +43
+  db.run(
+    `INSERT INTO position_events
+      (portfolio_id, batch_id, symbol, direction, event_type, qty_delta, price, notional_usd,
+       realized_pnl_usd, fee_usd, funding_usd, client_order_id, created_at_ms, slippage_bps)
+     VALUES (?,NULL,'AAAUSDT','LONG','CLOSE',1,100,100,50,5,-2,'tw_wb_x_close',?,0)`,
+    [PORTFOLIO, NOW - 500],
+  );
+  db.run(
+    `INSERT OR REPLACE INTO last_exchange_snapshot (id, snapshot_json, captured_at_ms)
+     VALUES (1, ?, ?)`,
+    [JSON.stringify({ account: { unrealizedPnlUsd: -3 } }), NOW - 100],
+  );
+
+  // 净值 1040 高于 cap 1000：MTM 保持 1040，sizing 被压回 1000。
+  const capped = computeWideStage1Metrics(db, {
+    nowMs: NOW,
+    windowHours: 72,
+    accountEquityUsd: 1000,
+    equityCapUsd: 1000,
+    portfolioId: PORTFOLIO,
+  });
+  assert.equal(capped.equity.portfolioId, PORTFOLIO);
+  assert.equal(capped.equity.realizedDeltaUsd, 43);
+  assert.equal(capped.equity.unrealizedPnlUsd, -3);
+  assert.equal(capped.equity.mtmEquityUsd, 1040);
+  assert.equal(capped.equity.sizingEquityUsd, 1000);
+  assert.equal(capped.equity.sizingCapped, true);
+
+  // 无 cap：sizing 跟随净值，且不报「被封顶」。
+  const uncapped = computeWideStage1Metrics(db, {
+    nowMs: NOW,
+    windowHours: 72,
+    accountEquityUsd: 1000,
+    equityCapUsd: null,
+    portfolioId: PORTFOLIO,
+  });
+  assert.equal(uncapped.equity.sizingEquityUsd, 1040);
+  assert.equal(uncapped.equity.sizingCapped, null);
+
+  // 未传算仓基准：equity 段全部为 null，不影响原有验收判定。
+  const legacy = computeWideStage1Metrics(db, { nowMs: NOW, windowHours: 72 });
+  assert.equal(legacy.equity.mtmEquityUsd, null);
+  assert.equal(legacy.equity.sizingEquityUsd, null);
+  assert.equal(legacy.equity.sizingCapped, null);
+  db.close();
+});

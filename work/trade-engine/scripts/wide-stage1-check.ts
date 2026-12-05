@@ -104,6 +104,13 @@ function printMetrics(metrics: ReturnType<typeof computeWideStage1Metrics>): voi
   console.log(
     `持仓: open=${metrics.positions.open} missingActiveStop=${metrics.positions.missingActiveStop}`,
   );
+  const eq = metrics.equity;
+  const fmtUsd = (v: number | null) => (v === null ? '-' : v.toFixed(2));
+  console.log(
+    `权益: portfolio=${eq.portfolioId ?? '-'} mtm=${fmtUsd(eq.mtmEquityUsd)} sizing=${fmtUsd(eq.sizingEquityUsd)}` +
+      ` cap=${fmtUsd(eq.equityCapUsd)} capped=${eq.sizingCapped === null ? '-' : eq.sizingCapped ? 'YES' : 'no'}` +
+      ` (realized=${fmtUsd(eq.realizedDeltaUsd)} unrealized=${fmtUsd(eq.unrealizedPnlUsd)})`,
+  );
   for (const warning of metrics.verdict.warnings) console.log(`[WARN] ${warning}`);
   for (const failure of metrics.verdict.failures) console.log(`[FAIL] ${failure}`);
   console.log(`结论: ${metrics.verdict.pass ? 'PASS' : 'FAIL'}`);
@@ -114,7 +121,12 @@ async function runMetrics(args: Args): Promise<number> {
   const config = loadConfig();
   const db = openDatabase({ filePath: config.dbPath });
   migrate(db, { nowMs: Date.now() });
-  const metrics = computeWideStage1Metrics(db, { windowHours: args.hours });
+  const metrics = computeWideStage1Metrics(db, {
+    windowHours: args.hours,
+    accountEquityUsd: config.live.accountEquityUsd,
+    equityCapUsd: config.live.equityCapUsd ?? null,
+    portfolioId: config.live.configVersion || undefined,
+  });
   db.close();
   if (args.json) {
     console.log(JSON.stringify(metrics, null, 2));

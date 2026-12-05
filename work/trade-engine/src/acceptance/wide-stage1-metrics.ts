@@ -33,6 +33,12 @@ export interface WideStage1MetricOptions {
   minSlippageSamples?: number;
   minExecutionCompletionRatio?: number;
   minFreshnessRatio?: number;
+  /** 算仓基准（配置层 accountEquityUsd）。缺省时 equity 段全部为 null。 */
+  accountEquityUsd?: number;
+  /** 下单名义硬上限；null/缺省表示不封顶。 */
+  equityCapUsd?: number | null;
+  /** 组合 ID（= configVersion）；缺省时从持仓/事件表推断。 */
+  portfolioId?: string;
 }
 
 export interface StopSyncFailureDetail {
@@ -93,6 +99,22 @@ export interface WideStage1Metrics {
   positions: {
     open: number;
     missingActiveStop: number;
+  };
+  /**
+   * 权益口径（对应 wide-runner 的 resolveMtmEquityUsd / resolveSizingEquityUsd）。
+   * mtmEquityUsd 供波动率与硬熔断；sizingEquityUsd 是真正用于目标名义的预算（受 equityCapUsd 封顶）。
+   * 两者分离后，「净值涨了但仓位没涨」在日报里可见。
+   */
+  equity: {
+    portfolioId: string | null;
+    accountEquityUsd: number | null;
+    realizedDeltaUsd: number | null;
+    unrealizedPnlUsd: number | null;
+    mtmEquityUsd: number | null;
+    sizingEquityUsd: number | null;
+    equityCapUsd: number | null;
+    /** sizing 是否已被 equityCapUsd 封顶（true 表示当前不随净值复利）。 */
+    sizingCapped: boolean | null;
   };
   verdict: {
     pass: boolean;
@@ -384,6 +406,57 @@ export function computeWideStage1Metrics(
   const applicable = tables.wideLedger;
   if (!applicable) failures.push('wide_ledger_not_present');
 
+  // —— 权益口径：复刻 wide-runner 的 MTM / sizing 分离 ——
+  const inferredPortfolioId =
+    options.portfolioId ??
+    (tables.wideLedger
+      ? db.get<{ portfolio_id: string }>(
+          "SELECT portfolio_id FROM portfolio_positions WHERE status = 'OPEN' ORDER BY id DESC LIMIT 1",
+        )?.portfolio_id
+      : undefined) ??
+    (hasTable(db, 'position_events')
+      ? db.get<{ portfolio_id: string }>('SELECT portfolio_id FROM position_events ORDER BY id DESC LIMIT 1')
+          ?.portfolio_id
+      : undefined) ??
+    null;
+  const accountEquityUsd =
+    typeof options.accountEquityUsd === 'number' && Number.isFinite(options.accountEquityUsd)
+      ? options.accountEquityUsd
+      : null;
+  const equityCapUsd =
+    typeof options.equityCapUsd === 'number' && Number.isFinite(options.equityCapUsd) && options.equityCapUsd > 0
+      ? options.equityCapUsd
+      : null;
+
+  let realizedDeltaUsd: number | null = null;
+  if (inferredPortfolioId && hasTable(db, 'position_events')) {
+    const row = db.get<{ net: number }>(
+      `SELECT COALESCE(SUM(realized_pnl_usd), 0) - COALESCE(SUM(fee_usd), 0) + COALESCE(SUM(funding_usd), 0) AS net
+         FROM position_events WHERE portfolio_id = ?`,
+      [inferredPortfolioId],
+    );
+    realizedDeltaUsd = Number(row?.net ?? 0);
+  }
+
+  let unrealizedPnlUsd: number | null = null;
+  if (hasTable(db, 'last_exchange_snapshot')) {
+    const row = db.get<{ snapshot_json: string }>(
+      'SELECT snapshot_json FROM last_exchange_snapshot ORDER BY rowid DESC LIMIT 1',
+    );
+    const snapshot = parseJson<{ account?: { unrealizedPnlUsd?: number } }>(row?.snapshot_json);
+    const value = snapshot?.account?.unrealizedPnlUsd;
+    if (typeof value === 'number' && Number.isFinite(value)) unrealizedPnlUsd = value;
+  }
+
+  const mtmEquityUsd =
+    accountEquityUsd !== null && realizedDeltaUsd !== null && unrealizedPnlUsd !== null
+      ? accountEquityUsd + realizedDeltaUsd + unrealizedPnlUsd
+      : null;
+  const sizingEquityUsd =
+    mtmEquityUsd === null ? null : equityCapUsd === null ? mtmEquityUsd : Math.min(mtmEquityUsd, equityCapUsd);
+  const sizingCapped =
+    mtmEquityUsd === null || equityCapUsd === null ? null : mtmEquityUsd > equityCapUsd + 1e-9;
+
   return {
     generatedAtMs: nowMs,
     windowHours,
@@ -428,6 +501,16 @@ export function computeWideStage1Metrics(
     positions: {
       open: openPositions.length,
       missingActiveStop,
+    },
+    equity: {
+      portfolioId: inferredPortfolioId,
+      accountEquityUsd,
+      realizedDeltaUsd,
+      unrealizedPnlUsd,
+      mtmEquityUsd,
+      sizingEquityUsd,
+      equityCapUsd,
+      sizingCapped,
     },
     verdict: {
       pass: failures.length === 0,

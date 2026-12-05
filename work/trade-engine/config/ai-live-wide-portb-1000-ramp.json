@@ -1,0 +1,161 @@
+{
+  "configVersion": "v1-wide-portb-1000-ramp",
+  "mode": "PAPER",
+  "strategy": "wide_portfolio_b",
+  "aiPolicy": "OFF",
+  "decisionPolicy": "PLAN_FIRST",
+  "accountEquityUsd": 1000,
+  "equityCapUsd": 1000,
+  "equitySource": "CONFIG",
+  "leverage": 1,
+  "marginType": "ISOLATED",
+  "positionMode": "ONE_WAY",
+  "maxConcurrentPositions": 12,
+  "riskPerTradePct": 0.005,
+  "maxNotionalPct": 0.95,
+  "estimatedRoundTripCostPct": 0.0015,
+  "maxDailyLossPct": 0.05,
+  "maxTotalDrawdownPct": 0.22,
+  "maxConsecutiveLosses": 6,
+  "cooldownHours": 2,
+  "planLifecycle": false,
+  "planTtlBars": 12,
+  "stopCooldownBars": 2,
+  "aiTriggerMode": "trigger",
+  "entryMode": "market",
+  "counterTrendGuard": false,
+  "entryDeviation": {
+    "atrMultiplier": 0.25,
+    "stopDistanceMultiplier": 0.25
+  },
+  "minConfidence": 0.62,
+  "donchianTrend": {
+    "donchianN": 55,
+    "slAtr": 2.0,
+    "trailAtr": 3.0,
+    "htfFilter": "HTF_EMA",
+    "cooldownBars": 2,
+    "trailingStopEnabled": true
+  },
+  "chanTrendC1": {
+    "donchianN": 45,
+    "doubleCenterGate": true,
+    "htfFilter": "HTF_EMA",
+    "slAtr": 2.0,
+    "shortTrailAtr": 2.8,
+    "centerProtectAtr": 0.5,
+    "divergenceTrimEnabled": true,
+    "divergenceTrimMinR": 3.0,
+    "divergenceTrimFraction": 0.5,
+    "postTrimTrailAtr": 1.8,
+    "cooldownBars": 2
+  },
+  "multiStrategy": {
+    "preset": "M3_QUAD",
+    "routingMode": "ARCHETYPE_AUTO",
+    "enabledStrategies": [
+      "chan_trend_c1_4h",
+      "chan_pullback_p1_4h",
+      "chan_mtf_c4_1h",
+      "impulse_f1_1h"
+    ],
+    "maxSameDirectionPositions": 2,
+    "strategyBudgets": {},
+    "symbolOverrides": {},
+    "p1": {
+      "zoneAboveAtr": 0.6,
+      "zoneBelowAtr": 0.8,
+      "takerBuyMin": 0.54,
+      "slAtr": 1.8,
+      "trailAtr": 3.0,
+      "centerProtectAtr": 0.5,
+      "cooldownBars": 2
+    },
+    "c4": {
+      "slAtr1h": 1.8,
+      "trailAtr4h": 3.0,
+      "takerBuyMin": 0.54,
+      "maxLongFundingBps": 3.0,
+      "minShortFundingBps": -2.0,
+      "cooldownBars": 3
+    },
+    "f1": {
+      "bodyAtrMin": 2.2,
+      "slAtr": 2.0,
+      "maxHoldHours": 16,
+      "cooldownBars": 2
+    }
+  },
+  "widePortfolio": {
+    "topN": 120,
+    "minDailyQuoteVolUsd": 10000000,
+    "minAgeBars": 360,
+    "delistGuardDays": 7,
+    "freshnessMinRatio": 0.95,
+    "legAWeight": 0.65,
+    "legBWeight": 0.35,
+    "legAMaxPositions": 8,
+    "legAMaxGross": 0.9,
+    "legAMaxNet": 0.45,
+    "legAEntryThreshold": 0.6,
+    "legAExitThreshold": 0.1,
+    "legAExcludeVolTopPct": 0.05,
+    "legBKPerSide": 3,
+    "legBBufferRank": 15,
+    "legBMaxGross": 0.8,
+    "legBExcludeVolTopPct": 0.1,
+    "rebalanceHoursA": 12,
+    "rebalanceHoursB": 48,
+    "executionDelayMinutes": 4,
+    "executionJitterMaxSeconds": 30,
+    "postOnlyChaseSeconds": 15,
+    "postOnlyRepriceIntervalMs": 3000,
+    "maxSpreadBps": 30,
+    "driftBandPct": 0.28,
+    "minOrderNotionalFloorUsd": 10,
+    "excludeMinNotionalAboveUsd": 50,
+    "targetAnnVol": 0.11,
+    "volLookbackBars": 120,
+    "minVolScale": 0.25,
+    "catastrophicStopPct": 0.25,
+    "emergencyKillDdPct": 0.22,
+    "slippageAlertBps": 22,
+    "stopProtocol": "EXPLICIT_QTY"
+  },
+  "symbols": [],
+  "analysisWindowBars": 420,
+  "entryDelayMs": 5000,
+  "staleGuard": {
+    "closeDelayToleranceMs": 10000,
+    "consecutiveErrorsToHalt": 2,
+    "recoveryCycles": 2
+  },
+  "reconcileIntervalMs": 60000,
+  "protection": {
+    "stopLossRetries": 3,
+    "retryDelayMs": 400,
+    "workingType": "MARK_PRICE",
+    "nakedPositionMaxMs": 5000
+  },
+  "ai": {
+    "baseUrl": "https://api.deepseek.com/v1",
+    "model": "deepseek-chat",
+    "temperature": 0.1,
+    "maxTokens": 8192,
+    "timeoutMs": 90000,
+    "promptVersion": "tw-ai-prompt-v1.2.1",
+    "schemaVersion": "v1",
+    "maxFeatureTokens": 2500
+  },
+  "counterfactual": {
+    "settleAfterHours": 24,
+    "klineInterval": "5m",
+    "roundTripCostBps": 15,
+    "intervalMs": 3600000
+  },
+  "scheduler": {
+    "barIntervalMs": 14400000,
+    "entryOffsetMs": 240000,
+    "catchUpMaxBars": 3
+  }
+}

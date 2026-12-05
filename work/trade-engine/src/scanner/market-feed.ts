@@ -30,6 +30,8 @@ export interface MarketFeedOptions {
   stallMs?: number;
   reconnectBaseMs?: number;
   maxReconnectDelayMs?: number;
+  /** 连接稳定存活达到该时长且收到有效帧后，才重置重连退避计数（防秒连秒断风暴） */
+  stableResetMs?: number;
   watchdogIntervalMs?: number;
   WebSocketImpl?: typeof WebSocket;
   now?: () => number;
@@ -58,7 +60,7 @@ export function buildStreamUrl(base: string, symbols: string[], interval: '1h' |
 
 type ResolvedFeedOptions = Omit<
     MarketFeedOptions,
-    'mode' | 'wsApiUrl' | 'heartbeatMs' | 'stallMs' | 'reconnectBaseMs' | 'maxReconnectDelayMs' | 'watchdogIntervalMs'
+    'mode' | 'wsApiUrl' | 'heartbeatMs' | 'stallMs' | 'reconnectBaseMs' | 'maxReconnectDelayMs' | 'stableResetMs' | 'watchdogIntervalMs'
   > & {
     mode: 'stream' | 'wsapi';
     wsApiUrl: string;
@@ -66,6 +68,7 @@ type ResolvedFeedOptions = Omit<
     stallMs: number;
     reconnectBaseMs: number;
     maxReconnectDelayMs: number;
+    stableResetMs: number;
     watchdogIntervalMs: number;
   };
 
@@ -80,6 +83,8 @@ export class KlineFeed {
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private stopped = true;
   private attempt = 0;
+  private lastConnectAtMs: number | null = null;
+  private connectedAtMs: number | null = null;
   private lastFrameAtMs: number | null = null;
   private lastStallAtMs: number | null = null;
   private stalled = false;
@@ -93,11 +98,12 @@ export class KlineFeed {
       ...options,
       stallMs: options.stallMs ?? DEFAULT_WS_STALL_MS,
       reconnectBaseMs: options.reconnectBaseMs ?? 1000,
-      maxReconnectDelayMs: options.maxReconnectDelayMs ?? 30_000,
+      maxReconnectDelayMs: options.maxReconnectDelayMs ?? 60_000,
+      stableResetMs: options.stableResetMs ?? 30_000,
       watchdogIntervalMs: options.watchdogIntervalMs ?? Math.max(250, Math.min(1000, (options.stallMs ?? DEFAULT_WS_STALL_MS) / 4)),
       mode: options.mode ?? 'stream',
       wsApiUrl: options.wsApiUrl ?? DEFAULT_WS_API_URL,
-      heartbeatMs: options.heartbeatMs ?? 2000,
+      heartbeatMs: options.heartbeatMs ?? 15_000,
     };
     this.now = options.now ?? (() => Date.now());
     this.logger = options.logger ?? (() => {});
@@ -130,9 +136,22 @@ export class KlineFeed {
     }
   }
 
+  private detachAndCloseSocket(): void {
+    const prev = this.socket;
+    this.socket = null;
+    this.connected = false;
+    this.connectedAtMs = null;
+    this.stopHeartbeat();
+    if (!prev) return;
+    try {
+      prev.close();
+    } catch {
+      /* ignore */
+    }
+  }
+
   stop(): void {
     this.stopped = true;
-    this.stopHeartbeat();
     if (this.watchdog) {
       clearInterval(this.watchdog);
       this.watchdog = null;
@@ -141,17 +160,13 @@ export class KlineFeed {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    try {
-      this.socket?.close();
-    } catch {
-      /* ignore */
-    }
-    this.socket = null;
-    this.connected = false;
+    this.detachAndCloseSocket();
   }
 
   private connect(): void {
     if (this.stopped) return;
+    // 先把旧连接摘除再关闭，杜绝旧 socket 的异步 close 回调追杀新连接形成每秒断连风暴
+    this.detachAndCloseSocket();
     const url =
       this.options.mode === 'wsapi'
         ? this.options.wsApiUrl
@@ -162,6 +177,7 @@ export class KlineFeed {
       return;
     }
     this.logger(`[feed] 连接 ${url}`);
+    this.lastConnectAtMs = this.now();
     // 起始活动时间设为 now：握手停滞同样会被看门狗判成断流
     if (this.lastFrameAtMs === null) this.lastFrameAtMs = this.now();
     let socket: WebSocket;
@@ -175,35 +191,42 @@ export class KlineFeed {
     this.socket = socket;
 
     socket.addEventListener('open', () => {
+      if (this.socket !== socket || this.stopped) return;
       this.connected = true;
-      this.attempt = 0;
-      this.lastFrameAtMs = this.now();
+      this.connectedAtMs = this.now();
       this.logger('[feed] WS 已连接');
       if (this.options.mode === 'wsapi') this.startHeartbeat();
-      if (this.stalled) {
-        this.stalled = false;
-        this.emit({ type: 'recovered', atMs: this.now(), lastFrameAtMs: this.lastFrameAtMs ?? this.now() });
-      }
+      // 不在 open 时清零 attempt 或伪造帧/解除 stalled：
+      // 必须等真正收到有效帧（且稳定存活达 stableResetMs）才认定恢复，彻底杜绝空连闪断伪装 HEALTHY
     });
 
     socket.addEventListener('message', (event: MessageEvent) => {
-      this.lastFrameAtMs = this.now();
+      if (this.socket !== socket || this.stopped) return;
+      const nowMs = this.now();
+      this.lastFrameAtMs = nowMs;
       this.frames += 1;
+      if (this.connectedAtMs !== null && nowMs - this.connectedAtMs >= this.options.stableResetMs) {
+        this.attempt = 0;
+      }
       // 每一帧都是「实时通道还活着」的证据：StaleGuard 只认这条证据来解除 WS 断流
       this.emit({ type: 'frame', atMs: this.lastFrameAtMs });
       if (this.stalled) {
         this.stalled = false;
-        this.emit({ type: 'recovered', atMs: this.now(), lastFrameAtMs: this.lastFrameAtMs });
+        this.emit({ type: 'recovered', atMs: nowMs, lastFrameAtMs: this.lastFrameAtMs });
       }
       this.handleFrame(typeof event.data === 'string' ? event.data : String(event.data));
     });
 
     socket.addEventListener('error', () => {
+      if (this.socket !== socket || this.stopped) return;
       this.emit({ type: 'error', message: 'WS 错误事件', atMs: this.now() });
     });
 
     socket.addEventListener('close', () => {
+      if (this.socket !== socket) return;
+      this.socket = null;
       this.connected = false;
+      this.connectedAtMs = null;
       this.stopHeartbeat();
       if (!this.stopped) this.scheduleReconnect();
     });
@@ -264,11 +287,6 @@ export class KlineFeed {
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (this.stopped) return;
-      try {
-        this.socket?.close();
-      } catch {
-        /* ignore */
-      }
       this.connect();
     }, delayMs);
     if (typeof this.reconnectTimer === 'object' && this.reconnectTimer && 'unref' in this.reconnectTimer) {
@@ -288,18 +306,15 @@ export class KlineFeed {
         this.logger(`[feed] ${reason}`);
         this.emit({ type: 'stalled', silentMs, atMs: nowMs, reason });
       }
-      // 静默期间主动重连：半开连接不会自己触发 close
-      if (this.socket) {
-        try {
-          this.socket.close();
-        } catch {
-          /* ignore */
-        }
-        this.socket = null;
-        this.connected = false;
-        this.stopHeartbeat();
+      // 静默期间主动重连：半开连接不会自己触发 close；
+      // 但若刚刚才新建连接（尚未超过 stallMs 握手/首帧宽限期），绝不可提前砍死新连接！
+      const sinceConnectMs = this.lastConnectAtMs === null ? Number.POSITIVE_INFINITY : nowMs - this.lastConnectAtMs;
+      if (this.socket && sinceConnectMs > this.options.stallMs) {
+        this.detachAndCloseSocket();
+        this.scheduleReconnect();
+      } else if (!this.socket) {
+        this.scheduleReconnect();
       }
-      this.scheduleReconnect();
     }
   }
 

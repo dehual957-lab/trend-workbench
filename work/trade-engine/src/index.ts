@@ -3425,12 +3425,15 @@ export async function startEngine(options: { config?: RuntimeConfig; stdoutLog?:
   }
 
   // ── 调度 ────────────────────────────────────────────────────────────
+  // 注入交易所对齐时钟：避免本机时钟偏快抢跑（提前扫描导致最新 K 线尚未闭合）
+  const exchangeNowMs = () => Date.now() + (broker.currentTimeOffsetMs ?? 0);
   const scheduler = new BarScheduler({
     barIntervalMs: config.live.scheduler.barIntervalMs,
     entryOffsetMs: config.live.scheduler.entryOffsetMs,
     catchUpMaxBars: config.live.scheduler.catchUpMaxBars,
+    now: exchangeNowMs,
     onTick: async (tick) => {
-      const latest = expectedLatestClosedBarOpenMs(Date.now(), config.live.scheduler.barIntervalMs);
+      const latest = expectedLatestClosedBarOpenMs(exchangeNowMs(), config.live.scheduler.barIntervalMs);
       if (isCatchUpBar(tick.barOpenMs, latest)) {
         log(
           `[scheduler] 跳过补跑 bar=${new Date(tick.barOpenMs).toISOString()}（最新已收盘=${new Date(latest).toISOString()}），不执行交易`,

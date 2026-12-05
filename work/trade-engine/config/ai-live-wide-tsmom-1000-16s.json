@@ -113,7 +113,7 @@
     "maxSpreadBps": 30,
     "driftBandPct": 0.28,
     "minOrderNotionalFloorUsd": 10,
-    "excludeMinNotionalAboveUsd": 50,
+    "excludeMinNotionalAboveUsd": 49,
     "targetAnnVol": 0.11,
     "volLookbackBars": 120,
     "minVolScale": 0.25,

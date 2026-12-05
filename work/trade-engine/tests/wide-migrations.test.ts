@@ -31,7 +31,7 @@ test('v12 建出 6 张宽池表并全部加入 CORE_TABLES', () => {
     'wide_signal_snapshots',
   ];
   assert.equal(currentVersion(db), SCHEMA_VERSION);
-  assert.equal(SCHEMA_VERSION, 15);
+  assert.equal(SCHEMA_VERSION, 16);
   for (const table of expected) {
     assert.ok((CORE_TABLES as readonly string[]).includes(table), `${table} 未加入 CORE_TABLES`);
     assert.ok(tableExists(db, table), `缺少 ${table}`);
@@ -44,6 +44,14 @@ test('v12 建出 6 张宽池表并全部加入 CORE_TABLES', () => {
   assert.ok(
     volColumns.some((column) => column.name === 'vol_scale_known'),
     'portfolio_vol_state 缺少 vol_scale_known（旧行隔离）',
+  );
+  assert.ok(
+    volColumns.some((column) => column.name === 'vol_reason'),
+    'portfolio_vol_state 缺少 vol_reason（v16 审计：为什么是这个值）',
+  );
+  assert.ok(
+    volColumns.some((column) => column.name === 'sample_count'),
+    'portfolio_vol_state 缺少 sample_count（v16 审计：参与计算的样本数）',
   );
   const riskColumns = db.all<{ name: string }>('PRAGMA table_info(risk_runtime_state)');
   assert.ok(riskColumns.some((column) => column.name === 'risk_generation'));
@@ -245,5 +253,28 @@ test('risk_generation、flatten jobs、vol returns、batch/order 幂等读写', 
   });
   assert.equal(ledger.getExecutionOrder('c1')?.status, 'FILLED');
   assert.equal(ledger.listExecutionOrders('b1').length, 1);
+  db.close();
+});
+
+test('vol 样本审计（v16）：vol_reason 与 sample_count 落库，缺省标 LEGACY', () => {
+  const db = freshDb();
+  const ledger = new WidePortfolioLedger(db);
+  const step = 14_400_000;
+  ledger.recordVolBar(NOW, 'P', 1000, 0.01, 1, NOW, { volReason: 'COLD_START', sampleCount: 1 });
+  ledger.recordVolBar(NOW + step, 'P', 1010, 0.0099, 0.42, NOW + step, {
+    volReason: 'NORMAL',
+    sampleCount: 2,
+  });
+  // 不传审计字段时必须保留旧行为，而不是写成空串或 NaN
+  ledger.recordVolBar(NOW + 2 * step, 'P', 1010, 0, 0.42, NOW + 2 * step);
+
+  const rows = ledger.getRecentVolReturns(10, 'P');
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0]!.vol_reason, 'COLD_START');
+  assert.equal(rows[0]!.sample_count, 1);
+  assert.equal(rows[1]!.vol_reason, 'NORMAL');
+  assert.equal(rows[1]!.sample_count, 2);
+  assert.equal(rows[2]!.vol_reason, 'LEGACY');
+  assert.equal(rows[2]!.sample_count, 0);
   db.close();
 });

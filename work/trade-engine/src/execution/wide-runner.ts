@@ -556,11 +556,38 @@ export class WidePortfolioRunner {
     }
 
     let volScale: number;
+    // 跳过不写 vol 行（写了会让下一根看到 known=0 的紧邻行，永久跳过），
+    // 改记 engine_events，既可直接聚合，又不污染控制器状态。
+    const noteVolSkip = (reason: 'SKIP_PREV_UNKNOWN' | 'REJECT_RETURN'): void => {
+      const traceId = systemTraceId('WIDE_VOL_SKIP', barCloseMs);
+      try {
+        const exists = this.deps.db.get<{ id: number }>(
+          'SELECT id FROM engine_events WHERE trace_id = ? LIMIT 1',
+          [traceId],
+        );
+        if (exists) return;
+        insertEngineEvent(this.deps.db, {
+          atMs: nowMs,
+          traceId,
+          kind: 'WIDE_VOL_SKIP',
+          detail: {
+            reason,
+            barCloseMs,
+            barReturnReason: volBar.reason,
+            knownSamples: knownVolRows.length,
+            portfolioId: this.deps.portfolioId,
+          },
+        });
+      } catch {
+        // 审计写入失败绝不能影响交易主流程
+      }
+    };
     if (appliedScale === null || !(appliedScale > 0)) {
       volScale = lastKnownScale !== null && lastKnownScale > 0 ? lastKnownScale : 1;
       if (volBar.reason === 'OK') {
         this.log('[wide-runner][WARN] 紧邻上一根 vol 缩放未知，跳过本根 vol 样本（fail-closed）');
       }
+      noteVolSkip('SKIP_PREV_UNKNOWN');
     } else {
       const unscaled = unscaleVolBarReturn({
         appliedScale,
@@ -573,6 +600,7 @@ export class WidePortfolioRunner {
         if (volBar.reason === 'OK') {
           this.log('[wide-runner][WARN] vol_state 还原后收益非有限或超限，跳过本根样本（不写 0）');
         }
+        noteVolSkip('REJECT_RETURN');
       } else {
         // 用「上一根真实生效缩放」还原本根收益，再把它与下一根生效缩放一次原子写入。
         // 只喂已知缩放的历史行 + 当前行；旧行（vol_scale_known=0）的 bar_ret 已缩放，不得混入。
@@ -582,6 +610,7 @@ export class WidePortfolioRunner {
           this.deps.wideConfig.minVolScale,
           this.deps.wideConfig.volLookbackBars,
         );
+        const sampleCount = knownVolRows.length + 1;
         this.deps.wideLedger.recordVolBar(
           barCloseMs,
           this.deps.portfolioId,
@@ -589,6 +618,11 @@ export class WidePortfolioRunner {
           unscaled.unscaledBarRet,
           volScale,
           nowMs,
+          {
+            // 尚无任何已知样本时，appliedScale=1 是冷启动假设而非实测值，必须区分开。
+            volReason: knownVolRows.length === 0 ? 'COLD_START' : volBar.reason,
+            sampleCount,
+          },
         );
       }
     }

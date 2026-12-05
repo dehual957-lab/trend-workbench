@@ -124,7 +124,18 @@ export interface PortfolioVolStateRow {
   applied_vol_scale: number;
   /** 1 表示 applied_vol_scale 是该行真实记录的值；0 表示旧行未知，控制器必须排除。 */
   vol_scale_known: number;
+  /** 该行收益的来源：NORMAL / NO_BASELINE / GAP / NON_MTM_FLOW / COLD_START / LEGACY。 */
+  vol_reason: string;
+  /** 参与本次 rv 计算的已知缩放样本数（含本根）。 */
+  sample_count: number;
   created_at_ms: number;
+}
+
+/** 写入 vol 样本时可选的审计字段（缺省按旧行为补）；跳过不写行，改走 engine_events。 */
+export interface VolBarAuditOptions {
+  nowMs?: number;
+  volReason?: string;
+  sampleCount?: number;
 }
 
 /** 信号快照保留根数（12h 一根 → 540 根 ≈ 270 天）。 */
@@ -792,20 +803,26 @@ recordVolBar(
     barRet: number,
     appliedVolScale: number,
     nowMs = Date.now(),
+    audit: { volReason?: string; sampleCount?: number } = {},
   ): void {
     if (!Number.isFinite(appliedVolScale) || appliedVolScale <= 0) return;
+    const volReason = audit.volReason ?? 'LEGACY';
+    const sampleCount = Number.isFinite(audit.sampleCount) ? Math.max(0, Math.trunc(audit.sampleCount!)) : 0;
     this.db.run(
       `INSERT INTO portfolio_vol_state
-        (bar_close_ms, portfolio_id, equity_usd, bar_ret, applied_vol_scale, vol_scale_known, created_at_ms)
-       VALUES (?,?,?,?,?,1,?)
+        (bar_close_ms, portfolio_id, equity_usd, bar_ret, applied_vol_scale, vol_scale_known,
+         vol_reason, sample_count, created_at_ms)
+       VALUES (?,?,?,?,?,1,?,?,?)
        ON CONFLICT(portfolio_id, bar_close_ms) DO UPDATE SET
          portfolio_id = excluded.portfolio_id,
          equity_usd = excluded.equity_usd,
          bar_ret = excluded.bar_ret,
          applied_vol_scale = excluded.applied_vol_scale,
          vol_scale_known = 1,
+         vol_reason = excluded.vol_reason,
+         sample_count = excluded.sample_count,
          created_at_ms = excluded.created_at_ms`,
-      [barCloseMs, portfolioId, equityUsd, barRet, appliedVolScale, nowMs],
+      [barCloseMs, portfolioId, equityUsd, barRet, appliedVolScale, volReason, sampleCount, nowMs],
     );
   }
 

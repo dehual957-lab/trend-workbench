@@ -12,7 +12,7 @@
  */
 import type { Db } from './client.ts';
 
-export const SCHEMA_VERSION = 15;
+export const SCHEMA_VERSION = 16;
 
 export const CORE_TABLES = [
   'ai_decisions',
@@ -714,6 +714,10 @@ export function migrate(db: Db, options: { nowMs?: number } = {}): MigrationRepo
     );
     // v14：重建主键为 (portfolio_id, bar_close_ms)，防止多组合共库互相覆盖波动状态。
     ensureVolStateCompositePk(db);
+    // v16：给已写入的 vol 样本补「为什么是这个值」，跳过事件另走 engine_events。
+    // 不把跳过写成 vol 行 —— 那会让下一根看到 known=0 的紧邻行，陷入永久跳过。
+    addColumnIfMissing(db, 'portfolio_vol_state', 'vol_reason', "vol_reason TEXT NOT NULL DEFAULT 'LEGACY'");
+    addColumnIfMissing(db, 'portfolio_vol_state', 'sample_count', 'sample_count INTEGER NOT NULL DEFAULT 0');
 
     addColumnIfMissing(db, 'trade_intents', 'plan_id', 'plan_id INTEGER');
     addColumnIfMissing(db, 'trade_intents', 'exit_reason', 'exit_reason TEXT');

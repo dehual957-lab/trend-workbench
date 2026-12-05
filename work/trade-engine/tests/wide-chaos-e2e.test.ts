@@ -482,7 +482,7 @@ test('混沌演练 4：v10 真实生产结构库无损升 v11 + Cutover fail-clo
   const mig = migrate(db, { nowMs });
   assert.equal(mig.version, SCHEMA_VERSION);
   assert.equal(mig.applied, true);
-  assert.equal(SCHEMA_VERSION, 15);
+  assert.equal(SCHEMA_VERSION, 16);
 
   // 旧 16 币记录 100% 完好
   const legacyCount = db.get<{ c: number }>('SELECT COUNT(*) AS c FROM trade_intents')?.c;

@@ -765,7 +765,7 @@ recordVolBar(
       `INSERT INTO portfolio_vol_state
         (bar_close_ms, portfolio_id, equity_usd, bar_ret, applied_vol_scale, vol_scale_known, created_at_ms)
        VALUES (?,?,?,?,?,1,?)
-       ON CONFLICT(bar_close_ms) DO UPDATE SET
+       ON CONFLICT(portfolio_id, bar_close_ms) DO UPDATE SET
          portfolio_id = excluded.portfolio_id,
          equity_usd = excluded.equity_usd,
          bar_ret = excluded.bar_ret,

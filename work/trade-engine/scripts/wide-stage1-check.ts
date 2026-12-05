@@ -111,6 +111,15 @@ function printMetrics(metrics: ReturnType<typeof computeWideStage1Metrics>): voi
       ` cap=${fmtUsd(eq.equityCapUsd)} capped=${eq.sizingCapped === null ? '-' : eq.sizingCapped ? 'YES' : 'no'}` +
       ` (realized=${fmtUsd(eq.realizedDeltaUsd)} unrealized=${fmtUsd(eq.unrealizedPnlUsd)})`,
   );
+  const ex = metrics.exposure;
+  console.log(
+    `敞口: open=${ex.openPositions} gross=${fmtUsd(ex.grossUsd)} net=${fmtUsd(ex.netUsd)}` +
+      ` shortShare=${ex.shortSharePct === null ? '-' : `${ex.shortSharePct.toFixed(1)}%`}`,
+  );
+  console.log(
+    `分解: 信号=${fmtUsd(ex.realizedSignalPnlUsd)} 费=${fmtUsd(ex.realizedFeeUsd)}` +
+      ` 资金费=${fmtUsd(ex.realizedFundingUsd)} 滑点≈${fmtUsd(ex.estimatedSlippageCostUsd)}`,
+  );
   for (const warning of metrics.verdict.warnings) console.log(`[WARN] ${warning}`);
   for (const failure of metrics.verdict.failures) console.log(`[FAIL] ${failure}`);
   console.log(`结论: ${metrics.verdict.pass ? 'PASS' : 'FAIL'}`);

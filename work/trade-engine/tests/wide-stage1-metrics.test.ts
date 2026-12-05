@@ -365,3 +365,40 @@ test('权益口径：MTM 不吃 cap，sizing 受 cap 封顶且可观测', () => 
   assert.equal(legacy.equity.sizingCapped, null);
   db.close();
 });
+
+test('敞口与 P&L 分解：shortShare / net / gross 与成本分解', () => {
+  const db = freshDb();
+  insertBatch(db, 'b1', 'DONE', 2, 2, 1.0);
+  insertSlippage(db, 30, 3);
+  insertPosition(db, 'SHORT1', 'SHORT', 'ACTIVE', 's1');
+  insertPosition(db, 'LONG1', 'LONG', 'ACTIVE', 's2');
+  db.run(
+    `INSERT INTO position_events
+      (portfolio_id, batch_id, symbol, direction, event_type, qty_delta, price, notional_usd,
+       realized_pnl_usd, fee_usd, funding_usd, client_order_id, created_at_ms, slippage_bps)
+     VALUES (?,NULL,'SHORT1','SHORT','CLOSE',1,100,100,10,1,-0.5,'x',?,5)`,
+    [PORTFOLIO, NOW - 500],
+  );
+  const m = computeWideStage1Metrics(db, { nowMs: NOW, windowHours: 72, portfolioId: PORTFOLIO });
+  assert.equal(m.exposure.openPositions, 2);
+  assert.equal(m.exposure.grossUsd, 200);
+  assert.equal(m.exposure.netUsd, 0);
+  assert.equal(m.exposure.shortSharePct, 50);
+  assert.equal(m.exposure.realizedSignalPnlUsd, 10);
+  assert.equal(m.exposure.realizedFeeUsd, 1);
+  assert.equal(m.exposure.realizedFundingUsd, -0.5);
+  assert.ok((m.exposure.estimatedSlippageCostUsd ?? 0) > 0);
+  assert.ok(!m.verdict.warnings.some((w) => w.startsWith('short_cluster=')));
+  db.close();
+});
+
+test('空头簇 > 70% 触发告警', () => {
+  const db = freshDb();
+  insertBatch(db, 'b1', 'DONE', 1, 1, 1.0);
+  insertSlippage(db, 30, 3);
+  insertPosition(db, 'S1', 'SHORT', 'ACTIVE', 's1');
+  const m = computeWideStage1Metrics(db, { nowMs: NOW, windowHours: 72, portfolioId: PORTFOLIO });
+  assert.equal(m.exposure.shortSharePct, 100);
+  assert.ok(m.verdict.warnings.some((w) => w.startsWith('short_cluster=')));
+  db.close();
+});

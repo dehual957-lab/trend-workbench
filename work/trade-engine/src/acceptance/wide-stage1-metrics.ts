@@ -116,6 +116,22 @@ export interface WideStage1Metrics {
     /** sizing 是否已被 equityCapUsd 封顶（true 表示当前不随净值复利）。 */
     sizingCapped: boolean | null;
   };
+  /**
+   * 敞口与 P&L 分解：用来识别「伪分散」（空头簇）与成本侵蚀。
+   * netUsd 为带符号净敞口（LONG 为正、SHORT 为负）。
+   */
+  exposure: {
+    openPositions: number;
+    grossUsd: number | null;
+    netUsd: number | null;
+    /** 空头名义占总毛敞口的百分比。 */
+    shortSharePct: number | null;
+    realizedSignalPnlUsd: number | null;
+    realizedFeeUsd: number | null;
+    realizedFundingUsd: number | null;
+    /** 按 position_events 的 slippage_bps 估算的滑点成本（绝对值）。 */
+    estimatedSlippageCostUsd: number | null;
+  };
   verdict: {
     pass: boolean;
     thresholds: {
@@ -457,6 +473,67 @@ export function computeWideStage1Metrics(
   const sizingCapped =
     mtmEquityUsd === null || equityCapUsd === null ? null : mtmEquityUsd > equityCapUsd + 1e-9;
 
+  // —— 敞口与 P&L 分解（识别伪分散与成本侵蚀）——
+  const exposure: WideStage1Metrics['exposure'] = {
+    openPositions: 0,
+    grossUsd: null,
+    netUsd: null,
+    shortSharePct: null,
+    realizedSignalPnlUsd: null,
+    realizedFeeUsd: null,
+    realizedFundingUsd: null,
+    estimatedSlippageCostUsd: null,
+  };
+  if (tables.wideLedger) {
+    const rows = inferredPortfolioId
+      ? db.all<{ direction: string; notional: number }>(
+          `SELECT direction, qty * COALESCE(avg_entry_price, 0) AS notional
+             FROM portfolio_positions WHERE status = 'OPEN' AND portfolio_id = ?`,
+          [inferredPortfolioId],
+        )
+      : db.all<{ direction: string; notional: number }>(
+          `SELECT direction, qty * COALESCE(avg_entry_price, 0) AS notional
+             FROM portfolio_positions WHERE status = 'OPEN'`,
+        );
+    let gross = 0;
+    let net = 0;
+    let shortGross = 0;
+    for (const row of rows) {
+      const notional = Number(row.notional) || 0;
+      gross += notional;
+      net += row.direction === 'LONG' ? notional : -notional;
+      if (row.direction === 'SHORT') shortGross += notional;
+    }
+    exposure.openPositions = rows.length;
+    exposure.grossUsd = gross;
+    exposure.netUsd = net;
+    exposure.shortSharePct = gross > 0 ? (shortGross / gross) * 100 : null;
+  }
+  if (inferredPortfolioId && hasTable(db, 'position_events')) {
+    const row = db.get<{ signal: number; fee: number; funding: number; slip: number }>(
+      `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS signal,
+              COALESCE(SUM(fee_usd), 0) AS fee,
+              COALESCE(SUM(funding_usd), 0) AS funding,
+              COALESCE(SUM(CASE WHEN slippage_bps IS NOT NULL THEN notional_usd * ABS(slippage_bps) / 10000.0 ELSE 0 END), 0) AS slip
+         FROM position_events WHERE portfolio_id = ?`,
+      [inferredPortfolioId],
+    );
+    exposure.realizedSignalPnlUsd = Number(row?.signal ?? 0);
+    exposure.realizedFeeUsd = Number(row?.fee ?? 0);
+    exposure.realizedFundingUsd = Number(row?.funding ?? 0);
+    exposure.estimatedSlippageCostUsd = Number(row?.slip ?? 0);
+  }
+  if (exposure.shortSharePct !== null && exposure.shortSharePct > 70) {
+    warnings.push(`short_cluster=${exposure.shortSharePct.toFixed(1)}%>70%`);
+  }
+  if (
+    exposure.grossUsd !== null &&
+    exposure.grossUsd > 0 &&
+    Math.abs(exposure.netUsd ?? 0) / exposure.grossUsd > 0.8
+  ) {
+    warnings.push(`net_gross_ratio=${(Math.abs(exposure.netUsd ?? 0) / exposure.grossUsd).toFixed(2)}>0.8`);
+  }
+
   return {
     generatedAtMs: nowMs,
     windowHours,
@@ -512,6 +589,7 @@ export function computeWideStage1Metrics(
       equityCapUsd,
       sizingCapped,
     },
+    exposure,
     verdict: {
       pass: failures.length === 0,
       thresholds,

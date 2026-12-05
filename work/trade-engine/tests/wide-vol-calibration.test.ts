@@ -11,7 +11,7 @@ import test from 'node:test';
 import { openDatabase } from '../src/db/client.ts';
 import { migrate } from '../src/db/migrations.ts';
 import { WidePortfolioLedger } from '../src/db/wide-ledger.ts';
-import { unscaleVolBarReturn } from '../src/execution/wide-runner.ts';
+import { retainOpenLegWeights, unscaleVolBarReturn } from '../src/execution/wide-runner.ts';
 import { computeCausalVolScale } from '../src/strategy/wide-portfolio-b.ts';
 
 const NOW = 1_796_500_000_000;
@@ -83,4 +83,27 @@ test('旧行 vol_scale_known=0 被控制器排除，不污染 rv', () => {
   const inputs = rows.filter((row) => row.vol_scale_known === 1).map((row) => row.bar_ret);
   assert.equal(computeCausalVolScale(inputs, TARGET, MIN_SCALE, 120), 1);
   db.close();
+});
+
+test('v14 复合主键：两个组合同一根 bar 互不覆盖', () => {
+  const db = openDatabase({ filePath: ':memory:' });
+  migrate(db, { nowMs: NOW });
+  const ledger = new WidePortfolioLedger(db);
+  ledger.recordVolBar(NOW, 'A', 1000, 0.01, 1, NOW);
+  ledger.recordVolBar(NOW, 'B', 2000, -0.02, 0.5, NOW);
+  const a = ledger.getRecentVolReturns(10, 'A');
+  const b = ledger.getRecentVolReturns(10, 'B');
+  assert.equal(a.length, 1);
+  assert.equal(a[0]!.bar_ret, 0.01);
+  assert.equal(b.length, 1);
+  assert.equal(b[0]!.bar_ret, -0.02);
+  assert.equal(b[0]!.applied_vol_scale, 0.5);
+  db.close();
+});
+
+test('幽灵槽位：未成交目标不写入 previousLegAWeights', () => {
+  const next = retainOpenLegWeights({ A: 0.1, B: 0.2, C: 0.3 }, new Set(['A', 'C']));
+  assert.deepEqual(next, { A: 0.1, C: 0.3 });
+  assert.deepEqual(retainOpenLegWeights({ X: -0.05 }, new Set<string>()), {});
+  assert.deepEqual(retainOpenLegWeights({}, new Set(['Y'])), {});
 });

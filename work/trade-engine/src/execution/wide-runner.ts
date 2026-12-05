@@ -104,6 +104,24 @@ export function unscaleVolBarReturn(params: {
   return { unscaledBarRet: unscaled, rejected: false };
 }
 
+/**
+ * 幽灵槽位修复：只保留「批次结束后真实 OPEN」的标的。
+ *
+ * 目标权重里未成交（skipMin / 点差 / 保证金不足）又没有持仓的币，若继续写入
+ * previousLegAWeights，下一轮会拿到 `-|score|-10` 的保留优先级，白占一个槽并挤掉
+ * 可成交的新候选。
+ */
+export function retainOpenLegWeights(
+  weights: Readonly<Record<string, number>>,
+  openSymbols: ReadonlySet<string>,
+): Record<string, number> {
+  const next: Record<string, number> = {};
+  for (const [symbol, weight] of Object.entries(weights)) {
+    if (openSymbols.has(symbol)) next[symbol] = weight;
+  }
+  return next;
+}
+
 export interface WideRunnerDeps {
   db: Db;
   broker: BrokerAdapter;
@@ -774,8 +792,14 @@ export class WidePortfolioRunner {
     // DIRTY 降级轮只执行了减仓/平仓，并未真正到达目标权重，绝不能推进权重状态，
     // 否则下一轮会误以为已在目标位而不再补齐。
     if (!batchResult.aborted && !reconcileDirty) {
-      this.previousLegAWeights = stepResult.legAWeights;
-      this.previousLegBWeights = stepResult.legBWeights;
+      const openSymbols = new Set(
+        this.deps.wideLedger
+          .listPositions(this.deps.portfolioId, 'OPEN')
+          .filter((position) => Math.abs(position.qty) > 0)
+          .map((position) => position.symbol),
+      );
+      this.previousLegAWeights = retainOpenLegWeights(stepResult.legAWeights, openSymbols);
+      this.previousLegBWeights = retainOpenLegWeights(stepResult.legBWeights, openSymbols);
       this.persistLegWeights(barCloseMs, this.clock());
     }
 

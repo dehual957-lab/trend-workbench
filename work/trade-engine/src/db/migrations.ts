@@ -12,7 +12,7 @@
  */
 import type { Db } from './client.ts';
 
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 
 export const CORE_TABLES = [
   'ai_decisions',
@@ -591,6 +591,42 @@ function addColumnIfMissing(db: Db, table: string, column: string, definition: s
   }
 }
 
+/**
+ * v14：把 portfolio_vol_state 的主键从 bar_close_ms 单列重建为 (portfolio_id, bar_close_ms)。
+ *
+ * 单列主键会让不同组合在同一根 bar 上互相覆盖波动状态（安全审查/审计 HIGH）。
+ * SQLite 不能直接改主键，只能重建表；整个迁移在调用方的同一事务里执行，失败即回滚。
+ */
+function ensureVolStateCompositePk(db: Db): void {
+  const columns = db.all<{ name: string; pk: number }>('PRAGMA table_info(portfolio_vol_state)');
+  const pkColumns = columns
+    .filter((column) => column.pk > 0)
+    .sort((a, b) => a.pk - b.pk)
+    .map((column) => column.name);
+  if (pkColumns.length === 2 && pkColumns[0] === 'portfolio_id' && pkColumns[1] === 'bar_close_ms') {
+    return;
+  }
+  db.exec('DROP TABLE IF EXISTS portfolio_vol_state_v14;');
+  db.exec(`CREATE TABLE portfolio_vol_state_v14 (
+    bar_close_ms INTEGER NOT NULL,
+    portfolio_id TEXT NOT NULL,
+    equity_usd REAL NOT NULL,
+    bar_ret REAL NOT NULL,
+    applied_vol_scale REAL NOT NULL DEFAULT 1.0,
+    vol_scale_known INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (portfolio_id, bar_close_ms)
+  );`);
+  db.exec(`INSERT OR REPLACE INTO portfolio_vol_state_v14
+      (bar_close_ms, portfolio_id, equity_usd, bar_ret, applied_vol_scale, vol_scale_known, created_at_ms)
+    SELECT bar_close_ms, portfolio_id, equity_usd, bar_ret, applied_vol_scale, vol_scale_known, created_at_ms
+      FROM portfolio_vol_state;`);
+  db.exec('DROP TABLE portfolio_vol_state;');
+  db.exec('ALTER TABLE portfolio_vol_state_v14 RENAME TO portfolio_vol_state;');
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_portfolio_vol_state_recent
+    ON portfolio_vol_state (portfolio_id, bar_close_ms DESC);`);
+}
+
 export interface MigrationReport {
   version: number;
   applied: boolean;
@@ -636,6 +672,8 @@ export function migrate(db: Db, options: { nowMs?: number } = {}): MigrationRepo
       'vol_scale_known',
       'vol_scale_known INTEGER NOT NULL DEFAULT 0',
     );
+    // v14：重建主键为 (portfolio_id, bar_close_ms)，防止多组合共库互相覆盖波动状态。
+    ensureVolStateCompositePk(db);
 
     addColumnIfMissing(db, 'trade_intents', 'plan_id', 'plan_id INTEGER');
     addColumnIfMissing(db, 'trade_intents', 'exit_reason', 'exit_reason TEXT');

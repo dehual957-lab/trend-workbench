@@ -598,6 +598,11 @@ export class RiskLedger {
     return Math.max(initial, rowsPeak);
   }
 
+  /** 是否已存在任意历史风控日行（供启动播种区分首次初始化与历史续跑）。 */
+  hasHistory(): boolean {
+    return this.firstDay() !== undefined;
+  }
+
   /** 累计已在风控日表记账的已实现盈亏（用于预算硬上限模式下的虚拟子账户回撤核算）。 */
   cumulativeRealizedPnlUsd(): number {
     return Number(
@@ -606,11 +611,36 @@ export class RiskLedger {
   }
 
   /**
-   * 预算硬上限模式下的有效风控权益：
+   * 策略绩效与回撤净值（绩效轨，彻底隔离外部划转与同账户非托管手工单）：
+   *   - 设定 equityCapUsd（如 600U）时，严格按策略虚拟子账户账本核算：
+   *     min(initialEquityUsd, equityCapUsd) + 累计已实现盈亏 + extraRealizedPnlUsd + 受管持仓未实现盈亏；
+   *     不再对 rawEquityUsd 取 min，避免外部出金被误判为策略亏损并触发 20% 永久停机或污染次日基准。
+   *   - 未设 equityCapUsd 时，返回剔除外部划转净额后的真实净值 rawEquityUsd - netExternalTransferUsd。
+   */
+  strategyNavUsd(
+    rawEquityUsd: number,
+    managedUnrealizedPnlUsd: number,
+    equityCapUsd: number | null | undefined,
+    extraRealizedPnlUsd = 0,
+    netExternalTransferUsd = 0,
+  ): number {
+    if (equityCapUsd === null || equityCapUsd === undefined || !(equityCapUsd > 0)) {
+      const transfer = Number.isFinite(netExternalTransferUsd) ? netExternalTransferUsd : 0;
+      const adjusted = rawEquityUsd - transfer;
+      return Number.isFinite(adjusted) ? Math.max(0, adjusted) : 0;
+    }
+    const base = Math.min(this.initialEquityUsd(), equityCapUsd);
+    const unreal = Number.isFinite(managedUnrealizedPnlUsd) ? managedUnrealizedPnlUsd : 0;
+    const extra = Number.isFinite(extraRealizedPnlUsd) ? extraRealizedPnlUsd : 0;
+    const nav = base + this.cumulativeRealizedPnlUsd() + extra + unreal;
+    return Number.isFinite(nav) ? Math.max(0, nav) : Math.max(0, base);
+  }
+
+  /**
+   * 预算硬上限模式下的有效执行权益（仓位轨）：
    *   - 未设 equityCapUsd 时，直接返回交易所真实权益；
-   *   - 设定 equityCapUsd（如 600U，而钱包有 1718U）时，虚拟子账户权益为
-   *     min(rawEquityUsd, min(initialEquityUsd, equityCapUsd) + 累计已实现盈亏 + extraRealizedPnlUsd + 未实现盈亏)，
-   *     既避免把多余现金垫误算进仓位，又确保预算内回撤 20%（如 -120U）严格触发全局熔断、保护剩余现金垫。
+   *   - 设定 equityCapUsd（如 600U，而钱包有 1718U）时，保守取 min(rawEquityUsd, strategyNavUsd)，
+   *     既避免把多余现金垫误算进仓位，又确保外部出金后绝不按虚高预算超额下单。
    */
   effectiveEquityUsd(
     rawEquityUsd: number,
@@ -621,11 +651,9 @@ export class RiskLedger {
     if (equityCapUsd === null || equityCapUsd === undefined || !(equityCapUsd > 0)) {
       return rawEquityUsd;
     }
-    const base = Math.min(this.initialEquityUsd(), equityCapUsd);
-    const unreal = Number.isFinite(unrealizedPnlUsd) ? unrealizedPnlUsd : 0;
-    const extra = Number.isFinite(extraRealizedPnlUsd) ? extraRealizedPnlUsd : 0;
-    const virtualBudget = base + this.cumulativeRealizedPnlUsd() + extra + unreal;
+    const virtualBudget = this.strategyNavUsd(rawEquityUsd, unrealizedPnlUsd, equityCapUsd, extraRealizedPnlUsd);
     const clamped = Math.min(rawEquityUsd, virtualBudget);
+    const base = Math.min(this.initialEquityUsd(), equityCapUsd);
     return Number.isFinite(clamped) ? Math.max(0, clamped) : Math.max(0, base);
   }
 
@@ -977,6 +1005,37 @@ export function evaluateWidePortfolioRisk(input: WidePortfolioRiskInput): WidePo
     dayLossPct,
     reasons,
   };
+}
+
+/**
+ * 计算系统托管持仓的未实现盈亏之和（隔离同合约账户中的非托管手工仓位）。
+ *
+ * 规则：
+ *   - 无活跃托管 intent 时恒返回 0（完全忽略同账户手工仓浮盈亏）；
+ *   - 有活跃托管 intent 且交易所持仓列表非空时，仅累加 symbol + 方向匹配的持仓 unrealizedPnl；
+ *   - 仅当存在活跃 intent 但调用方未提供交易所持仓列表（如简化单测 mock）时，回退到 fallbackAccountUnrealizedPnl。
+ */
+export function computeManagedUnrealizedPnl(
+  positions: ReadonlyArray<{ symbol: string; positionAmt: number; unrealizedPnl: number }>,
+  openIntents: ReadonlyArray<{ symbol: string; side: string }>,
+  fallbackAccountUnrealizedPnl = 0,
+): number {
+  if (openIntents.length === 0) return 0;
+  const nonZero = positions.filter((p) => Number.isFinite(p.positionAmt) && Math.abs(p.positionAmt) > 0);
+  if (nonZero.length === 0) {
+    return Number.isFinite(fallbackAccountUnrealizedPnl) ? fallbackAccountUnrealizedPnl : 0;
+  }
+  const managedKeys = new Set(
+    openIntents.map((intent) => `${intent.symbol}:${intent.side === 'BUY' ? 'LONG' : 'SHORT'}`),
+  );
+  let sum = 0;
+  for (const pos of nonZero) {
+    const dir = pos.positionAmt > 0 ? 'LONG' : 'SHORT';
+    if (managedKeys.has(`${pos.symbol}:${dir}`) && Number.isFinite(pos.unrealizedPnl)) {
+      sum += pos.unrealizedPnl;
+    }
+  }
+  return sum;
 }
 
 export type { SizeResult, SymbolFilters };

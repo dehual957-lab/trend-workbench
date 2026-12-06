@@ -10,6 +10,7 @@ import type { AccountSnapshot, OrderSnapshot, PositionSnapshot } from '../broker
 import type { ReconcileReport } from '../execution/reconciler.ts';
 import * as ledger from '../db/ledger.ts';
 import { WidePortfolioLedger, type PortfolioPositionRow } from '../db/wide-ledger.ts';
+import { computeManagedUnrealizedPnl } from '../risk/guard.ts';
 import type { MtmRiskStore } from '../risk/degrade-guard.ts';
 import { PoolArbitrator } from '../risk/pool-arbiter.ts';
 import {
@@ -493,7 +494,12 @@ export class LiveState {
     );
     const account = this.exchange.account;
     const rawEquityUsd = account?.totalEquityUsd ?? this.config.live.accountEquityUsd;
-    const unrealized = account?.unrealizedPnlUsd ?? 0;
+    const openIntents = ledger.allIntents(this.db).filter((intent) => OPEN_INTENT_STATES.has(intent.state));
+    const managedUnrealized = computeManagedUnrealizedPnl(
+      this.exchange.positions,
+      openIntents,
+      account?.unrealizedPnlUsd ?? 0,
+    );
     const equityCapUsd = this.config.live.equityCapUsd;
     const cumRealized = Number(
       this.db.get<{ v: number }>('SELECT COALESCE(SUM(realized_pnl_usd),0) AS v FROM risk_daily_state')?.v ?? 0,
@@ -503,10 +509,14 @@ export class LiveState {
       (equityCapUsd !== null && equityCapUsd > 0 ? Math.min(rawEquityUsd, equityCapUsd) : rawEquityUsd);
     const initialEquity =
       equityCapUsd !== null && equityCapUsd > 0 ? Math.min(rawInitialEquity, equityCapUsd) : rawInitialEquity;
+    // 绩效回撤轨：启用 equityCapUsd 时使用策略虚拟净值，彻底免疫外部划转与非托管手工单
     const equityUsd =
       equityCapUsd !== null && equityCapUsd > 0
-        ? Math.max(0, Math.min(rawEquityUsd, initialEquity + cumRealized + unrealized))
+        ? Math.max(0, initialEquity + cumRealized + managedUnrealized)
         : rawEquityUsd;
+    const externalOutflowDetected =
+      equityCapUsd !== null && equityCapUsd > 0 && rawEquityUsd < equityUsd * 0.9;
+    const unrealized = equityCapUsd !== null && equityCapUsd > 0 ? managedUnrealized : (account?.unrealizedPnlUsd ?? 0);
     const peakRow =
       equityCapUsd !== null && equityCapUsd > 0 && rawInitialEquity > equityCapUsd * 1.05
         ? this.db.get<{ v: number }>(
@@ -526,6 +536,8 @@ export class LiveState {
     return {
       tradeDateUtc: row?.trade_date_utc ?? today,
       equityUsd,
+      rawExchangeEquityUsd: rawEquityUsd,
+      externalOutflowDetected,
       realizedPnlUsd: realized,
       unrealizedPnlUsd: unrealized,
       dayLossUsd: realized + unrealized,

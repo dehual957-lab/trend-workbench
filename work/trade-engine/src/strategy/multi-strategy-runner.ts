@@ -27,7 +27,7 @@ import {
 import type { BrokerAdapter, ExchangeSymbolFilters, Kline } from '../brokers/types.ts';
 import type { ExecutionEngine, ExecutionTpMode } from '../execution/engine.ts';
 import { applyProtectiveStopUpdate } from '../execution/trailing-stop.ts';
-import { evaluateGate, gateLimitsFrom, type RiskLedger } from '../risk/guard.ts';
+import { computeManagedUnrealizedPnl, evaluateGate, gateLimitsFrom, type RiskLedger } from '../risk/guard.ts';
 import { PoolArbitrator, resolvePoolDefinition, type ActivePoolId } from '../risk/pool-arbiter.ts';
 import type { MtmRiskStore } from '../risk/degrade-guard.ts';
 import { sizePosition } from '../risk/position-sizer.ts';
@@ -1211,18 +1211,56 @@ export async function scanMultiStrategyBar(
       config.live.equitySource === 'EXCHANGE' && account.totalEquityUsd > 0
         ? account.totalEquityUsd
         : config.live.accountEquityUsd;
+    const managedUnrealizedPnlUsd = computeManagedUnrealizedPnl(
+      activePositions,
+      ledger.openIntents(db),
+      account.unrealizedPnlUsd,
+    );
+    let riskUnrealizedPnlUsd =
+      config.live.equityCapUsd !== null && config.live.equityCapUsd > 0
+        ? managedUnrealizedPnlUsd
+        : account.unrealizedPnlUsd;
+    // 双轨解耦：
+    //   1) 绩效回撤轨（strategyNavUsd）：免疫外部划转与同账户非托管手工仓，专供回撤熔断、次日基准与 MTM 降档；
+    //   2) 执行仓位轨（sizingEquityUsd）：保守取 min(rawEquityUsd, strategyNavUsd, cap)，外部出金后绝不超额下注。
+    let strategyNavUsd = riskLedger.strategyNavUsd(
+      rawEquityUsd,
+      riskUnrealizedPnlUsd,
+      config.live.equityCapUsd,
+    );
     let effectiveEquityUsd = riskLedger.effectiveEquityUsd(
       rawEquityUsd,
-      account.unrealizedPnlUsd,
+      riskUnrealizedPnlUsd,
       config.live.equityCapUsd,
     );
     let sizingEquityUsd =
       config.live.equityCapUsd !== null && config.live.equityCapUsd > 0
         ? Math.min(effectiveEquityUsd, config.live.equityCapUsd)
         : effectiveEquityUsd;
+    if (
+      config.live.equityCapUsd !== null &&
+      config.live.equityCapUsd > 0 &&
+      rawEquityUsd < strategyNavUsd * 0.9
+    ) {
+      log(
+        `[risk] 检测到外部资金划出: rawEquity=${rawEquityUsd.toFixed(2)} < strategyNav=${strategyNavUsd.toFixed(2)} ` +
+          `(available=${account.availableUsd.toFixed(2)})，保持策略回撤独立核算，开仓将按可用保证金约束`,
+      );
+      insertEngineEvent(db, {
+        atMs: Date.now(),
+        traceId: scanTraceId,
+        kind: 'EXTERNAL_OUTFLOW_WARNING',
+        detail: {
+          rawEquityUsd: Number(rawEquityUsd.toFixed(2)),
+          strategyNavUsd: Number(strategyNavUsd.toFixed(2)),
+          availableUsd: Number(account.availableUsd.toFixed(2)),
+          equityCapUsd: config.live.equityCapUsd,
+        },
+      });
+    }
     const health = ledger.getHealth(db);
 
-    // 刷新并持久化逐小时 MTM 回撤与深尾降档状态机
+    // 刷新并持久化逐小时 MTM 回撤与深尾降档状态机（使用 strategyNavUsd 避免外部出金打红）
     const degradeConfigHash = computeDegradeConfigHash(config.live);
     let degradeDirective = mtmStore?.currentDirective(Date.now()) ?? null;
     if (mtmStore) {
@@ -1230,8 +1268,9 @@ export async function scanMultiStrategyBar(
         nowMs: Date.now(),
         walletBalanceUsd: account.walletBalanceUsd,
         totalEquityUsd: rawEquityUsd,
-        unrealizedPnlUsd: account.unrealizedPnlUsd,
+        unrealizedPnlUsd: riskUnrealizedPnlUsd,
         equityCapUsd: config.live.equityCapUsd,
+        strategyNavUsd,
         configHash: degradeConfigHash,
       });
       degradeDirective = mtmEval.directive;
@@ -1413,7 +1452,7 @@ export async function scanMultiStrategyBar(
       const perSlotMaxNotionalPct = arb.allowed ? arb.effectiveSlotCapPct : fallbackSlotCap;
 
       const risk = riskLedger.snapshot(
-        { equityUsd: effectiveEquityUsd, unrealizedPnlUsd: account.unrealizedPnlUsd, openPositions: liveOpen.length },
+        { equityUsd: strategyNavUsd, unrealizedPnlUsd: riskUnrealizedPnlUsd, openPositions: liveOpen.length },
         Date.now(),
       );
       const aiForGate: AiDecision = {
@@ -1527,10 +1566,11 @@ export async function scanMultiStrategyBar(
         });
       }
 
-      // 下单前保证金缓冲预检（防 -2019）
-      if (finalStatus === 'EXECUTED' && verdict.sizing?.ok && account.availableUsd > 0) {
+      // 下单前保证金缓冲预检（防 -2019；LIVE 模式下 availableUsd <= 0 亦须严格拦截，防止零余额穿透）
+      const enforceAvailableMargin = config.mode === 'LIVE' || account.availableUsd > 0;
+      if (finalStatus === 'EXECUTED' && verdict.sizing?.ok && enforceAvailableMargin) {
         const requiredMargin = (verdict.sizing.notionalUsd / config.live.leverage) * (1 + marginBufferPct);
-        if (requiredMargin > account.availableUsd) {
+        if (account.availableUsd <= 0 || requiredMargin > account.availableUsd) {
           finalStatus = 'REJECTED_BY_RISK';
           rejectReason = `INSUFFICIENT_MARGIN_BUFFER: 需保证金 $${requiredMargin.toFixed(2)} > 可用 $${account.availableUsd.toFixed(2)}`;
           gateChecks.push({
@@ -1893,9 +1933,20 @@ export async function scanMultiStrategyBar(
               config.live.equitySource === 'EXCHANGE' && account.totalEquityUsd > 0
                 ? account.totalEquityUsd
                 : config.live.accountEquityUsd;
+            const refreshedPositions = await broker.getPositions().catch(() => activePositions);
+            const refreshedUnreal =
+              config.live.equityCapUsd !== null && config.live.equityCapUsd > 0
+                ? computeManagedUnrealizedPnl(refreshedPositions, ledger.openIntents(db), account.unrealizedPnlUsd)
+                : account.unrealizedPnlUsd;
+            riskUnrealizedPnlUsd = refreshedUnreal;
+            strategyNavUsd = riskLedger.strategyNavUsd(
+              rawEquityUsd,
+              refreshedUnreal,
+              config.live.equityCapUsd,
+            );
             effectiveEquityUsd = riskLedger.effectiveEquityUsd(
               rawEquityUsd,
-              account.unrealizedPnlUsd,
+              refreshedUnreal,
               config.live.equityCapUsd,
             );
             sizingEquityUsd =

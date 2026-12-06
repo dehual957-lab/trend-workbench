@@ -66,6 +66,10 @@ export interface PositionView {
 export interface RiskView {
   tradeDateUtc: string;
   equityUsd: number;
+  /** 交易所合约账户原始总权益（用于与策略虚拟净值 equityUsd 对照排查外部出入金） */
+  rawExchangeEquityUsd?: number;
+  /** 预算上限模式下检测到交易所权益低于策略虚拟净值（外部出金提醒，非策略亏损） */
+  externalOutflowDetected?: boolean;
   realizedPnlUsd: number;
   unrealizedPnlUsd: number;
   dayLossUsd: number;

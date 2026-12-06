@@ -56,6 +56,7 @@ export type EngineEventKind =
   | 'WIDE_STOP_SYNC_FAILED'
   | 'WIDE_BATCH_ZERO_FILLED'
   | 'WIDE_VOL_SKIP'
+  | 'EXTERNAL_OUTFLOW_WARNING'
   | 'ERROR';
 
 export const ENGINE_EVENT_KINDS: readonly EngineEventKind[] = [
@@ -98,6 +99,7 @@ export const ENGINE_EVENT_KINDS: readonly EngineEventKind[] = [
   'WIDE_STOP_SYNC_FAILED',
   'WIDE_BATCH_ZERO_FILLED',
   'WIDE_VOL_SKIP',
+  'EXTERNAL_OUTFLOW_WARNING',
   'ERROR',
 ];
 

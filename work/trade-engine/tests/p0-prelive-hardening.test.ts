@@ -16,7 +16,10 @@ import { migrate } from '../src/db/migrations.ts';
 import * as ledger from '../src/db/ledger.ts';
 import { ExecutionEngine } from '../src/execution/engine.ts';
 import { Reconciler } from '../src/execution/reconciler.ts';
-import { RiskLedger, evaluateGate } from '../src/risk/guard.ts';
+import { RiskLedger, computeManagedUnrealizedPnl, evaluateGate } from '../src/risk/guard.ts';
+import { MtmRiskStore } from '../src/risk/degrade-guard.ts';
+import { LiveState } from '../src/api/state.ts';
+import { loadConfig } from '../src/config.ts';
 import { sizePosition } from '../src/risk/position-sizer.ts';
 import { BinanceFuturesBroker, parseSymbolFilters } from '../src/brokers/binance-futures.ts';
 import { BrokerError, type BrokerAdapter, type ExchangeSymbolFilters } from '../src/brokers/types.ts';
@@ -564,4 +567,188 @@ test('SYS-P1-5：executePartialTrim 预查 _T1 遇 429/超时必须 fail-closed 
   assert.equal(snapAfterUnlock.globalKilled, false, '显式 unlock 后不得被旧 1000U 历史峰值立即秒锁');
   assert.ok(snapAfterUnlock.drawdownUsd < 1, 'unlock 后当前水位回撤应归零');
   db2.close();
+});
+
+test('SYS-P0-4：外部出金与非托管手工单彻底隔离（strategyNavUsd 免疫出金误杀 + 真亏仍熔断 + MTM/看板一致）', () => {
+  const db = makeDb();
+  const day1 = Date.UTC(2026, 11, 1, 12, 0, 0);
+  const day2 = Date.UTC(2026, 11, 3, 8, 0, 0);
+  const rl = new RiskLedger(db, {
+    initialEquityUsd: 600,
+    equityCapUsd: 600,
+    maxDailyLossPct: 0.05,
+    maxTotalDrawdownPct: 0.2,
+    maxConsecutiveLosses: 6,
+    cooldownHours: 2,
+  });
+  rl.ensureDay(day1, 600);
+
+  // 1) 同账户托管持仓浮盈 +6.40U，但同账户存在非托管手工仓巨亏 -200U
+  const managedUnreal = computeManagedUnrealizedPnl(
+    [
+      { symbol: '1000SHIBUSDT', positionAmt: -22277, unrealizedPnl: 6.4 },
+      { symbol: 'BTCUSDT', positionAmt: 0.5, unrealizedPnl: -200 }, // 非托管手工单
+    ],
+    [{ symbol: '1000SHIBUSDT', side: 'SELL' }],
+    -193.6,
+  );
+  assert.equal(managedUnreal, 6.4, '受管浮盈亏必须严格过滤非托管手工单');
+  assert.equal(
+    computeManagedUnrealizedPnl([{ symbol: 'BTCUSDT', positionAmt: 0.5, unrealizedPnl: -200 }], [], -200),
+    0,
+    '无托管持仓时受管浮盈亏恒为 0',
+  );
+
+  // 2) 复现 12-03 事故：外部出金导致交易所权益从 1718U 降至 88.44U（wallet=82.04, avail=0）
+  const nav = rl.strategyNavUsd(88.44, managedUnreal, 600);
+  const sizingEq = rl.effectiveEquityUsd(88.44, managedUnreal, 600);
+  assert.equal(nav, 606.4, '绩效回撤轨 strategyNavUsd 必须免疫外部出金');
+  assert.equal(sizingEq, 88.44, '执行仓位轨 effectiveEquityUsd 必须保守受限于真实余额');
+
+  // 跨日后用 strategyNavUsd 驱动 snapshot 与 ensureDay：不触发总回撤熔断、不污染次日基准
+  const snapOutflow = rl.snapshot({ equityUsd: nav, unrealizedPnlUsd: managedUnreal, openPositions: 1 }, day2);
+  assert.equal(snapOutflow.globalKilled, false);
+  assert.equal(snapOutflow.drawdownUsd, 0, '外部出金绝不得产生伪回撤');
+  assert.equal(snapOutflow.startEquityUsd, 606.4, '次日起始基准绝不得被污染为 86U');
+
+  // MtmRiskStore 使用 strategyNavUsd：保持 GREEN 且 mtmDdPct = 0（绝不被打成 85.67% RED）
+  const mtm = new MtmRiskStore(
+    db,
+    {
+      enabled: true,
+      yellowMtmDdPct: 0.12,
+      redMtmDdPct: 0.15,
+      yellowConfirmHours: 2,
+      yellowMaxSlots: 2,
+      yellowMaxSameDir: 1,
+      yellowRiskMultiplier: 1,
+      redBlocksNewEntries: true,
+      recoveryHysteresisPct: 0.04,
+      recoveryHours: 48,
+      staleSampleMaxAgeMs: 7_200_000,
+      slippageAlertMult: 2,
+      dailyFundingDragBps: 25,
+    },
+    600,
+  );
+  const mtmRes = mtm.evaluateAndPersist({
+    nowMs: day2,
+    walletBalanceUsd: 82.04,
+    totalEquityUsd: 88.44,
+    unrealizedPnlUsd: managedUnreal,
+    equityCapUsd: 600,
+    strategyNavUsd: nav,
+    configHash: 'test-hash',
+  });
+  assert.equal(mtmRes.directive.tier, 'GREEN');
+  assert.equal(mtmRes.directive.mtmDdPct, 0);
+
+  // 3) 看板 LiveState.snapshot() 与引擎双轨一致，且显式标记 externalOutflowDetected
+  const runtimeCfg = loadConfig({
+    configPath: 'config/ai-live-m3-multi.json',
+    env: { CONFIRM_LIVE_TRADING: 'I_UNDERSTAND_THE_RISK' },
+  });
+  const decId = ledger.insertDecision(db, {
+    decisionHash: 'sys-p0-4-dec',
+    symbol: '1000SHIBUSDT',
+    timeframe: '4h',
+    closedBarTimeMs: day1,
+    modelId: 'strategy:chan_pullback_p1_4h',
+    promptVersion: 'v1',
+    latencyMs: 0,
+    planDirection: 'SHORT',
+    planEntryMid: 0.003682,
+    planStopLoss: 0.003814,
+    planTp1: 0.0033,
+    planTp2: null,
+    inputSnapshotJson: '{}',
+    rawResponseText: '{}',
+    aiAction: 'SHORT',
+    aiConfidence: 1,
+    aiSizeMultiplier: 1,
+    aiTpMode: 'TRAILING_ONLY',
+    aiRiskFlagsJson: '[]',
+    aiReasoning: 'test',
+    finalGateStatus: 'EXECUTED',
+    rejectReason: null,
+    createdAtMs: day1,
+  }).id;
+  ledger.insertIntent(db, {
+    decisionId: decId,
+    mode: 'PAPER',
+    clientOrderId: 'tw_1000SHIBUSDT_test_S',
+    symbol: '1000SHIBUSDT',
+    side: 'SELL',
+    plannedEntry: 0.003682,
+    plannedQty: 22277,
+    plannedStop: 0.003616,
+    plannedTp1: 0.0033,
+    plannedTp2: null,
+    riskUsd: 3,
+    state: 'EXIT_PROTECTED',
+    nowMs: day1,
+  });
+  const store = new LiveState({ db, config: runtimeCfg, clock: () => day2, mtmStore: mtm });
+  store.setExchangeSnapshot(
+    {
+      totalEquityUsd: 88.44,
+      walletBalanceUsd: 82.04,
+      availableUsd: 0,
+      unrealizedPnlUsd: -193.6,
+    },
+    [
+      {
+        symbol: '1000SHIBUSDT',
+        positionAmt: -22277,
+        entryPrice: 0.003682,
+        markPrice: 0.003395,
+        unrealizedPnl: 6.4,
+        leverage: 1,
+        marginType: 'isolated',
+        positionSide: 'BOTH',
+        updateTimeMs: day2,
+      },
+      {
+        symbol: 'BTCUSDT',
+        positionAmt: 0.5,
+        entryPrice: 90000,
+        markPrice: 89600,
+        unrealizedPnl: -200,
+        leverage: 1,
+        marginType: 'isolated',
+        positionSide: 'BOTH',
+        updateTimeMs: day2,
+      },
+    ],
+    [],
+  );
+  const uiSnap = store.snapshot();
+  assert.ok(uiSnap.risk, 'snapshot.risk 应存在');
+  assert.equal(uiSnap.risk!.equityUsd, 606.4);
+  assert.equal(uiSnap.risk!.rawExchangeEquityUsd, 88.44);
+  assert.equal(uiSnap.risk!.externalOutflowDetected, true);
+  assert.equal(uiSnap.risk!.drawdownUsd, 0);
+  assert.equal(uiSnap.risk!.unrealizedPnlUsd, 6.4);
+
+  // 4) 出金状态下盈利平仓 +6.4U：使用 strategyNavUsd 结算绝不误杀 global_killed=1
+  const settledNav = rl.strategyNavUsd(88.44, 0, 600, 6.4);
+  const closedWin = rl.recordClosedTrade({ pnlUsd: 6.4, equityUsd: settledNav, reason: 'TRAILING_STOP' }, day2 + 60_000);
+  assert.equal(closedWin.global_killed, 0, '出金状态下盈利平仓绝不得触发永久停机');
+
+  // 5) 策略真实亏损 -130U（即便账户里有 1500U 现金垫）：必须严格触发 20% 永久停机与 MTM RED
+  const realLossNav = rl.strategyNavUsd(1500, 0, 600, -130);
+  assert.equal(realLossNav, 476.4);
+  const closedLoss = rl.recordClosedTrade({ pnlUsd: -130, equityUsd: realLossNav, reason: 'STOP_LOSS' }, day2 + 120_000);
+  assert.equal(closedLoss.global_killed, 1, '策略真实亏损超 20% 必须严格永久停机');
+  const mtmRed = mtm.evaluateAndPersist({
+    nowMs: day2 + 3_600_000,
+    walletBalanceUsd: 1500,
+    totalEquityUsd: 1500,
+    unrealizedPnlUsd: 0,
+    equityCapUsd: 600,
+    strategyNavUsd: realLossNav,
+    configHash: 'test-hash',
+  });
+  assert.equal(mtmRed.directive.tier, 'RED', '策略真实回撤 >= 15% 必须严格进入 RED 降档');
+  db.close();
 });

@@ -53,6 +53,8 @@ export interface MtmSampleInput {
   totalEquityUsd: number;
   unrealizedPnlUsd: number;
   equityCapUsd: number | null;
+  /** 可选策略虚拟净值（绩效轨，剥离外部划转与非托管手工单）；提供时优先用于 MTM 回撤计算 */
+  strategyNavUsd?: number | null;
   configHash: string;
   /** 可选运营微结构告警（近 10 笔中位滑点超标或 3 日资金费率拖累超标） */
   operationalAlertReason?: string | null;
@@ -158,7 +160,12 @@ export class MtmRiskStore {
     previousTier: DegradeTier;
     tierChanged: boolean;
   } {
-    const effEq = effectiveMtmEquity(input.totalEquityUsd, input.equityCapUsd);
+    const effEq =
+      input.strategyNavUsd !== null &&
+      input.strategyNavUsd !== undefined &&
+      Number.isFinite(input.strategyNavUsd)
+        ? Math.max(0, input.strategyNavUsd)
+        : effectiveMtmEquity(input.totalEquityUsd, input.equityCapUsd);
     const bucket = hourBucketMs(input.nowMs);
     const prev = this.readState();
     const prevTier: DegradeTier = prev?.tier ?? 'GREEN';

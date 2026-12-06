@@ -199,6 +199,8 @@ def simulate_unified_portfolio(
     initial_equity: float = 10000.0,
     enforce_min_notional: bool = False,
     max_open_positions: int = 40,
+    vol_min_sample_bars: int = 20,
+    vol_lookback_bars: int = 120,
 ) -> tuple[pd.Series, list[TradeRecord], dict[str, Any]]:
     """
     真实单向持仓（ONE_WAY）统一账本仿真器：
@@ -248,8 +250,11 @@ def simulate_unified_portfolio(
 
             # Causal portfolio-level vol targeting
             scale = 1.0
-            if target_ann_vol > 0 and len(bar_rets) >= 60:
-                rv = float(np.std(bar_rets[-120:])) * np.sqrt(6.0 * 365.0)
+            # 门槛与窗口必须与 TS 引擎逐字一致（MIN_VOL_SAMPLE_BARS=20 / volLookbackBars）。
+            # 旧实现写死 >=60 与 [-120:]，导致第 20~59 根 TS 已缩仓而 Python 仍满仓，
+            # 恰好覆盖 $1,000 爬坡期 —— 前 10 天两侧敞口不同，基准无法对照。
+            if target_ann_vol > 0 and len(bar_rets) >= vol_min_sample_bars:
+                rv = float(np.std(bar_rets[-vol_lookback_bars:])) * np.sqrt(6.0 * 365.0)
                 if rv > 1e-6:
                     scale = float(np.clip(target_ann_vol / rv, 0.25, 1.0))
             applied_scale = scale

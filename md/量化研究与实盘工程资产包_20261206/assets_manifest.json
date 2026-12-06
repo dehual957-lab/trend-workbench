@@ -1,0 +1,218 @@
+{
+  "generated_at": "2026-12-06",
+  "project_root": "trend-workbench",
+  "maturity_legend": {
+    "A": "可直接复用，运行前只需确认路径、数据版本和参数",
+    "B": "方法可复用，需适配项目路径、配置、字段或市场",
+    "C": "仅作历史证据或事后诊断，不应直接复用为生产实现"
+  },
+  "documents": [
+    {
+      "path": "md/量化研究与实盘工程资产包_20261206/00_总索引.md",
+      "maturity": "A",
+      "purpose": "资产包入口、阅读顺序和迁移规则"
+    },
+    {
+      "path": "md/量化研究与实盘工程资产包_20261206/01_策略研究复用手册.md",
+      "maturity": "A",
+      "purpose": "研究立项、数据契约、因果性、盲测、统计和执行真实性"
+    },
+    {
+      "path": "md/量化研究与实盘工程资产包_20261206/02_实盘工程放行手册.md",
+      "maturity": "A",
+      "purpose": "实盘执行、对账、风控、可观测性和红队放行"
+    },
+    {
+      "path": "md/量化研究与实盘工程资产包_20261206/03_资产清单.md",
+      "maturity": "A",
+      "purpose": "脚本、测试、报告和数据资产索引"
+    },
+    {
+      "path": "md/量化研究与实盘工程资产包_20261206/04_负面结果与禁止重复清单.md",
+      "maturity": "A",
+      "purpose": "已证伪路线和重新开启条件"
+    }
+  ],
+  "research_assets": [
+    {
+      "path": "work/chan-market/scripts/research/short-tf-engine.ts",
+      "maturity": "A",
+      "category": "research-engine",
+      "purpose": "短周期严格因果回测、穿价成交和同根止损顺序"
+    },
+    {
+      "path": "work/chan-market/scripts/research/backtest-core.ts",
+      "maturity": "A",
+      "category": "research-engine",
+      "purpose": "统一回测核心和交易记录"
+    },
+    {
+      "path": "work/chan-market/scripts/research/build-chan-features.ts",
+      "maturity": "A",
+      "category": "features",
+      "purpose": "缠论因果特征构建"
+    },
+    {
+      "path": "work/chan-market/scripts/research/profile-assets.ts",
+      "maturity": "A",
+      "category": "market-profile",
+      "purpose": "波动、成本占 ATR、方差比和影线统计"
+    },
+    {
+      "path": "work/freqtrade-lab/scripts/wide_research/verify_causality.py",
+      "maturity": "A",
+      "category": "causality",
+      "purpose": "动态币种池、成交额排名和横截面因子因果校验",
+      "requires": [
+        "work/freqtrade-lab/user_data/data/binance_wide/panels"
+      ]
+    },
+    {
+      "path": "work/freqtrade-lab/scripts/wide_research/exp_portfolio_blind_audit.py",
+      "maturity": "A",
+      "category": "portfolio-simulation",
+      "purpose": "统一账户净额、真实资金费、最小名义额、退市惩罚和 Block Bootstrap"
+    },
+    {
+      "path": "work/freqtrade-lab/scripts/wide_research/metrics.py",
+      "maturity": "A",
+      "category": "metrics",
+      "purpose": "交易指标、研发和盲测切分"
+    },
+    {
+      "path": "work/freqtrade-lab/scripts/wide_research/rerun_vol_gate_parity.py",
+      "maturity": "A",
+      "category": "parity",
+      "purpose": "同 harness 对照 Python 与 TypeScript 波动样本门槛"
+    },
+    {
+      "path": "work/freqtrade-lab/scripts/wide_research/emit_portb_parity_fixture.py",
+      "maturity": "A",
+      "category": "parity",
+      "purpose": "生成宽池 Python 与 TypeScript Parity 夹具"
+    },
+    {
+      "path": "work/freqtrade-lab/scripts/wide_research/stoprate/analyze.py",
+      "maturity": "B",
+      "category": "incident-analysis",
+      "purpose": "从线上事件和 K 线复算逐仓 MAE、波动分位和止损，事故窗口常量需按项目修改",
+      "requires": [
+        "events.json",
+        "binance_wide/panels"
+      ]
+    },
+    {
+      "path": "work/freqtrade-lab/scripts/wide_research/stoprate/expect.py",
+      "maturity": "C",
+      "category": "incident-analysis",
+      "purpose": "正态概率模型的错误对照，只用于展示厚尾低估，不作为最终概率结论",
+      "requires": [
+        "result.json"
+      ]
+    },
+    {
+      "path": "work/freqtrade-lab/scripts/wide_research/stoprate/empirical.py",
+      "maturity": "A",
+      "category": "incident-analysis",
+      "purpose": "使用历史 high/low 直接估计逆行频率",
+      "requires": [
+        "result.json",
+        "binance_wide/panels"
+      ]
+    }
+  ],
+  "engineering_assets": [
+    {
+      "path": "work/trade-engine/src/execution/net-rebalancer.ts",
+      "maturity": "A",
+      "purpose": "目标权重、净额再平衡、订单相位和失败处理"
+    },
+    {
+      "path": "work/trade-engine/src/execution/reconciler.ts",
+      "maturity": "A",
+      "purpose": "交易所与本地账本对账、收敛和异常降级"
+    },
+    {
+      "path": "work/trade-engine/src/execution/trailing-stop.ts",
+      "maturity": "A",
+      "purpose": "保护单先挂后撤和穿越标记价处理"
+    },
+    {
+      "path": "work/trade-engine/src/execution/wide-runner.ts",
+      "maturity": "A",
+      "purpose": "宽池组合运行时和状态机"
+    },
+    {
+      "path": "work/trade-engine/src/risk/guard.ts",
+      "maturity": "A",
+      "purpose": "预算、回撤、日损失和熔断"
+    },
+    {
+      "path": "work/trade-engine/src/db/migrations.ts",
+      "maturity": "A",
+      "purpose": "schema 迁移和多组合主键演进"
+    },
+    {
+      "path": "work/trade-engine/src/db/wide-ledger.ts",
+      "maturity": "A",
+      "purpose": "宽池账本、批次、订单和状态查询"
+    },
+    {
+      "path": "work/trade-engine/src/acceptance/wide-stage1-metrics.ts",
+      "maturity": "A",
+      "purpose": "成交率、滑点和阶段验收判定"
+    },
+    {
+      "path": "work/trade-engine/scripts/kill-switch.ts",
+      "maturity": "A",
+      "purpose": "人工急停、平仓任务和交易所复核"
+    },
+    {
+      "path": "work/trade-engine/scripts/preflight-check.ts",
+      "maturity": "A",
+      "purpose": "实盘前只读预检"
+    },
+    {
+      "path": "work/trade-engine/scripts/offline-review.ts",
+      "maturity": "A",
+      "purpose": "基于账本的离线复盘、费用归因和亏损簇"
+    }
+  ],
+  "test_assets": [
+    "work/trade-engine/tests/reconciler.test.ts",
+    "work/trade-engine/tests/reconciler-safety.test.ts",
+    "work/trade-engine/tests/trailing-stop.test.ts",
+    "work/trade-engine/tests/plan-lifecycle.test.ts",
+    "work/trade-engine/tests/periodic-guard.test.ts",
+    "work/trade-engine/tests/wide-risk-read-escalation.test.ts",
+    "work/trade-engine/tests/wide-parity.test.ts",
+    "work/trade-engine/tests/wide-stage1-metrics.test.ts",
+    "work/trade-engine/tests/wide-p0-round2.test.ts",
+    "work/trade-engine/tests/chaos-fault-injection.test.ts"
+  ],
+  "data_assets": [
+    "work/freqtrade-lab/user_data/data/binance_wide/panels/panel_meta.json",
+    "work/freqtrade-lab/user_data/data/binance_wide/panels/close.parquet",
+    "work/freqtrade-lab/user_data/data/binance_wide/panels/open.parquet",
+    "work/freqtrade-lab/user_data/data/binance_wide/panels/high.parquet",
+    "work/freqtrade-lab/user_data/data/binance_wide/panels/low.parquet",
+    "work/freqtrade-lab/user_data/data/binance_wide/panels/volume.parquet",
+    "work/freqtrade-lab/user_data/data/binance_wide/panels/quote_volume.parquet",
+    "work/freqtrade-lab/user_data/data/binance_wide/panels/funding_rate.parquet",
+    "work/freqtrade-lab/user_data/data/binance_wide/panels/tbr.parquet",
+    "work/freqtrade-lab/user_data/data/binance_wide/panels/vol_rank_30d.parquet",
+    "work/freqtrade-lab/user_data/data/binance_wide/panels/is_last_bar.parquet"
+  ],
+  "canonical_reports": [
+    "md/缠论与趋势判断工作台多周期多背景策略探索与5年实证研究总报告.md",
+    "md/短周期快进快出策略多模型探索与4币盲测红队终审报告.md",
+    "md/全市场359币动态大池与宽分散策略实证及红队终审报告.md",
+    "md/宽池PORT_B阶段2放行前多模型交叉评审裁决与改造方案.md",
+    "md/宽池PORT_B_20261205_P0修复交付与上线验收.md",
+    "md/宽池PORT_B三方深度评估与vol标定修复计划_20261206.md",
+    "md/宽池PORT_B止损频率归因_20261206.md",
+    "md/老实盘M2_TRIPLE多模型红队终审报告_20261204.md",
+    "md/首笔实盘复盘与系统改造报告.md",
+    "md/VPS部署手册.md"
+  ]
+}

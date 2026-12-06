@@ -69,3 +69,9 @@ powershell -ExecutionPolicy Bypass -File work\freqtrade-lab\scripts\run-dryrun-b
 | `user_data/strategies/Adaptive3DRouterStrategy.py` | 3D「场景 × 空间 × 时间」自适应多策略路由引擎 |
 | `user_data/config_{binance,hyperliquid}_{backtest,dryrun}.json` | Binance 与 Hyperliquid 回测与 Dry-Run 标准配置文件 |
 | `scripts/run_{regime,universe_3d,validation_system,capital_leverage}_study*.py` | 四大探索课题全自动 Freqtrade 实证主程序 |
+
+## 四、复用资产
+
+后续策略研究、实盘验收和红队审计优先参考：
+
+- [量化研究与实盘工程资产包](../../md/量化研究与实盘工程资产包_20261206/00_总索引.md)
